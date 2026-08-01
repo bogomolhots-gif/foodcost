@@ -6,9 +6,37 @@
  *  2. Развернуть → Новое развёртывание → Веб-приложение.
  *     Выполнять от имени: я. Доступ: все.
  *  3. Скопируйте URL и вставьте в ADMIN_ENDPOINT в src/App.jsx.
+ *  4. Для приветствия бота: впишите BOT_TOKEN ниже и назначьте
+ *     вебхук Telegram на этот же URL (api.telegram.org/bot<токен>/setWebhook).
  *
  * Листы создаются сами: «Отчёты» и «Удаления».
  */
+
+/* ── Telegram-бот: приветствие ───────────────────────────── */
+var BOT_TOKEN = '';   // токен из BotFather; в публичном репозитории оставлен пустым
+var APP_URL   = 'https://bogomolhots-gif.github.io/foodcost/';
+
+function handleUpdate(u) {
+  var msg = u.message;
+  if (!msg || !msg.chat || msg.chat.type !== 'private') return;
+  var isStart = (msg.text || '').indexOf('/start') === 0;
+  var text = isStart
+    ? 'Привет! Это Food cost · станция от «Табак без фильтра» 👋\n\n' +
+      'Считаю реальную себестоимость кальяна: табак, уголь, чаши и расходники. ' +
+      'Веду склад, инвентаризацию по ароматам и показываю динамику по периодам.\n\n' +
+      'Жмите кнопку — и начнём считать 👇'
+    : 'Все расчёты — внутри приложения 🙂 Жмите кнопку 👇';
+  UrlFetchApp.fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/sendMessage', {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      chat_id: msg.chat.id,
+      text: text,
+      reply_markup: { inline_keyboard: [[{ text: '🚀 Открыть Food cost', web_app: { url: APP_URL } }]] }
+    }),
+    muteHttpExceptions: true
+  });
+}
 
 var HEAD = [
   'Дата', 'Заведение', 'Должность', 'Имя', 'Телефон', 'TG ID', 'TG username',
@@ -47,6 +75,11 @@ function rowFrom(d) {
 function doPost(e) {
   try {
     var d = JSON.parse(e.postData.contents);
+    // апдейты Telegram-вебхука уходят боту, отчёты приложения — в таблицу
+    if (d.update_id !== undefined) {
+      if (BOT_TOKEN) handleUpdate(d);
+      return out({ ok: true });
+    }
     var target = d.type === 'delete' ? 'Удаления' : 'Отчёты';
     sheetFor(target).appendRow(rowFrom(d));
     return out({ ok: true });
