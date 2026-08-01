@@ -10,7 +10,7 @@ import * as XLSX from "xlsx";
    Пока пусто — отчёты копятся в очереди на устройстве.
    ══════════════════════════════════════════════════════════ */
 const ADMIN_ENDPOINT = "https://script.google.com/macros/s/AKfycbyq0if9oSyRE-QgweSNNOsOcj4Fr1FpXKqkvQnPe58bXYoKG995p32duMtQ8vv_tUda/exec";   // Google Apps Script Web App — приём отчётов
-const PRIVACY_URL    = "";   // ссылка на политику конфиденциальности
+const PRIVACY_URL    = "https://bogomolhots-gif.github.io/foodcost/privacy.html";   // ссылка на политику конфиденциальности
 
 /* Разбор файлов идёт целиком на устройстве: Excel и CSV — через SheetJS,
    PDF — через pdf.js. Никаких внешних сервисов и нейросетей. */
