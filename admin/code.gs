@@ -16,6 +16,16 @@
 var BOT_TOKEN = '';   // токен из BotFather; в публичном репозитории оставлен пустым
 var APP_URL   = 'https://bogomolhots-gif.github.io/foodcost/';
 
+// Telegram не принимает 302-ответ Apps Script и повторяет апдейты —
+// запоминаем последний обработанный, чтобы не слать приветствие дважды
+function alreadyHandled(updateId) {
+  var props = PropertiesService.getScriptProperties();
+  var last = Number(props.getProperty('last_update_id') || 0);
+  if (updateId <= last) return true;
+  props.setProperty('last_update_id', String(updateId));
+  return false;
+}
+
 function handleUpdate(u) {
   var msg = u.message;
   if (!msg || !msg.chat || msg.chat.type !== 'private') return;
@@ -77,7 +87,7 @@ function doPost(e) {
     var d = JSON.parse(e.postData.contents);
     // апдейты Telegram-вебхука уходят боту, отчёты приложения — в таблицу
     if (d.update_id !== undefined) {
-      if (BOT_TOKEN) handleUpdate(d);
+      if (BOT_TOKEN && !alreadyHandled(d.update_id)) handleUpdate(d);
       return out({ ok: true });
     }
     var target = d.type === 'delete' ? 'Удаления' : 'Отчёты';
