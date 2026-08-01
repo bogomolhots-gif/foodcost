@@ -23,6 +23,9 @@ const TBF = {
   channel: { url: "https://t.me/tabakbezfiltra", handle: "@tabakbezfiltra" },
 };
 
+/* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
+const APP_VERSION = "2 · 1 августа 2026";
+
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
   (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -1348,6 +1351,9 @@ export default function FoodCost() {
               <Tap tone="red" onClick={deleteProfile}>Удалить профиль и данные</Tap>
             </Section>
             <Promo />
+            <p className="ft" style={{ textAlign: "center" }}>
+              Food cost · станция — версия {APP_VERSION}
+            </p>
           </div>
         </div>
       )}
