@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, computeShelf, computeCost, DEFAULTS } from "./calc.js";
@@ -128,6 +128,22 @@ const tg = typeof window !== "undefined" ? window.Telegram?.WebApp : null;
 const openTg = (url) => {
   if (tg?.openTelegramLink) tg.openTelegramLink(url);
   else window.open(url, "_blank", "noopener");
+};
+
+/* Подтверждение: нативный диалог Telegram, где он есть.
+   window.confirm в iOS-клиенте Telegram молча гасится — поэтому фолбэк только вне Telegram. */
+const ask = (msg) => new Promise((res) => {
+  if (tg?.showConfirm) {
+    try { tg.showConfirm(msg, (ok) => res(!!ok)); return; } catch (e) { /* старый клиент */ }
+  }
+  res(window.confirm(msg));
+});
+
+const buzz = (kind) => {
+  try {
+    if (kind === "success") tg?.HapticFeedback?.notificationOccurred?.("success");
+    else tg?.HapticFeedback?.impactOccurred?.(kind || "light");
+  } catch (e) { /* без хаптики */ }
 };
 
 /* ── хранилище: CloudStorage в Telegram, localStorage — вне ──
@@ -395,6 +411,8 @@ export default function FoodCost() {
   const [sent, setSent] = useState("");
   const [metric, setMetric] = useState("total");
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
+  /* каждый шаг открывается с начала — как отдельный экран */
+  const go = (k) => { setTab(k); window.scrollTo(0, 0); };
 
   useEffect(() => {
     (async () => {
@@ -451,22 +469,51 @@ export default function FoodCost() {
         : { t: "высокий", cl: "warn" };
 
   /* ── ручной приход ── */
-  const [na, setNa] = useState({ name: "", brand: "", grams: "", price: "" });
-  const addArrival = () => {
-    if (!na.name.trim() || n(na.grams) <= 0 || n(na.price) <= 0) return;
+  /* Ручной ввод по логике накладной: партия задаётся один раз,
+     дальше добавляются только названия ароматов. */
+  const nameRef = useRef(null);
+  const [entry, setEntry] = useState({ brand: "", packG: "250", packPrice: "", name: "", packs: "1" });
+  const [session, setSession] = useState([]);
+
+  const brands = useMemo(() => {
+    const seen = [];
+    (d.arrivals || []).forEach((a) => {
+      const b = String(a.brand || "").trim();
+      if (b && !seen.includes(b)) seen.push(b);
+    });
+    return seen.slice(0, 8);
+  }, [d.arrivals]);
+
+  const lineG = Math.max(n(entry.packs), 1) * n(entry.packG);
+  const lineRub = Math.max(n(entry.packs), 1) * n(entry.packPrice);
+
+  const addLine = () => {
+    if (!entry.name.trim() || lineG <= 0 || lineRub <= 0) return;
+    const id = uid();
     setD((p) => ({
       ...p,
-      arrivals: [{ id: uid(), ...na, name: na.name.trim() }, ...p.arrivals],
+      arrivals: [{ id, name: entry.name.trim(), brand: entry.brand.trim(),
+                   grams: String(r2(lineG)), price: String(r2(lineRub)) }, ...p.arrivals],
       gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
       seenDemo: true,
     }));
-    setNa({ name: "", brand: na.brand, grams: na.grams, price: "" });
+    setSession((x) => [id, ...x]);
+    setEntry((e) => ({ ...e, name: "", packs: "1" }));
+    buzz("light");
+    requestAnimationFrame(() => nameRef.current && nameRef.current.focus());
   };
+
+  const sessionRows = useMemo(
+    () => (d.arrivals || []).filter((a) => session.includes(a.id)),
+    [d.arrivals, session]);
+  const sessionG = sessionRows.reduce((t, a) => t + n(a.grams), 0);
+  const sessionRub = sessionRows.reduce((t, a) => t + n(a.price), 0);
+
   const setInv = (name, k, v) =>
     setD((p) => ({ ...p, inv: { ...p.inv, [name]: { ...(p.inv[name] || {}), [k]: v } } }));
 
-  const closePeriod = () => {
-    if (!window.confirm("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся.")) return;
+  const closePeriod = async () => {
+    if (!(await ask("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся."))) return;
     const inv = {}, prices = {};
     shelf.rows.forEach((r) => {
       inv[r.name] = { start: String(r2(r.stockNow)), end: "" };
@@ -487,13 +534,19 @@ export default function FoodCost() {
       ...p, inv, prices, arrivals: [], factHookahs: "",
       history: [snap, ...(p.history || [])].slice(0, 24),
     }));
-    setTab("rep");
+    buzz("success");
+    go("rep");
   };
 
   /* ── импорт накладной: Excel / CSV ── */
+  /* Слова идут по убыванию уверенности: «Сумма, ₽» должна побеждать «Цена, ₽»,
+     даже если колонка цены стоит в таблице раньше. */
   const guess = (headers, words) => {
-    const i = headers.findIndex((h) => words.some((w) => String(h).toLowerCase().includes(w)));
-    return i >= 0 ? String(i) : "0";
+    for (const w of words) {
+      const i = headers.findIndex((h) => String(h).toLowerCase().includes(w));
+      if (i >= 0) return String(i);
+    }
+    return "0";
   };
 
   const onExcel = async (file) => {
@@ -563,6 +616,7 @@ export default function FoodCost() {
       gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
       seenDemo: true,
     }));
+    buzz("light");
     setImp(null);
   };
 
@@ -636,7 +690,7 @@ export default function FoodCost() {
   const sendReport = async () => {
     setSent("wait");
     const res = await postToAdmin(payload);
-    if (res.ok) { setSent("ok"); setTimeout(() => setSent(""), 2500); }
+    if (res.ok) { setSent("ok"); buzz("success"); setTimeout(() => setSent(""), 2500); }
     else {
       setD((p) => ({ ...p, queue: [...(p.queue || []).slice(-19), payload] }));
       setSent(res.reason === "no-endpoint" ? "queued" : "err");
@@ -652,19 +706,21 @@ export default function FoodCost() {
   };
 
   const deleteProfile = async () => {
-    if (!window.confirm("Удалить профиль и все расчёты? Запрос на удаление ваших данных уйдёт в базу TBF.")) return;
+    if (!(await ask("Удалить профиль и все расчёты? Запрос на удаление ваших данных уйдёт в базу TBF."))) return;
     await postToAdmin({ ...payload, type: "delete" });
     try { await store.set(KEY, JSON.stringify({ ...DEFAULTS })); } catch (e) { /* уже пусто */ }
     setD(DEFAULTS); setSheet(null); setTab("cost");
   };
 
-  const resetAll = () => {
-    if (!window.confirm("Удалить все данные и вернуть значения по умолчанию?")) return;
-    setD({ ...DEFAULTS, profile: d.profile }); setTab("cost"); setSheet(null);
+  const resetAll = async () => {
+    if (!(await ask("Удалить все данные и вернуть значения по умолчанию?"))) return;
+    setD({ ...DEFAULTS, profile: d.profile }); go("cost"); setSheet(null);
   };
 
   if (!ready) return <div className="ios"><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
-  if (!d.profile?.consent) return <Onboarding onDone={(p) => set({ profile: { ...p, consent: true } })} />;
+  if (!d.profile?.consent) return <Onboarding onDone={(p) => {
+    set({ profile: { ...p, consent: true } }); go("stock");
+  }} />;
 
   const TABS = [["stock", "1 Приход"], ["inv", "2 Остатки"], ["cost", "3 Расчёт"], ["rep", "4 Отчёт"]];
   const initials = (d.profile.name || "?").trim().slice(0, 1).toUpperCase();
@@ -683,7 +739,7 @@ export default function FoodCost() {
         </div>
         <div className="segctl">
           {TABS.map(([k, t]) => (
-            <button key={k} data-on={tab === k ? "1" : "0"} onClick={() => setTab(k)}>{t}</button>
+            <button key={k} data-on={tab === k ? "1" : "0"} onClick={() => go(k)}>{t}</button>
           ))}
         </div>
       </header>
@@ -800,19 +856,69 @@ export default function FoodCost() {
               </Section>
             )}
 
-            <Section title="Или впишите поставку руками">
-              <Text label="Аромат" value={na.name} placeholder="Grape" onChange={(v) => setNa({ ...na, name: v })} />
-              <Text label="Бренд" hint="не обязательно" value={na.brand} placeholder="Darkside"
-                onChange={(v) => setNa({ ...na, brand: v })} />
-              <Field label="Сколько пришло" unit="г" value={na.grams} placeholder="250"
-                onChange={(v) => setNa({ ...na, grams: v })} />
-              <Field label="Сколько заплатили" unit="₽" value={na.price} placeholder="1900"
-                onChange={(v) => setNa({ ...na, price: v })} />
-              {n(na.grams) > 0 && n(na.price) > 0 && (
-                <Stat label="Получается грамм" note={`${f(n(na.price))} ₽ ÷ ${f(n(na.grams))} г`}
-                  value={`${f(n(na.price) / n(na.grams), 2)} ₽`} />
+            <Section title="Или впишите руками · партия"
+              footer="Эти три поля заполняются один раз на всю поставку. Меняете бренд или вес — меняете только их.">
+              <Text label="Бренд" hint="не обязательно" value={entry.brand} placeholder="Darkside"
+                onChange={(v) => setEntry({ ...entry, brand: v })} />
+              {brands.length > 0 && (
+                <div className="chips">
+                  {brands.map((b) => (
+                    <button key={b} className={"chip" + (entry.brand === b ? " on" : "")}
+                      onClick={() => setEntry({ ...entry, brand: b })}>{b}</button>
+                  ))}
+                </div>
               )}
-              <Tap onClick={addArrival}>Добавить поставку</Tap>
+              <Field label="Вес пачки" unit="г" value={entry.packG}
+                onChange={(v) => setEntry({ ...entry, packG: v })} />
+              <div className="chips">
+                {["40", "100", "125", "200", "250"].map((w) => (
+                  <button key={w} className={"chip" + (entry.packG === w ? " on" : "")}
+                    onClick={() => setEntry({ ...entry, packG: w })}>{w} г</button>
+                ))}
+              </div>
+              <Field label="Цена пачки" unit="₽" value={entry.packPrice} placeholder="475"
+                onChange={(v) => setEntry({ ...entry, packPrice: v })} />
+              {lineG > 0 && lineRub > 0 && (
+                <Stat label="Грамм выходит" note={`${f(n(entry.packPrice))} ₽ ÷ ${f(n(entry.packG))} г`}
+                  value={`${f(n(entry.packPrice) / Math.max(n(entry.packG), 1), 2)} ₽`} />
+              )}
+            </Section>
+
+            <Section title="Ароматы"
+              footer="Вводите название и жмите плюс. Если пачек больше одной — поставьте количество.">
+              <div className="row addline">
+                <input className="grow" ref={nameRef} value={entry.name} placeholder="Название аромата"
+                  list="flavor-list" enterKeyHint="done"
+                  onChange={(e) => setEntry({ ...entry, name: e.target.value })}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addLine(); } }} />
+                <datalist id="flavor-list">
+                  {shelf.rows.map((r) => <option key={r.name} value={r.name} />)}
+                </datalist>
+                <input className="num packs" inputMode="decimal" value={entry.packs} aria-label="Пачек"
+                  onChange={(e) => setEntry({ ...entry, packs: e.target.value })} />
+                <button className="plus" onClick={addLine} aria-label="Добавить аромат"
+                  disabled={!entry.name.trim() || lineG <= 0 || lineRub <= 0}>+</button>
+              </div>
+              {lineG > 0 && lineRub > 0 && (
+                <div className="row"><span className="lb"><small>
+                  {f(Math.max(n(entry.packs), 1))} × {f(n(entry.packG))} г = {f(lineG)} г · {f(lineRub)} ₽
+                </small></span></div>
+              )}
+              {sessionRows.length > 0 && (
+                <>
+                  {sessionRows.map((a) => (
+                    <div className="row" key={a.id}>
+                      <span className="lb two"><b>{a.name}</b>
+                        <small>{f(n(a.grams))} г · {f(n(a.price))} ₽</small></span>
+                      <button className="del" aria-label="Убрать"
+                        onClick={() => { setD((p) => ({ ...p, arrivals: p.arrivals.filter((x) => x.id !== a.id) }));
+                          setSession((x) => x.filter((i) => i !== a.id)); }}>✕</button>
+                    </div>
+                  ))}
+                  <Stat label={`Внесено сейчас · ${sessionRows.length}`}
+                    value={`${f(sessionG)} г · ${f(sessionRub)} ₽`} strong />
+                </>
+              )}
             </Section>
 
             <Section title={`Полка · ${shelf.rows.length} ароматов`}
@@ -849,6 +955,7 @@ export default function FoodCost() {
                 <Stat label="Всего закуплено" value={`${f(shelf.inG)} г · ${f(shelf.inRub)} ₽`} strong />
               </Section>
             )}
+            <button className="cta go" onClick={() => go("inv")}>Далее: пересчитать полку</button>
             <Promo />
           </>
         )}
@@ -967,6 +1074,7 @@ export default function FoodCost() {
                 </Section>
               </>
             )}
+            <button className="cta go" onClick={() => go("cost")}>Далее: проверить расчёт</button>
             <Promo />
           </>
         )}
@@ -1098,6 +1206,7 @@ export default function FoodCost() {
                 <Stat label="Прибыль" value={`${f(c.monthProfit)} ₽`} tone={c.monthProfit >= 0 ? "ok" : "warn"} />
               </>)}
             </Section>
+            <button className="cta go" onClick={() => go("rep")}>Далее: собрать отчёт</button>
             <Promo />
           </>
         )}
@@ -1181,7 +1290,7 @@ export default function FoodCost() {
                         {h.factGrams > 0 ? ` · закладка ${f(h.factGrams, 1)} г` : ""}</small></span>
                     <span className="out">{f(h.total, 1)} ₽</span>
                     <button className="del" aria-label="Удалить период"
-                      onClick={() => { if (window.confirm("Удалить этот период из истории?"))
+                      onClick={async () => { if (await ask("Удалить этот период из истории?"))
                         setD((p) => ({ ...p, history: p.history.filter((x) => x.id !== h.id) })); }}>✕</button>
                   </div>
                 ))}
@@ -1306,6 +1415,8 @@ const CSS = `
 .cta { width:100%; background:var(--blue); color:#fff; border:0; border-radius:14px; padding:15px;
   font-size:17px; font-weight:590; cursor:pointer; }
 .cta:disabled { background:var(--fill); color:var(--ter); cursor:default; }
+.cta.go { margin:0 0 26px; }
+.cta:active { opacity:.85; }
 .check { cursor:pointer; align-items:flex-start; }
 .check .lb { font-size:15px; line-height:1.35; }
 .box-c { flex:0 0 auto; width:24px; height:24px; border-radius:50%; border:1.5px solid var(--ter);
@@ -1395,6 +1506,18 @@ const CSS = `
   letter-spacing:.03em; font-style:normal; }
 .row.heads em { width:70px; text-align:center; }
 .row.heads .pair { gap:8px; }
+
+.chips { display:flex; flex-wrap:wrap; gap:8px; padding:4px 16px 14px; position:relative; }
+.chips:before { content:""; position:absolute; left:16px; right:0; top:0; height:.5px; background:var(--sep); }
+.chip { border:0; background:var(--fill); color:var(--label); border-radius:16px; padding:7px 13px;
+  font-size:14px; cursor:pointer; }
+.chip.on { background:var(--blue); color:#fff; font-weight:500; }
+.addline { gap:8px; }
+.packs { width:52px; background:var(--fill); border:0; border-radius:9px; padding:9px 8px;
+  text-align:center; font-size:17px; outline:none; color:var(--label); }
+.plus { flex:0 0 auto; width:40px; height:40px; border-radius:20px; border:0; background:var(--blue);
+  color:#fff; font-size:24px; line-height:1; cursor:pointer; padding-bottom:3px; }
+.plus:disabled { background:var(--fill); color:var(--ter); cursor:default; }
 
 .pair { display:flex; gap:8px; }
 .box { width:70px; background:var(--fill); border:0; border-radius:9px; padding:9px 10px;
