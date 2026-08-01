@@ -1,0 +1,768 @@
+// @vitest-environment jsdom
+/* ══════════════════════════════════════════════════════════
+   Прогон интерфейса целиком: онбординг → импорт → остатки →
+   закрытие периода → отчёт → удаление профиля.
+
+   Это jsdom, а не настоящий браузер: разметка и события реальные,
+   раскладки и отрисовки нет. Ширину 375 px здесь проверить нельзя.
+
+   pdf.js берётся из npm-пакета pdfjs-dist той же версии 3.11.174,
+   что приложение тянет с cdnjs — в тестах CDN не дёргается.
+
+   fetch замокан: приложение не должно стучаться в живую админку TBF.
+   ══════════════════════════════════════════════════════════ */
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { render, screen, fireEvent, within, waitFor, cleanup } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
+import fs from "node:fs";
+import path from "node:path";
+import App from "./App.jsx";
+import { DEFAULTS } from "./calc.js";
+
+const KEY = "foodcost:station:v3";
+const ROOT = path.resolve(__dirname, "..");
+const XLSX_FILE = path.join(ROOT, "test-nakladnaya.xlsx");
+const PDF_FILE = path.join(ROOT, "test-nakladnaya.pdf");
+
+const PROFILE = {
+  venue: "Nebo Lounge", role: "Управляющий", name: "Карен",
+  phone: "+79000000000", consent: true, tgId: null, tgUser: null,
+  createdAt: "2026-03-01T00:00:00.000Z",
+};
+
+/* ── вспомогательное ──────────────────────────────────── */
+
+let fetchMock;
+
+beforeEach(() => {
+  localStorage.clear();
+  fetchMock = vi.fn(() => Promise.resolve({ ok: true, text: () => Promise.resolve("") }));
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: vi.fn(() => Promise.resolve()) },
+    configurable: true, writable: true,
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  delete window.pdfjsLib;
+});
+
+const seed = (patch = {}) =>
+  localStorage.setItem(KEY, JSON.stringify({ ...DEFAULTS, profile: PROFILE, seenDemo: true, ...patch }));
+
+/* Приложение читает хранилище асинхронно — ждём, пока отрисуется главный экран */
+const boot = async () => {
+  const r = render(<App />);
+  await screen.findByText("Себестоимость кальяна");
+  return r;
+};
+
+const fileFrom = (p, type) => {
+  const buf = fs.readFileSync(p);
+  const file = new File([buf], path.basename(p), { type });
+  // jsdom не всегда даёт Blob.arrayBuffer — подстрахуемся
+  if (typeof file.arrayBuffer !== "function") {
+    file.arrayBuffer = () => Promise.resolve(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  }
+  return file;
+};
+
+const upload = (container, accept, file) => {
+  const input = container.querySelector(`input[type="file"][accept="${accept}"]`);
+  expect(input, `нет file input с accept="${accept}"`).toBeTruthy();
+  fireEvent.change(input, { target: { files: [file] } });
+};
+
+/* Поле по подписи.
+   У Field единица измерения лежит внутри <label>, поэтому точное совпадение
+   не работает («Сколько пришло» + «г»). Ищем по началу строки. */
+const fieldByLabel = (label) =>
+  screen.getByLabelText(new RegExp("^" + label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+/* Сумма всех строк превью «Нашлось позиций» — вытаскиваем из подписей «N г · M ₽» */
+const previewTotals = (container) => {
+  const rows = [...container.querySelectorAll(".row .lb.two small")];
+  let grams = 0, rub = 0, count = 0;
+  rows.forEach((el) => {
+    const m = el.textContent.match(/^([\d\s ]+)\s*г\s*·\s*([\d\s ]+)\s*₽$/);
+    if (m) {
+      grams += Number(m[1].replace(/[\s ]/g, ""));
+      rub += Number(m[2].replace(/[\s ]/g, ""));
+      count++;
+    }
+  });
+  return { grams, rub, count };
+};
+
+/* ═══════════════════ 1. Онбординг ═══════════════════ */
+
+describe("онбординг", () => {
+  it("не пускает дальше, пока не заполнены все поля и согласие", async () => {
+    render(<App />);
+    const cta = await screen.findByRole("button", { name: "Начать считать" });
+    expect(cta).toBeDisabled();
+
+    fireEvent.change(fieldByLabel("Заведение"), { target: { value: "Nebo Lounge" } });
+    expect(cta).toBeDisabled();
+    fireEvent.change(fieldByLabel("Как вас зовут"), { target: { value: "Карен" } });
+    expect(cta).toBeDisabled();
+    fireEvent.change(fieldByLabel("Телефон"), { target: { value: "+79000000000" } });
+    expect(cta, "без галочки согласия кнопка должна оставаться серой").toBeDisabled();
+
+    fireEvent.click(screen.getByText(/Согласен передать заведение/));
+    expect(cta).toBeEnabled();
+  });
+
+  it("короткий телефон не проходит", async () => {
+    render(<App />);
+    const cta = await screen.findByRole("button", { name: "Начать считать" });
+    fireEvent.change(fieldByLabel("Заведение"), { target: { value: "X" } });
+    fireEvent.change(fieldByLabel("Как вас зовут"), { target: { value: "Y" } });
+    fireEvent.change(fieldByLabel("Телефон"), { target: { value: "+7900" } });
+    fireEvent.click(screen.getByText(/Согласен передать заведение/));
+    expect(cta).toBeDisabled();
+  });
+
+  it("после заполнения открывает расчёт с дефолтными 256,5 ₽", async () => {
+    render(<App />);
+    const cta = await screen.findByRole("button", { name: "Начать считать" });
+    fireEvent.change(fieldByLabel("Заведение"), { target: { value: "Nebo Lounge" } });
+    fireEvent.change(fieldByLabel("Как вас зовут"), { target: { value: "Карен" } });
+    fireEvent.change(fieldByLabel("Телефон"), { target: { value: "+79000000000" } });
+    fireEvent.click(screen.getByText(/Согласен передать заведение/));
+    fireEvent.click(cta);
+
+    await screen.findByText("Себестоимость кальяна");
+    expect(screen.getByText("Один кальян обходится вам в")).toBeTruthy();
+    expect(screen.getAllByText("256,5").length).toBeGreaterThan(0);
+  });
+
+  it("профиль из хранилища пропускает онбординг", async () => {
+    seed();
+    await boot();
+    expect(screen.queryByRole("button", { name: "Начать считать" })).toBeNull();
+  });
+});
+
+/* ═══════════════════ 2. Импорт накладной Excel ═══════════════════ */
+
+describe("импорт накладной .xlsx", () => {
+  it("находит 8 позиций, «Итого» и НДС в них не попадают", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+
+    upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+    await screen.findByText("Что в каких колонках");
+
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+
+    const { count } = previewTotals(container);
+    expect(count).toBe(8);
+    expect(screen.queryByText(/Итого/)).toBeNull();
+    expect(screen.queryByText(/НДС/)).toBeNull();
+  });
+
+  it("ИНН и реквизиты поставщика не превращаются в позиции", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+    await screen.findByText("Что в каких колонках");
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    expect(screen.queryByText(/7701234567/)).toBeNull();
+    expect(screen.queryByText(/Поставщик/)).toBeNull();
+  });
+
+  it("автоугадывание колонок: «Сумма по строке» встаёт на «Цена, ₽» вместо «Сумма, ₽»", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+    await screen.findByText("Что в каких колонках");
+
+    const selName = fieldByLabel("Название");
+    const selQty = fieldByLabel("Вес или количество");
+    const selSum = fieldByLabel("Сумма по строке");
+    expect(selName.options[selName.selectedIndex].text).toBe("Наименование товара");
+    expect(selQty.options[selQty.selectedIndex].text).toBe("Кол-во, шт");
+
+    // вот здесь приложение промахивается: «цена» находится раньше «суммы»
+    expect(selSum.options[selSum.selectedIndex].text).toBe("Цена, ₽");
+  });
+
+  it("по умолчанию сумма накладной выходит 3 855 ₽ вместо 13 200 ₽", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+    await screen.findByText("Что в каких колонках");
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    expect(previewTotals(container).rub).toBe(3855);
+  });
+
+  it("если руками выбрать «Сумма, ₽» — получается 13 200 ₽", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+    await screen.findByText("Что в каких колонках");
+
+    const selSum = fieldByLabel("Сумма по строке");
+    const opt = [...selSum.options].find((o) => o.text === "Сумма, ₽");
+    fireEvent.change(selSum, { target: { value: opt.value } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    expect(previewTotals(container).rub).toBe(13200);
+  });
+
+  it("«Добавить всё в приход» кладёт 8 ароматов на полку", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
+    await screen.findByText("Что в каких колонках");
+    const selSum = fieldByLabel("Сумма по строке");
+    fireEvent.change(selSum, { target: { value: [...selSum.options].find((o) => o.text === "Сумма, ₽").value } });
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    fireEvent.click(screen.getByRole("button", { name: "Добавить всё в приход" }));
+
+    await screen.findByText("Полка · 8 ароматов");
+    expect(screen.getByText("Поставки за период · 8")).toBeTruthy();
+    expect(screen.getAllByText(/Darkside Base Grape 250 г/).length).toBeGreaterThan(0);
+  });
+
+  it("картинка вместо накладной даёт понятную ошибку", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13]);
+    upload(container, ".xlsx,.xls,.csv", new File([png], "foto.xlsx", { type: "image/png" }));
+    await screen.findByText("Не вышло");
+    expect(screen.getByText(/Нужен \.xlsx, \.xls или \.csv/)).toBeTruthy();
+  });
+
+  /* Фиксируем фактическое поведение: SheetJS разбирает произвольные байты
+     как CSV из одной ячейки, поэтому ошибка вылезает не сразу, а на шаге
+     «Показать, что получилось». Белого экрана нет, но текст ошибки уводит
+     не туда — про колонки, хотя дело в файле. */
+  it("случайный мусор доезжает до экрана колонок и падает только на втором шаге", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, ".xlsx,.xls,.csv", new File([new Uint8Array([1, 2, 3, 4])], "junk.xlsx", { type: "application/octet-stream" }));
+
+    await screen.findByText("Что в каких колонках");
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText("Не вышло");
+    expect(screen.getByText(/не нашлось строк с названием, весом и суммой/)).toBeTruthy();
+  });
+});
+
+/* ═══════════════════ 3. Импорт накладной PDF ═══════════════════ */
+
+describe("импорт накладной .pdf", () => {
+  const withPdfJs = async () => {
+    const lib = await import("pdfjs-dist/legacy/build/pdf.js");
+    const pdfjs = lib.default ?? lib;
+    // подменяем только загрузчик: сам разбор идёт кодом приложения
+    window.pdfjsLib = {
+      GlobalWorkerOptions: pdfjs.GlobalWorkerOptions,
+      getDocument: (opts) => pdfjs.getDocument({ ...opts, useWorkerFetch: false, isEvalSupported: false, useSystemFonts: false }),
+    };
+  };
+
+  it("вытаскивает те же 8 позиций из текстового слоя", async () => {
+    await withPdfJs();
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+
+    upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+    await screen.findByText("Что в каких колонках", {}, { timeout: 15000 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    expect(previewTotals(container).count).toBe(8);
+  }, 30000);
+
+  it("строка с ИНН, «Итого» и НДС отсеиваются", async () => {
+    await withPdfJs();
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+    await screen.findByText("Что в каких колонках", {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    expect(screen.queryByText(/7701234567/)).toBeNull();
+    expect(screen.queryByText(/40702810900000012345/)).toBeNull();
+    expect(screen.queryByText(/НДС/)).toBeNull();
+  }, 30000);
+
+  it("сумма по строкам сходится с накладной — 13 200 ₽", async () => {
+    await withPdfJs();
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+    await screen.findByText("Что в каких колонках", {}, { timeout: 15000 });
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    expect(previewTotals(container).rub).toBe(13200);
+  }, 30000);
+
+  it("в PDF «Вес или количество» встаёт на колонку «№», а не на «Кол-во»", async () => {
+    await withPdfJs();
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+    await screen.findByText("Что в каких колонках", {}, { timeout: 15000 });
+    const selQty = fieldByLabel("Вес или количество");
+    expect(selQty.options[selQty.selectedIndex].text).toBe("№");
+  }, 30000);
+
+  it("PDF без текстового слоя объясняет, что это скан", async () => {
+    window.pdfjsLib = {
+      GlobalWorkerOptions: {},
+      getDocument: () => ({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage: () => Promise.resolve({ getTextContent: () => Promise.resolve({ items: [] }) }),
+        }),
+      }),
+    };
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+    await screen.findByText("Не вышло");
+    expect(screen.getByText(/это скан или фотография/)).toBeTruthy();
+  });
+});
+
+/* ═══════════════════ 4. Ручной приход ═══════════════════ */
+
+describe("ручной приход", () => {
+  it("добавляет поставку и показывает цену грамма", async () => {
+    seed();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+
+    fireEvent.change(fieldByLabel("Аромат"), { target: { value: "Grape" } });
+    fireEvent.change(fieldByLabel("Сколько пришло"), { target: { value: "250" } });
+    fireEvent.change(fieldByLabel("Сколько заплатили"), { target: { value: "1900" } });
+    expect(screen.getByText("Получается грамм")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Добавить поставку" }));
+    await screen.findByText("Полка · 1 ароматов");
+    expect(screen.getByText("Поставки за период · 1")).toBeTruthy();
+    expect(screen.getByText("7,60 ₽/г")).toBeTruthy();
+  });
+
+  it("не добавляет пустую или нулевую поставку", async () => {
+    seed();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    fireEvent.click(screen.getByRole("button", { name: "Добавить поставку" }));
+    expect(screen.getByText("Полка · 0 ароматов")).toBeTruthy();
+
+    fireEvent.change(fieldByLabel("Аромат"), { target: { value: "Grape" } });
+    fireEvent.change(fieldByLabel("Сколько пришло"), { target: { value: "0" } });
+    fireEvent.change(fieldByLabel("Сколько заплатили"), { target: { value: "1900" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить поставку" }));
+    expect(screen.getByText("Полка · 0 ароматов")).toBeTruthy();
+  });
+
+  it("первая поставка сама переключает цену грамма на автоматическую", async () => {
+    seed();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    fireEvent.change(fieldByLabel("Аромат"), { target: { value: "Grape" } });
+    fireEvent.change(fieldByLabel("Сколько пришло"), { target: { value: "1000" } });
+    fireEvent.change(fieldByLabel("Сколько заплатили"), { target: { value: "10000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить поставку" }));
+    await screen.findByText("Полка · 1 ароматов");
+
+    fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+    const pick = fieldByLabel("Цена грамма");
+    expect(pick.options[pick.selectedIndex].text).toBe("Считать из таблицы");
+    expect(fieldByLabel("Сколько стоит грамм")).toHaveProperty("value", "10,00");
+  });
+
+  it("поставку можно удалить", async () => {
+    seed({ arrivals: [{ id: "a1", name: "Grape", brand: "", grams: "250", price: "1900" }] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    await screen.findByText("Поставки за период · 1");
+    fireEvent.click(screen.getByRole("button", { name: "Удалить поставку" }));
+    await waitFor(() => expect(screen.queryByText("Поставки за период · 1")).toBeNull());
+    expect(screen.getByText("Полка · 0 ароматов")).toBeTruthy();
+  });
+});
+
+/* ═══════════════════ 5. Инвентаризация ═══════════════════ */
+
+const TWO_FLAVORS = {
+  days: "30",
+  gramSource: "auto",
+  arrivals: [
+    { id: "a1", name: "Дешёвый", brand: "", grams: "1000", price: "5000" },
+    { id: "a2", name: "Премиум", brand: "", grams: "1000", price: "15000" },
+  ],
+};
+
+describe("инвентаризация", () => {
+  it("считает «ушло» как было + пришло − осталось", async () => {
+    seed(TWO_FLAVORS);
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+
+    fireEvent.change(screen.getByLabelText("Дешёвый: было"), { target: { value: "200" } });
+    fireEvent.change(screen.getByLabelText("Дешёвый: осталось"), { target: { value: "300" } });
+    await screen.findByText(/ушло 900 г/);            // 200 + 1000 − 300
+  });
+
+  it("показывает грамм по реализации и он ниже среднего по складу", async () => {
+    seed(TWO_FLAVORS);
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Дешёвый: осталось"), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText("Премиум: осталось"), { target: { value: "900" } });
+
+    await screen.findByText("Грамм по реализации");
+    const row = screen.getByText("Грамм по реализации").closest(".row");
+    expect(within(row).getByText("5,91 ₽")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    const stockRow = screen.getByText("Средний грамм по складу").closest(".row");
+    expect(within(stockRow).getByText("10,00 ₽")).toBeTruthy();
+  });
+
+  it("ругается, когда осталось больше, чем было плюс пришло", async () => {
+    seed(TWO_FLAVORS);
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Дешёвый: осталось"), { target: { value: "5000" } });
+    await screen.findByText("Где-то ошибка в цифрах");
+  });
+
+  it("контроль закладки: 1000 г на 40 кальянов при норме 24 даёт +1 г и 320 ₽", async () => {
+    seed({
+      days: "30", gramSource: "auto", gramsPerBowl: "24", factHookahs: "40",
+      arrivals: [{ id: "a1", name: "Sebero", brand: "", grams: "1000", price: "8000" }],
+    });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Sebero: осталось"), { target: { value: "0" } });
+
+    await screen.findByText("Реально кладёте");
+    expect(within(screen.getByText("Реально кладёте").closest(".row")).getByText("25,0 г")).toBeTruthy();
+    expect(within(screen.getByText("Норма — 24 г, разница").closest(".row")).getByText("+1,0 г")).toBeTruthy();
+    expect(within(screen.getByText("За период это").closest(".row")).getByText("+320 ₽")).toBeTruthy();
+  });
+
+  it("прогноз закупки: расход в день, запас в днях, сколько заказать", async () => {
+    seed({
+      days: "30",
+      arrivals: [{ id: "a1", name: "Sebero", brand: "", grams: "1000", price: "8000" }],
+    });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Sebero: осталось"), { target: { value: "400" } });
+
+    await screen.findByText("Что заказать");
+    const block = screen.getByText("Что заказать").closest(".sect");
+    expect(within(block).getByText(/уходит 20,0 г в день/)).toBeTruthy();
+    expect(within(block).getByText("хватит на 20 дн.")).toBeTruthy();
+    expect(within(block).getByText("заказать 200 г")).toBeTruthy();
+  });
+});
+
+/* ═══════════════════ 6. Закрытие периода и история ═══════════════════ */
+
+describe("закрытие периода", () => {
+  const closeOnce = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Sebero: осталось"), { target: { value: "400" } });
+    await screen.findByText("Закрыть период и начать новый");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть период и начать новый" }));
+    await screen.findByText("Отчитайтесь");
+  };
+
+  it("переносит остаток в «было», обнуляет поставки и сохраняет цену грамма", async () => {
+    seed({
+      days: "30", gramSource: "auto",
+      arrivals: [{ id: "a1", name: "Sebero", brand: "", grams: "1000", price: "8000" }],
+    });
+    await boot();
+    await closeOnce();
+
+    expect(screen.getByText("Закрытые периоды · 1")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    expect(screen.queryByText(/Поставки за период/)).toBeNull();     // накладные обнулились
+    await screen.findByText("Полка · 1 ароматов");
+
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    expect(screen.getByLabelText("Sebero: было")).toHaveProperty("value", "400");
+    expect(screen.getByLabelText("Sebero: осталось")).toHaveProperty("value", "");
+
+    // цена грамма пережила закрытие: новый приход 600 г за 6000 ₽ → (400×8 + 6000)/1000 = 9,20
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    fireEvent.change(fieldByLabel("Аромат"), { target: { value: "Sebero" } });
+    fireEvent.change(fieldByLabel("Сколько пришло"), { target: { value: "600" } });
+    fireEvent.change(fieldByLabel("Сколько заплатили"), { target: { value: "6000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить поставку" }));
+    await screen.findByText("9,20 ₽/г");
+  });
+
+  it("спрашивает подтверждение и без него ничего не делает", async () => {
+    window.confirm.mockReturnValue(false);
+    seed({
+      days: "30", gramSource: "auto",
+      arrivals: [{ id: "a1", name: "Sebero", brand: "", grams: "1000", price: "8000" }],
+    });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Sebero: осталось"), { target: { value: "400" } });
+    await screen.findByText("Закрыть период и начать новый");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть период и начать новый" }));
+    expect(screen.getByText("Пересчитайте полку")).toBeTruthy();     // остались на вкладке 2
+  });
+
+  it("график требует двух периодов и рисуется на втором", async () => {
+    seed({
+      days: "30", gramSource: "auto",
+      arrivals: [{ id: "a1", name: "Sebero", brand: "", grams: "1000", price: "8000" }],
+    });
+    const { container } = await boot();
+    await closeOnce();
+    expect(screen.getByText(/Нужно два закрытых периода/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    fireEvent.change(fieldByLabel("Аромат"), { target: { value: "Sebero" } });
+    fireEvent.change(fieldByLabel("Сколько пришло"), { target: { value: "600" } });
+    fireEvent.change(fieldByLabel("Сколько заплатили"), { target: { value: "6000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Добавить поставку" }));
+    await screen.findByText("Полка · 1 ароматов");
+    await closeOnce();
+
+    expect(screen.getByText("Закрытые периоды · 2")).toBeTruthy();
+    await waitFor(() => expect(container.querySelector(".chart svg polyline")).toBeTruthy());
+
+    // переключатели метрик работают
+    fireEvent.click(screen.getByRole("button", { name: "Food cost" }));
+    expect(container.querySelector(".chart svg polyline")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Реализация" }));
+    expect(container.querySelector(".chart svg polyline")).toBeTruthy();
+  });
+
+  it("период можно удалить из истории", async () => {
+    seed({
+      days: "30", gramSource: "auto",
+      arrivals: [{ id: "a1", name: "Sebero", brand: "", grams: "1000", price: "8000" }],
+    });
+    await boot();
+    await closeOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Удалить период" }));
+    await waitFor(() => expect(screen.queryByText("Закрытые периоды · 1")).toBeNull());
+  });
+});
+
+/* ═══════════════════ 7. Отчёт, CSV, копирование ═══════════════════ */
+
+describe("отчёт", () => {
+  const seedReady = () => seed({
+    days: "30", gramSource: "auto", factHookahs: "40",
+    arrivals: [{ id: "a1", name: "Sebero", brand: "Sebero", grams: "1000", price: "8000" }],
+    inv: { Sebero: { start: "0", end: "400" } },
+  });
+
+  it("текст для управляющего собирается с реальными цифрами", async () => {
+    seedReady();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    const ta = container.querySelector("textarea.ta");
+    expect(ta.value).toContain("FOOD COST · период 30 дн.");
+    expect(ta.value).toContain("Nebo Lounge · Управляющий · Карен");
+    expect(ta.value).toContain("Реализация: 600 г");
+    expect(ta.value).toContain("Топ реализации:");
+    expect(ta.value).toContain("Sebero");
+  });
+
+  it("копирование кладёт текст в буфер и подтверждает галочкой", async () => {
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать текст" }));
+    await screen.findByText("Скопировано ✓");
+    expect(navigator.clipboard.writeText).toHaveBeenCalledOnce();
+    expect(navigator.clipboard.writeText.mock.calls[0][0]).toContain("FOOD COST");
+  });
+
+  it("если буфер недоступен — говорит об этом, а не молчит", async () => {
+    navigator.clipboard.writeText = vi.fn(() => Promise.reject(new Error("denied")));
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать текст" }));
+    await screen.findByText(/Буфер обмена недоступен/);
+  });
+
+  it("CSV по ароматам — с BOM, шапкой и строкой аромата", async () => {
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    const link = screen.getByText("Скачать таблицу CSV").closest("a");
+    expect(link.getAttribute("download")).toBe("foodcost.csv");
+    const csv = decodeURIComponent(link.getAttribute("href").replace("data:text/csv;charset=utf-8,", ""));
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    const [head, row] = csv.replace("﻿", "").split("\n");
+    expect(head.split(";")).toHaveLength(10);
+    expect(row).toBe("Sebero;Sebero;1000;8000;0;400;600;8,00;4800;20");
+  });
+
+  it("история выгружается отдельным CSV", async () => {
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Закрыть период и начать новый" }));
+    await screen.findByText("Отчитайтесь");
+    const link = screen.getByText("Скачать историю CSV").closest("a");
+    expect(link.getAttribute("download")).toBe("foodcost-history.csv");
+    const csv = decodeURIComponent(link.getAttribute("href").replace("data:text/csv;charset=utf-8,", ""));
+    expect(csv.replace("﻿", "").split("\n")).toHaveLength(2);
+    expect(csv).toContain("Себестоимость ₽");
+  });
+
+  it("отправка отчёта уходит одним POST и не тащит список ароматов", async () => {
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отправить отчёт" }));
+    await screen.findByText("Отправлено ✓");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.type).toBe("report");
+    expect(body.venue).toBe("Nebo Lounge");
+    expect(body.phone).toBe("+79000000000");
+    expect(body.usedG).toBe(600);
+    expect(body.flavors).toBe(1);
+    expect(Object.keys(body)).not.toContain("arrivals");
+    expect(JSON.stringify(body)).not.toContain("Sebero");
+  });
+
+  it("если сеть отвалилась — отчёт ложится в очередь", async () => {
+    fetchMock.mockRejectedValue(new Error("offline"));
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отправить отчёт" }));
+    await screen.findByText("Не ушло — сохранил в очередь");
+    await screen.findByText("Ждут отправки");
+  });
+});
+
+/* ═══════════════════ 8. Профиль ═══════════════════ */
+
+describe("профиль", () => {
+  it("открывается, правится и правки видны в отчёте", async () => {
+    seed();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Профиль" }));
+    await screen.findByText("Что уходит в базу");
+
+    fireEvent.change(fieldByLabel("Заведение"), { target: { value: "Дым и Точка" } });
+    fireEvent.click(screen.getByRole("button", { name: "Готово" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    expect(screen.getAllByText(/Дым и Точка/).length).toBeGreaterThan(0);
+  });
+
+  it("удаление профиля шлёт запрос type:delete, чистит данные и возвращает онбординг", async () => {
+    seed({ arrivals: [{ id: "a1", name: "Grape", brand: "", grams: "250", price: "1900" }] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Профиль" }));
+    await screen.findByText("Удалить профиль и данные");
+    fireEvent.click(screen.getByRole("button", { name: "Удалить профиль и данные" }));
+
+    await screen.findByRole("button", { name: "Начать считать" });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).type).toBe("delete");
+
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+      expect(saved.profile).toBe(null);
+      expect(saved.arrivals).toEqual([]);
+    });
+  });
+
+  /* Фиксирую как есть: обещание «запрос на удаление уйдёт в базу TBF» не
+     выполняется, если в момент нажатия нет сети. Отчёты в такой ситуации
+     складываются в очередь и уходят позже, а запрос на удаление — нет.
+     Данные с устройства при этом стираются. */
+  it("без сети запрос на удаление теряется, а данные всё равно стираются", async () => {
+    fetchMock.mockRejectedValue(new Error("offline"));
+    seed({ arrivals: [{ id: "a1", name: "Grape", brand: "", grams: "250", price: "1900" }] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Профиль" }));
+    await screen.findByText("Удалить профиль и данные");
+    fireEvent.click(screen.getByRole("button", { name: "Удалить профиль и данные" }));
+
+    await screen.findByRole("button", { name: "Начать считать" });
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+      expect(saved.profile).toBe(null);
+      expect(saved.queue, "запрос на удаление нигде не сохранён").toEqual([]);
+    });
+  });
+
+  it("«Очистить расчёты» сбрасывает цифры, но оставляет профиль", async () => {
+    seed({ arrivals: [{ id: "a1", name: "Grape", brand: "", grams: "250", price: "1900" }], price: "1500" });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Очистить расчёты" }));
+
+    await screen.findByText("Проверьте параметры станции");
+    expect(screen.queryByRole("button", { name: "Начать считать" })).toBeNull();
+    expect(fieldByLabel("Продаём за")).toHaveProperty("value", "900");
+  });
+});
+
+/* ═══════════════════ 9. Сохранение между запусками ═══════════════════ */
+
+describe("сохранение", () => {
+  it("введённое переживает перезагрузку", async () => {
+    seed();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+    fireEvent.change(fieldByLabel("Кладу в чашу"), { target: { value: "20" } });
+
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem(KEY)).gramsPerBowl).toBe("20");
+    }, { timeout: 2000 });
+
+    cleanup();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+    expect(fieldByLabel("Кладу в чашу")).toHaveProperty("value", "20");
+  });
+
+  it("битые данные в хранилище не роняют приложение", async () => {
+    localStorage.setItem(KEY, "{это не json");
+    render(<App />);
+    await screen.findByRole("button", { name: "Начать считать" });
+  });
+});
