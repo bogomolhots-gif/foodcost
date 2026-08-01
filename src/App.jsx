@@ -1,0 +1,1583 @@
+import React, { useEffect, useMemo, useState } from "react";
+import * as XLSX from "xlsx";
+
+/* ══════════════════════════════════════════════════════════
+   FOOD COST · СТАНЦИЯ
+   Профиль → 1 Приход → 2 Остатки → 3 Расчёт → 4 Отчёт
+
+   ⚙️  ПЕРЕД ЗАПУСКОМ: впишите сюда адрес своей админки
+   (Google Apps Script Web App — см. инструкцию).
+   Пока пусто — отчёты копятся в очереди на устройстве.
+   ══════════════════════════════════════════════════════════ */
+const ADMIN_ENDPOINT = "";   // Google Apps Script Web App — приём отчётов
+const PRIVACY_URL    = "";   // ссылка на политику конфиденциальности
+
+/* Разбор файлов идёт целиком на устройстве: Excel и CSV — через SheetJS,
+   PDF — через pdf.js. Никаких внешних сервисов и нейросетей. */
+const PDFJS_CDN = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174";
+
+const TBF = {
+  bot: { url: "https://t.me/tbfapp_bot", handle: "@tbfapp_bot" },
+  channel: { url: "https://t.me/tabakbezfiltra", handle: "@tabakbezfiltra" },
+};
+
+/* ── чистая математика ─────────────────────────────────── */
+
+const n = (v) => {
+  const x = parseFloat(String(v ?? "").replace(",", ".").replace(/\s/g, ""));
+  return isFinite(x) ? x : 0;
+};
+const filled = (v) => v !== undefined && v !== null && String(v).trim() !== "";
+const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
+
+/* Полка: по каждому аромату — цена грамма, реализация, остаток, запас в днях.
+   Цена грамма — скользящее среднее:
+   (остаток на начало × прошлая цена + сумма приходов) / (остаток на начало + вес приходов) */
+function computeShelf(d) {
+  const inMap = new Map();
+  (d.arrivals || []).forEach((a) => {
+    const name = String(a.name || "").trim() || "—";
+    const cur = inMap.get(name) || { g: 0, rub: 0, brand: "" };
+    cur.g += n(a.grams);
+    cur.rub += n(a.price);
+    if (a.brand) cur.brand = a.brand;
+    inMap.set(name, cur);
+  });
+
+  const names = new Set([...inMap.keys(), ...Object.keys(d.inv || {})]);
+  const days = Math.max(n(d.days), 1);
+
+  const rows = [...names].map((name) => {
+    const a = inMap.get(name) || { g: 0, rub: 0, brand: "" };
+    const iv = (d.inv || {})[name] || {};
+    const prevPrice = n((d.prices || {})[name]);
+    const startG = n(iv.start);
+    const endG = n(iv.end);
+    const counted = filled(iv.end);
+
+    const baseG = startG + a.g;
+    const perG = baseG > 0 ? (startG * prevPrice + a.rub) / baseG : prevPrice;
+
+    const used = counted ? startG + a.g - endG : 0;
+    const stockNow = counted ? endG : startG + a.g;
+    const perDay = counted && used > 0 ? used / days : 0;
+
+    return {
+      name, brand: a.brand, inG: a.g, inRub: a.rub, startG, endG, counted,
+      perG, used, usedRub: used * perG,
+      stockNow, stockRub: stockNow * perG,
+      perDay,
+      daysLeft: perDay > 0 ? stockNow / perDay : null,
+      toOrder: perDay > 0 ? Math.max(perDay * days - stockNow, 0) : 0,
+    };
+  });
+
+  rows.sort((x, y) => (y.used - x.used) || (y.inG - x.inG) || x.name.localeCompare(y.name));
+
+  const countedRows = rows.filter((r) => r.counted);
+  const usedG = countedRows.reduce((s, r) => s + r.used, 0);
+  const usedRub = countedRows.reduce((s, r) => s + r.usedRub, 0);
+  const inG = rows.reduce((s, r) => s + r.inG, 0);
+  const inRub = rows.reduce((s, r) => s + r.inRub, 0);
+
+  return {
+    rows,
+    anyCounted: countedRows.length > 0,
+    hasNegative: rows.some((r) => r.counted && r.used < 0),
+    inG, inRub,
+    stockG: rows.reduce((s, r) => s + r.stockNow, 0),
+    stockRub: rows.reduce((s, r) => s + r.stockRub, 0),
+    usedG, usedRub,
+    avgSold: usedG > 0 ? usedRub / usedG : 0,
+    avgStock: inG > 0 ? inRub / inG : 0,
+  };
+}
+
+/* Себестоимость одного кальяна */
+function computeCost(d, shelf) {
+  const hookahs = Math.max(n(d.hookahs), 1);
+  const gramsPerBowl = n(d.gramsPerBowl);
+
+  const avgAuto = shelf.anyCounted ? shelf.avgSold : shelf.avgStock;
+  const avgGram = d.gramSource === "auto" ? avgAuto : n(d.manualGram);
+
+  const coalUnit = d.coalMode === "box"
+    ? (n(d.boxCoals) > 0 ? n(d.boxPrice) / n(d.boxCoals) : 0)
+    : n(d.coalPrice);
+
+  const bowlSum = (d.bowls || []).reduce((s, b) => s + n(b.sum), 0);
+  const bowlQty = (d.bowls || []).reduce((s, b) => s + n(b.qty), 0);
+  const bowlUnit = bowlQty > 0 ? bowlSum / bowlQty : 0;
+  const bowlsPlanned = (d.bowls || []).reduce(
+    (s, b) => s + (n(b.months) > 0 ? n(b.sum) / n(b.months) : 0), 0);
+  const breakMonthly = n(d.breakQty) * bowlUnit;
+  const bowlsMonthly = bowlsPlanned + breakMonthly;
+
+  const suppliesMonthly = (d.supplies || []).reduce((s, x) => s + n(x.cost), 0);
+
+  const tobacco = avgGram * gramsPerBowl;
+  const coal = n(d.coalsPerBowl) * coalUnit;
+  const bowls = bowlsMonthly / hookahs;
+  const supplies = suppliesMonthly / hookahs;
+  const total = tobacco + coal + bowls + supplies;
+
+  const price = n(d.price);
+  const factHookahs = n(d.factHookahs);
+  const factGrams = factHookahs > 0 && shelf.anyCounted ? shelf.usedG / factHookahs : 0;
+  const deltaG = factGrams > 0 ? factGrams - gramsPerBowl : 0;
+
+  return {
+    hookahs, gramsPerBowl, avgGram, avgAuto, coalUnit, bowlUnit,
+    bowlsPlanned, breakMonthly, bowlsMonthly, suppliesMonthly,
+    tobacco, coal, bowls, supplies, total,
+    price,
+    margin: price - total,
+    fc: price > 0 ? (total / price) * 100 : 0,
+    markup: total > 0 && price > 0 ? (price / total - 1) * 100 : 0,
+    factHookahs, factGrams, deltaG,
+    deltaRub: deltaG * factHookahs * avgGram,
+    hookahsByTobacco: gramsPerBowl > 0 ? shelf.usedG / gramsPerBowl : 0,
+    monthTobaccoG: hookahs * gramsPerBowl,
+    monthTobaccoRub: hookahs * tobacco,
+    monthCoal: hookahs * coal,
+    monthTotal: hookahs * total,
+    monthRevenue: hookahs * price,
+    monthProfit: hookahs * (price - total),
+  };
+}
+
+/* ── формат ────────────────────────────────────────────── */
+const f = (v, d = 0) =>
+  (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
+const uid = () => Math.random().toString(36).slice(2, 9);
+
+/* ── PDF: текстовый слой читаем на устройстве ─────────── */
+const COL_GAP = 5;            // разрыв больше — значит, соседняя колонка
+const IS_NUM = /^-?\d[\d\s\u00A0]*(?:[.,]\d+)?$/;
+const JUNK = /^(итого|всего|ндс|инн|кпп|бик|р\/с|к\/с|сч[её]т|накладн|поставщик|покупател|подпис|дата|отпуск|груз)/i;
+const HEAD_WORDS = ["наимен", "товар", "кол-во", "количест", "цена", "сумма", "вес", "ед."];
+
+const isNum = (c) => IS_NUM.test(String(c).trim());
+const letters = (c) => String(c).replace(/[^A-Za-zА-Яа-яЁё]/g, "").length;
+
+function loadPdfJs() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  return new Promise((res, rej) => {
+    const sc = document.createElement("script");
+    sc.src = PDFJS_CDN + "/pdf.min.js";
+    sc.onload = () => {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN + "/pdf.worker.min.js";
+      res(window.pdfjsLib);
+    };
+    sc.onerror = () => rej(new Error("cdn"));
+    document.head.appendChild(sc);
+  });
+}
+
+/* Куски текста на одной высоте склеиваем в ячейки по горизонтальным разрывам */
+function splitCells(items) {
+  const out = [];
+  let cur = null;
+  items.sort((a, b) => a.x - b.x).forEach((it) => {
+    const gap = cur ? it.x - (cur.x + cur.w) : 0;
+    if (cur && gap < COL_GAP) {
+      cur.s += (gap > 0.6 ? " " : "") + it.s;
+      cur.w = it.x + it.w - cur.x;
+    } else {
+      if (cur) out.push(cur.s.trim());
+      cur = { x: it.x, w: it.w, s: it.s };
+    }
+  });
+  if (cur) out.push(cur.s.trim());
+  return out.filter((x) => x !== "");
+}
+
+/* Строка накладной: есть название и минимум два числа, нет реквизитов и итогов */
+function isItemRow(r) {
+  if (r.length < 3) return false;
+  const name = r.find((c) => !isNum(c) && letters(c) >= 3);
+  if (!name || JUNK.test(name)) return false;
+  const nums = r.filter(isNum);
+  if (nums.length < 2) return false;
+  // ИНН, расчётные счета и прочие длинные идентификаторы
+  if (nums.some((c) => !/[.,]/.test(c) && c.replace(/\D/g, "").length >= 9)) return false;
+  return true;
+}
+
+async function pdfToGrid(file) {
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const lines = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const page = await doc.getPage(p);
+    const tc = await page.getTextContent();
+    const byLine = new Map();
+    tc.items.forEach((it) => {
+      if (!String(it.str).trim()) return;
+      const y = Math.round(it.transform[5]);
+      const arr = byLine.get(y) || [];
+      arr.push({ x: it.transform[4], w: it.width || 0, s: it.str });
+      byLine.set(y, arr);
+    });
+    [...byLine.entries()].sort((a, b) => b[0] - a[0]).forEach(([, items]) => lines.push(splitCells(items)));
+  }
+
+  const items = lines.filter(isItemRow);
+  if (!items.length) throw new Error("empty");
+
+  const width = Math.max(...items.map((r) => r.length));
+  const pad = (r) => [...r, ...Array(Math.max(width - r.length, 0)).fill("")];
+
+  // заголовок таблицы, если он есть
+  const head = lines.find((r) => r.length >= 3 &&
+    r.filter((c) => HEAD_WORDS.some((w) => String(c).toLowerCase().includes(w))).length >= 2);
+  const headers = head && head.length >= width - 1
+    ? pad(head).map((h, k) => String(h).trim() || `Колонка ${k + 1}`)
+    : Array.from({ length: width }, (_, k) => `Колонка ${k + 1}`);
+
+  const first = pad(items[0]);
+  const numCols = first.map((c, k) => (isNum(c) ? k : -1)).filter((k) => k >= 0);
+  return {
+    headers,
+    grid: [headers, ...items.map(pad)],
+    colName: String(first.findIndex((c) => !isNum(c) && letters(c) >= 3)),
+    colQty: String(numCols[0] ?? 1),
+    colSum: String(numCols[numCols.length - 1] ?? width - 1),
+  };
+}
+
+/* ── Telegram ──────────────────────────────────────────── */
+const tg = typeof window !== "undefined" ? window.Telegram?.WebApp : null;
+const openTg = (url) => {
+  if (tg?.openTelegramLink) tg.openTelegramLink(url);
+  else window.open(url, "_blank", "noopener");
+};
+
+/* ── хранилище: CloudStorage в Telegram, локальное — вне ── */
+const store = {
+  async get(k) {
+    if (tg?.CloudStorage?.getItem) {
+      return new Promise((res) => tg.CloudStorage.getItem(k, (e, v) => res(e ? null : v || null)));
+    }
+    try { const r = await window.storage.get(k); return r?.value ?? null; } catch (e) { return null; }
+  },
+  async set(k, v) {
+    if (tg?.CloudStorage?.setItem) {
+      return new Promise((res) => tg.CloudStorage.setItem(k, v, () => res(true)));
+    }
+    await window.storage.set(k, v); return true;
+  },
+};
+
+const DEFAULTS = {
+  profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
+  arrivals: [], inv: {}, prices: {},
+  days: "30",
+  gramSource: "manual", manualGram: "8",
+  gramsPerBowl: "24",
+  coalMode: "unit", coalPrice: "8", boxPrice: "", boxCoals: "", coalsPerBowl: "7",
+  hookahs: "2000", factHookahs: "",
+  bowls: [{ id: "b1", name: "Чаши", sum: "30000", qty: "", months: "2" }],
+  breakQty: "0",
+  supplies: [
+    { id: "s1", name: "Моющее средство", cost: "1000" },
+    { id: "s2", name: "Ершики", cost: "1000" },
+  ],
+  price: "900",
+  seenDemo: false,
+  history: [],            // закрытые периоды, свежие сверху
+  queue: [],              // отчёты, которые не ушли в админку
+};
+const KEY = "foodcost:station:v3";
+
+/* ── отправка в админку ────────────────────────────────── */
+async function postToAdmin(payload) {
+  if (!ADMIN_ENDPOINT) return { ok: false, reason: "no-endpoint" };
+  try {
+    await fetch(ADMIN_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" }, // простой запрос — без preflight
+      body: JSON.stringify(payload),
+    });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: "network" };
+  }
+}
+
+/* ── блоки интерфейса ──────────────────────────────────── */
+const Section = ({ title, footer, children }) => (
+  <section className="sect">
+    {title && <h2 className="hd">{title}</h2>}
+    <div className="card">{children}</div>
+    {footer && <p className="ft">{footer}</p>}
+  </section>
+);
+
+const Step = ({ num, title, text, status }) => (
+  <div className="step">
+    <div className="step-n">{num}</div>
+    <div className="step-b">
+      <b>{title}</b>
+      <p>{text}</p>
+      {status && <span className="step-s">{status}</span>}
+    </div>
+  </div>
+);
+
+const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type }) => (
+  <label className="row">
+    <span className="lb">{label}{hint && <small>{hint}</small>}</span>
+    <span className={"val" + (readOnly ? "" : " pill")}>
+      <input className="num" inputMode={type === "tel" ? "tel" : "decimal"} type={type || "text"}
+        value={value} readOnly={readOnly} placeholder={placeholder}
+        onChange={(e) => onChange && onChange(e.target.value)} />
+      {unit && <em>{unit}</em>}
+    </span>
+  </label>
+);
+
+const Text = ({ label, hint, value, onChange, placeholder }) => (
+  <label className="row">
+    <span className="lb">{label}{hint && <small>{hint}</small>}</span>
+    <span className="val pill">
+      <input value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+    </span>
+  </label>
+);
+
+const Pick = ({ label, hint, value, onChange, options }) => (
+  <label className="row">
+    <span className="lb">{label}{hint && <small>{hint}</small>}</span>
+    <span className="val sel">
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+      </select>
+    </span>
+  </label>
+);
+
+const Stat = ({ label, note, value, tone, strong }) => (
+  <div className={"row" + (strong ? " strong" : "")}>
+    <span className="lb">{label}{note && <small>{note}</small>}</span>
+    <span className={"out " + (tone || "")}>{value}</span>
+  </div>
+);
+
+const Tap = ({ children, onClick, tone, disabled }) => (
+  <button className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
+    <span>{children}</span></button>
+);
+
+/* ── динамика ──────────────────────────────────────────── */
+const METRICS = [
+  ["total", "Себестоимость", "₽", 1],
+  ["fc", "Food cost", "%", 1],
+  ["usedG", "Реализация", "г", 0],
+  ["factGrams", "Закладка", "г", 1],
+];
+
+const shortDate = (iso) =>
+  new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+
+function Chart({ points, digits, unit }) {
+  if (points.length < 2) {
+    return <div className="empty">Нужно два закрытых периода, чтобы было что сравнивать.<br />
+      Сейчас закрыт {points.length === 1 ? "один" : "ни один"}.</div>;
+  }
+  const W = 320, H = 128, P = 10;
+  const vs = points.map((p) => p.v);
+  const max = Math.max(...vs), min = Math.min(...vs);
+  const span = (max - min) || Math.max(Math.abs(max), 1) * 0.2;
+  const lo = min - span * 0.2, hi = max + span * 0.2;
+  const x = (i) => P + (i * (W - P * 2)) / (points.length - 1);
+  const y = (v) => H - P - ((v - lo) / (hi - lo)) * (H - P * 2);
+  const line = points.map((p, i) => `${x(i)},${y(p.v)}`).join(" ");
+  const area = `${P},${H - P} ${line} ${W - P},${H - P}`;
+  const last = points[points.length - 1];
+
+  return (
+    <div className="chart">
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img"
+        aria-label={`Динамика: ${points.map((p) => p.label + " " + p.v).join(", ")}`}>
+        <polygon points={area} fill="var(--blue)" opacity="0.10" />
+        <polyline points={line} fill="none" stroke="var(--blue)" strokeWidth="2"
+          strokeLinejoin="round" strokeLinecap="round" />
+        {points.map((p, i) => (
+          <circle key={i} cx={x(i)} cy={y(p.v)} r={i === points.length - 1 ? 4.5 : 2.5}
+            fill={i === points.length - 1 ? "var(--blue)" : "var(--group)"}
+            stroke="var(--blue)" strokeWidth="2" />
+        ))}
+      </svg>
+      <div className="chart-x">
+        <span>{points[0].label}</span>
+        <span>{last.label}</span>
+      </div>
+    </div>
+  );
+}
+
+/* ── реклама проектов TBF ──────────────────────────────── */
+const Promo = () => (
+  <section className="sect">
+    <h2 className="hd">Ещё от «Табак без фильтра»</h2>
+    <div className="card">
+      <button className="promo" onClick={() => openTg(TBF.bot.url)}>
+        <span className="promo-i mix"><b>TBF</b></span>
+        <span className="promo-b">
+          <b>Миксолог TBF</b>
+          <small>Соберёт микс под ваш бар: по вкусам, брендам или из того, что стоит на полке</small>
+          <em>{TBF.bot.handle}</em>
+        </span>
+        <span className="promo-go">Открыть</span>
+      </button>
+      <button className="promo" onClick={() => openTg(TBF.channel.url)}>
+        <span className="promo-i ch"><b>ТБФ</b></span>
+        <span className="promo-b">
+          <b>Табак без фильтра</b>
+          <small>Канал про табак без рекламных соплей: разборы, полка, деньги, кухня индустрии</small>
+          <em>{TBF.channel.handle}</em>
+        </span>
+        <span className="promo-go">Читать</span>
+      </button>
+    </div>
+  </section>
+);
+
+/* ── экран знакомства ──────────────────────────────────── */
+function Onboarding({ onDone }) {
+  const [p, setP] = useState({
+    venue: "", role: "Кальянный мастер", name: "",
+    phone: tg?.initDataUnsafe?.user?.phone_number || "", consent: false,
+  });
+  const ok = p.venue.trim() && p.name.trim() && p.phone.trim().length >= 6 && p.consent;
+
+  const askContact = () => {
+    if (!tg?.requestContact) return;
+    tg.requestContact((granted, res) => {
+      const phone = res?.responseUnsafe?.contact?.phone_number;
+      if (granted && phone) setP((x) => ({ ...x, phone }));
+    });
+  };
+
+  return (
+    <div className="ios">
+      <style>{CSS}</style>
+      <main className="page onb">
+        <div className="onb-top">
+          <div className="onb-badge">TBF</div>
+          <h1>Food cost для кальянной</h1>
+          <p>Считает реальную себестоимость чаши: табак, уголь, чаши, расходники.
+            Перед началом — пара строк о вас.</p>
+        </div>
+
+        <Section title="Кто вы">
+          <Text label="Заведение" value={p.venue} placeholder="Например, Nebo Lounge"
+            onChange={(v) => setP({ ...p, venue: v })} />
+          <Pick label="Должность" value={p.role} onChange={(v) => setP({ ...p, role: v })}
+            options={[["Кальянный мастер", "Кальянный мастер"], ["Старший мастер", "Старший мастер"],
+            ["Управляющий", "Управляющий"], ["Владелец", "Владелец"], ["Другое", "Другое"]]} />
+          <Text label="Как вас зовут" value={p.name} placeholder="Имя"
+            onChange={(v) => setP({ ...p, name: v })} />
+          <Field label="Телефон" type="tel" value={p.phone} placeholder="+7 900 000-00-00"
+            onChange={(v) => setP({ ...p, phone: v })} />
+          {tg?.requestContact && <Tap onClick={askContact}>Подставить номер из Telegram</Tap>}
+        </Section>
+
+        <Section footer={<>Расчёты остаются на вашем устройстве. В общую базу уходит только то, что
+          перечислено выше, и итоги отчёта, когда вы нажимаете «Отправить».
+          {PRIVACY_URL && <> <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a>.</>}</>}>
+          <button className="row check" onClick={() => setP({ ...p, consent: !p.consent })}>
+            <span className={"box-c" + (p.consent ? " on" : "")}>{p.consent ? "✓" : ""}</span>
+            <span className="lb">Согласен передать заведение, должность, имя и телефон
+              команде «Табак без фильтра» и получать сообщения по проекту</span>
+          </button>
+        </Section>
+
+        <button className="cta" disabled={!ok}
+          onClick={() => onDone({ ...p, tgId: tg?.initDataUnsafe?.user?.id || null,
+            tgUser: tg?.initDataUnsafe?.user?.username || null, createdAt: new Date().toISOString() })}>
+          Начать считать
+        </button>
+        <p className="ft" style={{ textAlign: "center", marginTop: 12 }}>
+          Без телефона не пустит — по нему мы связываемся, если в расчётах что-то поедет.
+        </p>
+      </main>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════════════════════════════ */
+export default function FoodCost() {
+  const [d, setD] = useState(DEFAULTS);
+  const [tab, setTab] = useState("cost");
+  const [ready, setReady] = useState(false);
+  const [saveErr, setSaveErr] = useState(false);
+  const [copied, setCopied] = useState("");
+  const [scrolled, setScrolled] = useState(false);
+  const [sheet, setSheet] = useState(null);     // 'profile' | null
+  const [imp, setImp] = useState(null);         // состояние импорта накладной
+  const [sent, setSent] = useState("");
+  const [metric, setMetric] = useState("total");
+  const set = (patch) => setD((p) => ({ ...p, ...patch }));
+
+  useEffect(() => {
+    (async () => {
+      try { tg?.ready?.(); tg?.expand?.(); } catch (e) { /* не в Telegram */ }
+      const raw = await store.get(KEY);
+      if (raw) { try { setD({ ...DEFAULTS, ...JSON.parse(raw) }); } catch (e) { /* битые данные */ } }
+      setReady(true);
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    const t = setTimeout(async () => {
+      try { await store.set(KEY, JSON.stringify(d)); setSaveErr(false); }
+      catch (e) { setSaveErr(true); }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [d, ready]);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled((window.scrollY || 0) > 110);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // накопившиеся отчёты уходят сами, как только появляется связь
+  useEffect(() => {
+    if (!ready || !ADMIN_ENDPOINT || !(d.queue || []).length) return;
+    (async () => {
+      const rest = [];
+      for (const item of d.queue) {
+        const res = await postToAdmin(item);
+        if (!res.ok) rest.push(item);
+      }
+      if (rest.length !== d.queue.length) setD((p) => ({ ...p, queue: rest }));
+    })();
+  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const shelf = useMemo(() => computeShelf(d), [d]);
+  const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const prev = (d.history || [])[0] || null;
+  const dTotal = prev ? c.total - prev.total : 0;
+
+  const seg = [
+    { k: "Табак", v: c.tobacco, col: "var(--blue)" },
+    { k: "Уголь", v: c.coal, col: "var(--gray)" },
+    { k: "Чаши", v: c.bowls, col: "var(--orange)" },
+    { k: "Расходники", v: c.supplies, col: "var(--green)" },
+  ];
+  const verdict = c.fc === 0 ? null
+    : c.fc <= 30 ? { t: "норма", cl: "ok" }
+      : c.fc <= 35 ? { t: "многовато", cl: "mid" }
+        : { t: "высокий", cl: "warn" };
+
+  /* ── ручной приход ── */
+  const [na, setNa] = useState({ name: "", brand: "", grams: "", price: "" });
+  const addArrival = () => {
+    if (!na.name.trim() || n(na.grams) <= 0 || n(na.price) <= 0) return;
+    setD((p) => ({
+      ...p,
+      arrivals: [{ id: uid(), ...na, name: na.name.trim() }, ...p.arrivals],
+      gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
+      seenDemo: true,
+    }));
+    setNa({ name: "", brand: na.brand, grams: na.grams, price: "" });
+  };
+  const setInv = (name, k, v) =>
+    setD((p) => ({ ...p, inv: { ...p.inv, [name]: { ...(p.inv[name] || {}), [k]: v } } }));
+
+  const closePeriod = () => {
+    if (!window.confirm("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся.")) return;
+    const inv = {}, prices = {};
+    shelf.rows.forEach((r) => {
+      inv[r.name] = { start: String(r2(r.stockNow)), end: "" };
+      if (r.perG > 0) prices[r.name] = String(r2(r.perG));
+    });
+    const snap = {
+      id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
+      usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
+      stockG: r2(shelf.stockG), stockRub: r2(shelf.stockRub),
+      avgGram: r2(c.avgGram), gramsPerBowl: c.gramsPerBowl,
+      factHookahs: c.factHookahs, factGrams: r2(c.factGrams), deltaRub: r2(c.deltaRub),
+      tobacco: r2(c.tobacco), coal: r2(c.coal), bowls: r2(c.bowls), supplies: r2(c.supplies),
+      total: r2(c.total), price: c.price, fc: r2(c.fc), margin: r2(c.margin), hookahs: c.hookahs,
+      top: shelf.rows.filter((r) => r.used > 0).slice(0, 5)
+        .map((r) => ({ name: r.name, used: r2(r.used), rub: r2(r.usedRub) })),
+    };
+    setD((p) => ({
+      ...p, inv, prices, arrivals: [], factHookahs: "",
+      history: [snap, ...(p.history || [])].slice(0, 24),
+    }));
+    setTab("rep");
+  };
+
+  /* ── импорт накладной: Excel / CSV ── */
+  const guess = (headers, words) => {
+    const i = headers.findIndex((h) => words.some((w) => String(h).toLowerCase().includes(w)));
+    return i >= 0 ? String(i) : "0";
+  };
+
+  const onExcel = async (file) => {
+    if (!file) return;
+    setImp({ stage: "loading", msg: "Читаю файл…" });
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array" });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const grid = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false, defval: "" });
+      if (!grid.length) throw new Error("пусто");
+      // строка заголовков — первая, где больше двух непустых ячеек
+      let hi = grid.findIndex((r) => r.filter((x) => String(x).trim()).length >= 3);
+      if (hi < 0) hi = 0;
+      const headers = grid[hi].map((h, i) => String(h).trim() || `Колонка ${i + 1}`);
+      setImp({
+        stage: "map", grid, headerRow: hi, headers,
+        colName: guess(headers, ["наимен", "товар", "аромат", "позиц", "продук"]),
+        colQty: guess(headers, ["вес", "масса", "кол", "количест", "объем", "объём"]),
+        colSum: guess(headers, ["сумма", "итого", "стоим", "цена"]),
+        unit: "g", packG: "250",
+      });
+    } catch (e) {
+      setImp({ stage: "error", msg: "Не смог прочитать файл. Нужен .xlsx, .xls или .csv с таблицей." });
+    }
+  };
+
+  const buildItems = (st) => {
+    const out = [];
+    for (let i = st.headerRow + 1; i < st.grid.length; i++) {
+      const r = st.grid[i] || [];
+      const name = String(r[+st.colName] ?? "").trim();
+      const qty = n(r[+st.colQty]);
+      const sum = n(r[+st.colSum]);
+      const grams = st.unit === "g" ? qty : qty * n(st.packG);
+      if (name && grams > 0 && sum > 0) out.push({ id: uid(), name, brand: "", grams: String(r2(grams)), price: String(r2(sum)) });
+      if (out.length > 300) break;
+    }
+    return out;
+  };
+
+  /* ── импорт накладной: PDF ── */
+  const onPdf = async (file) => {
+    if (!file) return;
+    setImp({ stage: "loading", msg: "Читаю PDF…" });
+    try {
+      const g = await pdfToGrid(file);
+      setImp({
+        stage: "map", grid: g.grid, headers: g.headers, headerRow: 0,
+        colName: g.colName, colQty: g.colQty, colSum: g.colSum,
+        unit: "g", packG: "250",
+      });
+    } catch (e) {
+      setImp({
+        stage: "error",
+        msg: e.message === "cdn"
+          ? "Не загрузился модуль чтения PDF — проверьте интернет или загрузите Excel."
+          : "В этом PDF нет текста — похоже, это скан или фотография. Попросите накладную в Excel либо выгрузите её из учётной системы.",
+      });
+    }
+  };
+
+  const commitImport = (items) => {
+    setD((p) => ({
+      ...p,
+      arrivals: [...items.map((x) => ({ ...x })), ...p.arrivals],
+      gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
+      seenDemo: true,
+    }));
+    setImp(null);
+  };
+
+  /* ── отчёт ── */
+  const report = useMemo(() => {
+    const top = shelf.rows.filter((r) => r.used > 0).slice(0, 5)
+      .map((r, i) => `${i + 1}. ${r.name} — ${f(r.used)} г / ${f(r.usedRub)} ₽`).join("\n");
+    return [
+      `FOOD COST · период ${f(n(d.days))} дн.`,
+      d.profile ? `${d.profile.venue} · ${d.profile.role} · ${d.profile.name}` : ``,
+      ``,
+      `Себестоимость кальяна: ${f(c.total, 1)} ₽`,
+      `  табак ${f(c.tobacco, 1)} · уголь ${f(c.coal, 1)} · чаши ${f(c.bowls, 2)} · расходники ${f(c.supplies, 2)}`,
+      `Цена грамма: ${f(c.avgGram, 2)} ₽ · в чашу ${f(c.gramsPerBowl)} г`,
+      c.price > 0 ? `Цена ${f(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${f(c.margin, 1)} ₽` : `Цена не задана`,
+      ``,
+      shelf.anyCounted ? `Реализация: ${f(shelf.usedG)} г / ${f(shelf.usedRub)} ₽` : `Инвентаризация не проведена`,
+      shelf.anyCounted ? `Остаток полки: ${f(shelf.stockG)} г / ${f(shelf.stockRub)} ₽` : ``,
+      c.factGrams > 0
+        ? `Факт. закладка: ${f(c.factGrams, 1)} г при норме ${f(c.gramsPerBowl)} г (${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г → ${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽ за период)`
+        : ``,
+      prev ? `\nПрошлый период: ${f(prev.total, 1)} ₽ · food cost ${f(prev.fc, 1)}% → сейчас ${f(c.total, 1)} ₽ · ${f(c.fc, 1)}%` : ``,
+      top ? `\nТоп реализации:\n${top}` : ``,
+      ``,
+      `План месяца (${f(c.hookahs)} кальянов): бюджет ${f(c.monthTotal)} ₽` +
+      (c.price > 0 ? ` · выручка ${f(c.monthRevenue)} ₽ · прибыль ${f(c.monthProfit)} ₽` : ``),
+    ].filter((x) => x !== ``).join("\n");
+  }, [d, shelf, c, prev]);
+
+  const csv = useMemo(() => {
+    const head = "Аромат;Бренд;Приход г;Приход ₽;Было г;Осталось г;Ушло г;Цена грамма ₽;Сумма ₽;Хватит дней";
+    const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
+    const lines = shelf.rows.map((r) => [
+      r.name, r.brand || "", dec(r.inG, 0), dec(r.inRub, 0), dec(r.startG, 0), dec(r.endG, 0),
+      dec(r.used, 0), dec(r.perG, 2), dec(r.usedRub, 0),
+      r.daysLeft === null ? "" : dec(r.daysLeft, 0),
+    ].join(";"));
+    return "\uFEFF" + [head, ...lines].join("\n");
+  }, [shelf]);
+
+  const historyCsv = useMemo(() => {
+    const head = "Дата;Дней;Себестоимость ₽;Табак ₽;Уголь ₽;Чаши ₽;Расходники ₽;Цена ₽;Food cost %;Маржа ₽;Цена грамма ₽;Норма г;Факт закладка г;Реализация г;Реализация ₽;Остаток г;Остаток ₽";
+    const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
+    const lines = [...(d.history || [])].reverse().map((h) => [
+      new Date(h.closedAt).toLocaleDateString("ru-RU"), dec(h.days, 0),
+      dec(h.total, 1), dec(h.tobacco, 1), dec(h.coal, 1), dec(h.bowls, 2), dec(h.supplies, 2),
+      dec(h.price, 0), dec(h.fc, 1), dec(h.margin, 1), dec(h.avgGram, 2),
+      dec(h.gramsPerBowl, 0), dec(h.factGrams, 1),
+      dec(h.usedG, 0), dec(h.usedRub, 0), dec(h.stockG, 0), dec(h.stockRub, 0),
+    ].join(";"));
+    return "\uFEFF" + [head, ...lines].join("\n");
+  }, [d.history]);
+
+  const payload = useMemo(() => ({
+    type: "report",
+    ts: new Date().toISOString(),
+    venue: d.profile?.venue || "", role: d.profile?.role || "",
+    name: d.profile?.name || "", phone: d.profile?.phone || "",
+    tgId: d.profile?.tgId || "", tgUser: d.profile?.tgUser || "",
+    days: n(d.days), hookahsMonth: c.hookahs, hookahsFact: c.factHookahs,
+    avgGram: r2(c.avgGram), gramsPerBowl: c.gramsPerBowl, factGrams: r2(c.factGrams),
+    tobacco: r2(c.tobacco), coal: r2(c.coal), bowls: r2(c.bowls), supplies: r2(c.supplies),
+    total: r2(c.total), price: c.price, fc: r2(c.fc), margin: r2(c.margin),
+    usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub),
+    stockG: r2(shelf.stockG), stockRub: r2(shelf.stockRub),
+    flavors: shelf.rows.length,
+    periods: (d.history || []).length,
+    prevTotal: prev ? prev.total : "",
+  }), [d, c, shelf, prev]);
+
+  const sendReport = async () => {
+    setSent("wait");
+    const res = await postToAdmin(payload);
+    if (res.ok) { setSent("ok"); setTimeout(() => setSent(""), 2500); }
+    else {
+      setD((p) => ({ ...p, queue: [...(p.queue || []).slice(-19), payload] }));
+      setSent(res.reason === "no-endpoint" ? "queued" : "err");
+      setTimeout(() => setSent(""), 3500);
+    }
+  };
+
+  const copy = async (text, what) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(what); setTimeout(() => setCopied(""), 1800);
+    } catch (e) { setCopied("fail"); setTimeout(() => setCopied(""), 2500); }
+  };
+
+  const deleteProfile = async () => {
+    if (!window.confirm("Удалить профиль и все расчёты? Запрос на удаление ваших данных уйдёт в базу TBF.")) return;
+    await postToAdmin({ ...payload, type: "delete" });
+    try { await store.set(KEY, JSON.stringify({ ...DEFAULTS })); } catch (e) { /* уже пусто */ }
+    setD(DEFAULTS); setSheet(null); setTab("cost");
+  };
+
+  const resetAll = () => {
+    if (!window.confirm("Удалить все данные и вернуть значения по умолчанию?")) return;
+    setD({ ...DEFAULTS, profile: d.profile }); setTab("cost"); setSheet(null);
+  };
+
+  if (!ready) return <div className="ios"><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
+  if (!d.profile?.consent) return <Onboarding onDone={(p) => set({ profile: { ...p, consent: true } })} />;
+
+  const TABS = [["stock", "1 Приход"], ["inv", "2 Остатки"], ["cost", "3 Расчёт"], ["rep", "4 Отчёт"]];
+  const initials = (d.profile.name || "?").trim().slice(0, 1).toUpperCase();
+
+  return (
+    <div className="ios">
+      <style>{CSS}</style>
+
+      <header className="nav">
+        <div className="nav-top">
+          <span className="nav-t">Себестоимость кальяна</span>
+          <span className="nav-r">
+            <span className={"nav-v" + (scrolled ? " on" : "")}>{f(c.total, 1)} ₽</span>
+            <button className="ava" onClick={() => setSheet("profile")} aria-label="Профиль">{initials}</button>
+          </span>
+        </div>
+        <div className="segctl">
+          {TABS.map(([k, t]) => (
+            <button key={k} data-on={tab === k ? "1" : "0"} onClick={() => setTab(k)}>{t}</button>
+          ))}
+        </div>
+      </header>
+
+      <main className="page">
+        <div className="hero">
+          <div className="cap">Один кальян обходится вам в</div>
+          <div className="big">{f(c.total, 1)}<em>₽</em></div>
+          <div className="meta">
+            {c.price > 0
+              ? <>Продаёте за {f(c.price)} ₽ — зарабатываете <b>{f(c.margin, 1)} ₽</b> с кальяна</>
+              : <>Укажите цену в меню на вкладке «3 Расчёт», чтобы увидеть заработок</>}
+          </div>
+          <div className="pills">
+            {verdict && <span className={"pill-fc " + verdict.cl}>Food cost {f(c.fc, 1)}% — {verdict.t}</span>}
+            {prev && (
+              <span className={"pill-fc " + (dTotal > 0.05 ? "warn" : dTotal < -0.05 ? "ok" : "")}>
+                {dTotal > 0.05 ? "↑" : dTotal < -0.05 ? "↓" : "="} {f(Math.abs(dTotal), 1)} ₽ к прошлому периоду
+              </span>
+            )}
+          </div>
+          <div className="storage">
+            {seg.map((s) => <div key={s.k} style={{ flexGrow: Math.max(s.v, 0.001), background: s.col }} />)}
+          </div>
+          <div className="legend">
+            {seg.map((s) => (
+              <span key={s.k}><i style={{ background: s.col }} />{s.k} {f(s.v, 1)} ₽
+                <em>{c.total > 0 ? f((s.v / c.total) * 100) : 0}%</em></span>
+            ))}
+          </div>
+          {saveErr && <div className="meta warn" style={{ marginTop: 8 }}>Данные не сохраняются</div>}
+        </div>
+
+        {!d.seenDemo && (
+          <div className="banner">
+            <div>Сейчас здесь пример из методички: 8 ₽ за грамм, 24 г в чашу, 2000 кальянов.
+              Замените цифры на свои — считать начнёт по вашей станции.</div>
+            <button onClick={() => set({ seenDemo: true })}>Понятно</button>
+          </div>
+        )}
+
+        {/* ═══════ 1 · ПРИХОД ═══════ */}
+        {tab === "stock" && (
+          <>
+            <Step num="1" title="Внесите накладные"
+              text="Загрузите файл накладной или впишите поставку руками. Приложение само посчитает, сколько стоит грамм каждого аромата."
+              status={d.arrivals.length ? `Внесено позиций: ${d.arrivals.length}` : "Пока ничего не внесено"} />
+
+            {/* импорт файлом */}
+            <Section title="Загрузить накладную файлом"
+              footer="Всё разбирается прямо на устройстве, файл никуда не уходит. PDF подойдёт, если это выгрузка из учётной системы: в скане и фотографии текста нет, распознать нечего.">
+              <label className="row tap">
+                <span>Выбрать Excel или CSV</span>
+                <input type="file" accept=".xlsx,.xls,.csv" className="hidden"
+                  onChange={(e) => { onExcel(e.target.files?.[0]); e.target.value = ""; }} />
+              </label>
+              <label className="row tap">
+                <span>Выбрать PDF</span>
+                <input type="file" accept="application/pdf" className="hidden"
+                  onChange={(e) => { onPdf(e.target.files?.[0]); e.target.value = ""; }} />
+              </label>
+              <a className="row tap sub" download="shablon-nakladnoy.csv"
+                href={"data:text/csv;charset=utf-8," + encodeURIComponent("\uFEFFНаименование;Вес г;Сумма ₽\nGrape;250;1900\nMint;250;1750\n")}>
+                <span>Скачать шаблон таблицы</span></a>
+            </Section>
+
+            {imp?.stage === "loading" && (
+              <Section><div className="empty">{imp.msg}</div></Section>
+            )}
+
+            {imp?.stage === "error" && (
+              <Section>
+                <div className="row alert"><span className="lb two"><b>Не вышло</b><small>{imp.msg}</small></span></div>
+                <Tap onClick={() => setImp(null)}>Закрыть</Tap>
+              </Section>
+            )}
+
+            {imp?.stage === "map" && (
+              <Section title="Что в каких колонках"
+                footer="Приложение угадало — проверьте и поправьте. Если вес указан прямо в названии, он попадёт в одно из числовых полей.">
+                <Pick label="Название" value={imp.colName} onChange={(v) => setImp({ ...imp, colName: v })}
+                  options={imp.headers.map((h, i) => [String(i), h])} />
+                <Pick label="Вес или количество" value={imp.colQty} onChange={(v) => setImp({ ...imp, colQty: v })}
+                  options={imp.headers.map((h, i) => [String(i), h])} />
+                <Pick label="Сумма по строке" value={imp.colSum} onChange={(v) => setImp({ ...imp, colSum: v })}
+                  options={imp.headers.map((h, i) => [String(i), h])} />
+                <Pick label="В этой колонке" value={imp.unit} onChange={(v) => setImp({ ...imp, unit: v })}
+                  options={[["g", "Граммы"], ["pcs", "Штуки — пачки"]]} />
+                {imp.unit === "pcs" && (
+                  <Field label="Вес одной пачки" unit="г" value={imp.packG}
+                    onChange={(v) => setImp({ ...imp, packG: v })} />
+                )}
+                <Tap onClick={() => {
+                  const items = buildItems(imp);
+                  setImp(items.length ? { stage: "preview", items } : { stage: "error", msg: "В таблице не нашлось строк с названием, весом и суммой одновременно. Проверьте выбор колонок." });
+                }}>Показать, что получилось</Tap>
+                <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
+              </Section>
+            )}
+
+            {imp?.stage === "preview" && (
+              <Section title={`Нашлось позиций: ${imp.items.length}`}
+                footer="Проверьте цену грамма — если что-то выглядит странно, отмените и поправьте колонки.">
+                {imp.items.slice(0, 40).map((x) => (
+                  <div className="row" key={x.id}>
+                    <span className="lb two"><b>{x.name}</b>
+                      <small>{f(n(x.grams))} г · {f(n(x.price))} ₽</small></span>
+                    <span className="out">{f(n(x.price) / Math.max(n(x.grams), 1), 2)} ₽/г</span>
+                  </div>
+                ))}
+                {imp.items.length > 40 && <div className="empty">…и ещё {imp.items.length - 40}</div>}
+                <Tap onClick={() => commitImport(imp.items)}>Добавить всё в приход</Tap>
+                <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
+              </Section>
+            )}
+
+            <Section title="Или впишите поставку руками">
+              <Text label="Аромат" value={na.name} placeholder="Grape" onChange={(v) => setNa({ ...na, name: v })} />
+              <Text label="Бренд" hint="не обязательно" value={na.brand} placeholder="Darkside"
+                onChange={(v) => setNa({ ...na, brand: v })} />
+              <Field label="Сколько пришло" unit="г" value={na.grams} placeholder="250"
+                onChange={(v) => setNa({ ...na, grams: v })} />
+              <Field label="Сколько заплатили" unit="₽" value={na.price} placeholder="1900"
+                onChange={(v) => setNa({ ...na, price: v })} />
+              {n(na.grams) > 0 && n(na.price) > 0 && (
+                <Stat label="Получается грамм" note={`${f(n(na.price))} ₽ ÷ ${f(n(na.grams))} г`}
+                  value={`${f(n(na.price) / n(na.grams), 2)} ₽`} />
+              )}
+              <Tap onClick={addArrival}>Добавить поставку</Tap>
+            </Section>
+
+            <Section title={`Полка · ${shelf.rows.length} ароматов`}
+              footer={shelf.rows.length ? "Средний по складу нужен для закупки. Для чаши точнее средний по тому, что реально выкуривают — он появится после шага 2." : null}>
+              {shelf.rows.length === 0 ? (
+                <div className="empty">Пока пусто.<br />Загрузите накладную или впишите поставку.</div>
+              ) : (
+                <>
+                  {shelf.rows.map((r) => (
+                    <div className="row" key={r.name}>
+                      <span className="lb two"><b>{r.name}</b>
+                        <small>{r.brand ? r.brand + " · " : ""}на полке {f(r.stockNow)} г</small></span>
+                      <span className="out two"><b>{f(r.perG, 2)} ₽/г</b>
+                        <small>пришло {f(r.inG)} г</small></span>
+                    </div>
+                  ))}
+                  <Stat label="Всего на полке" value={`${f(shelf.stockG)} г · ${f(shelf.stockRub)} ₽`} />
+                  <Stat label="Средний грамм по складу" note="вся сумма закупки ÷ все граммы"
+                    value={`${f(shelf.avgStock, 2)} ₽`} strong />
+                </>
+              )}
+            </Section>
+
+            {d.arrivals.length > 0 && (
+              <Section title={`Поставки за период · ${d.arrivals.length}`}>
+                {d.arrivals.slice(0, 60).map((a) => (
+                  <div className="row" key={a.id}>
+                    <span className="lb two"><b>{a.name}</b>
+                      <small>{f(n(a.grams))} г · {f(n(a.price))} ₽ · {f(n(a.price) / Math.max(n(a.grams), 1), 2)} ₽/г</small></span>
+                    <button className="del" aria-label="Удалить поставку"
+                      onClick={() => setD((p) => ({ ...p, arrivals: p.arrivals.filter((x) => x.id !== a.id) }))}>✕</button>
+                  </div>
+                ))}
+                <Stat label="Всего закуплено" value={`${f(shelf.inG)} г · ${f(shelf.inRub)} ₽`} strong />
+              </Section>
+            )}
+            <Promo />
+          </>
+        )}
+
+        {/* ═══════ 2 · ОСТАТКИ ═══════ */}
+        {tab === "inv" && (
+          <>
+            <Step num="2" title="Пересчитайте полку"
+              text="Впишите по каждому аромату: сколько было в начале периода и сколько осталось сейчас. Разницу с учётом поставок приложение посчитает само."
+              status={shelf.anyCounted ? `Пересчитано ароматов: ${shelf.rows.filter((r) => r.counted).length} из ${shelf.rows.length}` : "Пересчёт ещё не начат"} />
+
+            <Section title="Период">
+              <Field label="Сколько дней прошло" hint="между двумя пересчётами" unit="дней"
+                value={d.days} onChange={(v) => set({ days: v })} />
+            </Section>
+
+            <Section title="Остатки по ароматам" footer="Ушло = было + пришло − осталось.">
+              {shelf.rows.length === 0 ? (
+                <div className="empty">Сначала внесите поставки на вкладке «1 Приход».</div>
+              ) : (
+                <>
+                  <div className="row heads"><span className="lb">Аромат</span>
+                    <span className="pair"><em>было</em><em>осталось</em></span></div>
+                  {shelf.rows.map((r) => (
+                    <div className="row" key={r.name}>
+                      <span className="lb two"><b>{r.name}</b>
+                        <small className={r.counted && r.used < 0 ? "warn" : ""}>
+                          {r.counted ? `пришло ${f(r.inG)} г · ушло ${f(r.used)} г`
+                            : `пришло ${f(r.inG)} г · впишите остаток`}</small>
+                        {r.inG === 0 && (
+                          <button className="mini" onClick={() => setD((p) => {
+                            const inv = { ...p.inv }, prices = { ...p.prices };
+                            delete inv[r.name]; delete prices[r.name];
+                            return { ...p, inv, prices };
+                          })}>убрать аромат</button>
+                        )}
+                      </span>
+                      <span className="pair">
+                        <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.name}: было`}
+                          value={(d.inv[r.name] || {}).start ?? ""}
+                          onChange={(e) => setInv(r.name, "start", e.target.value)} />
+                        <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.name}: осталось`}
+                          value={(d.inv[r.name] || {}).end ?? ""}
+                          onChange={(e) => setInv(r.name, "end", e.target.value)} />
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
+            </Section>
+
+            {shelf.hasNegative && (
+              <Section>
+                <div className="row alert"><span className="lb two"><b>Где-то ошибка в цифрах</b>
+                  <small>У аромата осталось больше, чем было плюс пришло. Так не бывает: либо забыли внести
+                    поставку, либо ошиблись при пересчёте. Пока не поправите — расчёт врёт.</small></span></div>
+              </Section>
+            )}
+
+            {shelf.anyCounted && (
+              <>
+                <Section title="Сколько выкурили">
+                  {shelf.rows.filter((r) => r.used > 0).map((r) => (
+                    <div className="row bar" key={r.name}>
+                      <div className="bar-top"><span>{r.name}</span>
+                        <span className="out">{f(r.used)} г · {f(r.usedRub)} ₽</span></div>
+                      <div className="track">
+                        <i style={{ width: `${shelf.usedG > 0 ? (r.used / shelf.usedG) * 100 : 0}%` }} /></div>
+                    </div>
+                  ))}
+                  <Stat label="Всего ушло табака" value={`${f(shelf.usedG)} г`} />
+                  <Stat label="В деньгах" value={`${f(shelf.usedRub)} ₽`} />
+                  <Stat label="Грамм по реализации" note="деньги ÷ граммы — эта цифра идёт в расчёт чаши"
+                    value={`${f(shelf.avgSold, 2)} ₽`} strong />
+                </Section>
+
+                <Section title="Сколько реально кладёте в чашу"
+                  footer={c.factGrams > 0
+                    ? "Плюс — кладёте больше нормы и платите за это. Минус — кладёте меньше, и это уже вопрос к гостю."
+                    : "Введите количество кальянов по кассе — покажу, сколько граммов уходит на один кальян на самом деле."}>
+                  <Field label="Кальянов продано за период" hint="по кассе" unit="шт" value={d.factHookahs}
+                    placeholder="0" onChange={(v) => set({ factHookahs: v })} />
+                  <Stat label="Табака хватило бы на" note={`${f(shelf.usedG)} г ÷ ${f(c.gramsPerBowl)} г`}
+                    value={`${f(c.hookahsByTobacco)} чаш`} />
+                  {c.factGrams > 0 && (
+                    <>
+                      <Stat label="Реально кладёте" note={`${f(shelf.usedG)} г ÷ ${f(c.factHookahs)} кальянов`}
+                        value={`${f(c.factGrams, 1)} г`} tone={Math.abs(c.deltaG) > 1 ? "warn" : "ok"} />
+                      <Stat label={`Норма — ${f(c.gramsPerBowl)} г, разница`}
+                        value={`${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г`}
+                        tone={c.deltaG > 0 ? "warn" : "ok"} />
+                      <Stat label="За период это" note="разница × кальяны × цена грамма" strong
+                        tone={c.deltaRub > 0 ? "warn" : "ok"}
+                        value={`${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽`} />
+                    </>
+                  )}
+                </Section>
+
+                <Section title="Что заказать"
+                  footer="Считаем расход в день и добиваем полку до следующего такого же периода.">
+                  {shelf.rows.filter((r) => r.perDay > 0).map((r) => (
+                    <div className="row" key={r.name}>
+                      <span className="lb two"><b>{r.name}</b>
+                        <small>осталось {f(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small></span>
+                      <span className="out two">
+                        <b className={r.daysLeft !== null && r.daysLeft < 7 ? "warn" : ""}>
+                          {r.daysLeft === null ? "—" : `хватит на ${f(r.daysLeft)} дн.`}</b>
+                        <small>заказать {f(r.toOrder)} г</small></span>
+                    </div>
+                  ))}
+                  {shelf.rows.every((r) => r.perDay <= 0) && <div className="empty">Нет расхода — нечего прогнозировать.</div>}
+                </Section>
+
+                <Section footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
+                  <Tap onClick={closePeriod}>Закрыть период и начать новый</Tap>
+                </Section>
+              </>
+            )}
+            <Promo />
+          </>
+        )}
+
+        {/* ═══════ 3 · РАСЧЁТ ═══════ */}
+        {tab === "cost" && (
+          <>
+            <Step num="3" title="Проверьте параметры станции"
+              text="Четыре блока ниже — всё, из чего складывается кальян. Меняете цифру — сумма наверху пересчитывается сразу."
+              status={`Сейчас: ${f(c.total, 1)} ₽ за кальян`} />
+
+            <Section title="Табак"
+              footer={d.gramSource === "auto"
+                ? (shelf.anyCounted ? "Берётся из шага 2: вес каждого аромата × его цена грамма."
+                  : shelf.rows.length > 0 ? "Пересчёт ещё не сделан — пока берётся средний по складу."
+                    : "Данных нет. Внесите поставки или впишите цену грамма вручную.")
+                : "Если не знаете цифру — внесите поставки на шаге 1 и переключите на «Считать из таблицы»."}>
+              <Pick label="Цена грамма" value={d.gramSource} onChange={(v) => set({ gramSource: v })}
+                options={[["manual", "Вписываю сам"], ["auto", "Считать из таблицы"]]} />
+              {d.gramSource === "manual"
+                ? <Field label="Сколько стоит грамм" unit="₽" value={d.manualGram} onChange={(v) => set({ manualGram: v })} />
+                : <Field label="Сколько стоит грамм" hint="посчитано автоматически" unit="₽" value={f(c.avgGram, 2)} readOnly />}
+              <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl} onChange={(v) => set({ gramsPerBowl: v })} />
+              <Stat label="Табак на кальян" note={`${f(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`}
+                value={`${f(c.tobacco, 1)} ₽`} strong />
+            </Section>
+
+            <Section title="Уголь">
+              <Pick label="Знаю цену" value={d.coalMode} onChange={(v) => set({ coalMode: v })}
+                options={[["unit", "За один кубик"], ["box", "За коробку"]]} />
+              {d.coalMode === "unit"
+                ? <Field label="Цена одного кубика" unit="₽" value={d.coalPrice} onChange={(v) => set({ coalPrice: v })} />
+                : (<>
+                    <Field label="Цена коробки" unit="₽" value={d.boxPrice} placeholder="1200" onChange={(v) => set({ boxPrice: v })} />
+                    <Field label="Кубиков в коробке" unit="шт" value={d.boxCoals} placeholder="96" onChange={(v) => set({ boxCoals: v })} />
+                    <Stat label="Один кубик выходит в" note={`${f(n(d.boxPrice))} ₽ ÷ ${f(n(d.boxCoals))} шт`}
+                      value={`${f(c.coalUnit, 2)} ₽`} />
+                  </>)}
+              <Field label="Кубиков на чашу" unit="шт" value={d.coalsPerBowl} onChange={(v) => set({ coalsPerBowl: v })} />
+              <Stat label="Уголь на кальян" note={`${f(n(d.coalsPerBowl))} шт × ${f(c.coalUnit, 2)} ₽`}
+                value={`${f(c.coal, 1)} ₽`} strong />
+            </Section>
+
+            <Section title="Сколько кальянов делаете">
+              <Field label="Кальянов за месяц" hint="на это число делятся чаши и расходники" unit="шт"
+                value={d.hookahs} onChange={(v) => set({ hookahs: v })} />
+            </Section>
+
+            <h2 className="hd">Чаши</h2>
+            {d.bowls.map((b, i) => (
+              <Section key={b.id}>
+                <Text label="Название" value={b.name} placeholder={`Чаши ${i + 1}`}
+                  onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, name: v } : x) })} />
+                <Field label="Сколько стоила партия" unit="₽" value={b.sum} placeholder="0"
+                  onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, sum: v } : x) })} />
+                <Field label="Штук в партии" hint="нужно только для расчёта боя" unit="шт" value={b.qty} placeholder="—"
+                  onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, qty: v } : x) })} />
+                <Field label="Партии хватает на" unit="мес" value={b.months} placeholder="1"
+                  onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, months: v } : x) })} />
+                {n(b.sum) > 0 && n(b.months) > 0 && (
+                  <Stat label="В месяц это" note={`${f(n(b.sum))} ₽ ÷ ${f(n(b.months))} мес`}
+                    value={`${f(n(b.sum) / n(b.months))} ₽`} />
+                )}
+                {d.bowls.length > 1 && (
+                  <Tap tone="red" onClick={() => set({ bowls: d.bowls.filter((x) => x.id !== b.id) })}>
+                    Удалить эти чаши</Tap>
+                )}
+              </Section>
+            ))}
+            <Section footer="Бой считается по цене одной чаши — для этого нужно указать, сколько штук было в партии.">
+              <Tap onClick={() => set({ bowls: [...d.bowls, { id: uid(), name: "", sum: "", qty: "", months: "" }] })}>
+                Добавить ещё один вид чаш</Tap>
+              <Field label="Бьётся за месяц" unit="шт" value={d.breakQty} onChange={(v) => set({ breakQty: v })} />
+              {n(d.breakQty) > 0 && (c.bowlUnit > 0
+                ? <Stat label="Бой в деньгах" note={`${f(n(d.breakQty))} шт × ${f(c.bowlUnit)} ₽`}
+                    value={`${f(c.breakMonthly)} ₽`} tone="warn" />
+                : <Stat label="Бой не считается" value="нет числа штук" tone="warn" />)}
+              <Stat label="Все чаши в месяц" value={`${f(c.bowlsMonthly)} ₽`} />
+              <Stat label="Чаши на кальян" note={`${f(c.bowlsMonthly)} ₽ ÷ ${f(c.hookahs)} кальянов`}
+                value={`${f(c.bowls, 2)} ₽`} strong />
+            </Section>
+
+            <Section title="Расходники" footer="Всё, что тратится на станции за месяц: моющее, ершики, фольга, калауд, трубки.">
+              {d.supplies.map((s) => (
+                <div className="row" key={s.id}>
+                  <input className="grow" value={s.name} placeholder="Название"
+                    onChange={(e) => set({ supplies: d.supplies.map((x) => x.id === s.id ? { ...x, name: e.target.value } : x) })} />
+                  <span className="val pill">
+                    <input className="num" inputMode="decimal" value={s.cost} placeholder="0"
+                      onChange={(e) => set({ supplies: d.supplies.map((x) => x.id === s.id ? { ...x, cost: e.target.value } : x) })} />
+                    <em>₽</em></span>
+                  <button className="del" aria-label="Удалить строку"
+                    onClick={() => set({ supplies: d.supplies.filter((x) => x.id !== s.id) })}>✕</button>
+                </div>
+              ))}
+              <Tap onClick={() => set({ supplies: [...d.supplies, { id: uid(), name: "", cost: "" }] })}>
+                Добавить расходник</Tap>
+              <Stat label="Всего за месяц" value={`${f(c.suppliesMonthly)} ₽`} />
+              <Stat label="Расходники на кальян" note={`${f(c.suppliesMonthly)} ₽ ÷ ${f(c.hookahs)} кальянов`}
+                value={`${f(c.supplies, 2)} ₽`} strong />
+            </Section>
+
+            <Section title="Сложили всё вместе">
+              <Stat label="Табак" note={`${f(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`} value={`${f(c.tobacco, 1)} ₽`} />
+              <Stat label="Уголь" note={`${f(n(d.coalsPerBowl))} шт × ${f(c.coalUnit, 2)} ₽`} value={`${f(c.coal, 1)} ₽`} />
+              <Stat label="Чаши" note={`${f(c.bowlsMonthly)} ₽ ÷ ${f(c.hookahs)}`} value={`${f(c.bowls, 2)} ₽`} />
+              <Stat label="Расходники" note={`${f(c.suppliesMonthly)} ₽ ÷ ${f(c.hookahs)}`} value={`${f(c.supplies, 2)} ₽`} />
+              <Stat label="Один кальян стоит" value={`${f(c.total, 1)} ₽`} strong />
+            </Section>
+
+            <Section title="Цена в меню"
+              footer="Food cost — какую долю цены съедает себестоимость. Норма в отрасли 20–30%. Выше 35% — либо закладка тяжёлая, либо полка дорогая, либо цена отстала от закупки.">
+              <Field label="Продаём за" unit="₽" value={d.price} onChange={(v) => set({ price: v })} />
+              <Stat label="Остаётся с кальяна" note={`${f(c.price)} ₽ − ${f(c.total, 1)} ₽`}
+                value={`${f(c.margin, 1)} ₽`} tone={c.margin >= 0 ? "ok" : "warn"} />
+              <Stat label="Food cost" note="себестоимость ÷ цена" value={`${f(c.fc, 1)} %`}
+                tone={c.fc > 35 ? "warn" : "ok"} />
+              <Stat label="Наценка" value={`${f(c.markup)} %`} />
+            </Section>
+
+            <Section title={`Что это значит за месяц · ${f(c.hookahs)} кальянов`}>
+              <Stat label="Табака уйдёт" value={`${f(c.monthTobaccoG / 1000, 1)} кг · ${f(c.monthTobaccoRub)} ₽`} />
+              <Stat label="Уголь" value={`${f(c.monthCoal)} ₽`} />
+              <Stat label="Чаши" value={`${f(c.bowlsMonthly)} ₽`} />
+              <Stat label="Расходники" value={`${f(c.suppliesMonthly)} ₽`} />
+              <Stat label="Нужно денег на станцию" value={`${f(c.monthTotal)} ₽`} strong />
+              {c.price > 0 && (<>
+                <Stat label="Выручка" value={`${f(c.monthRevenue)} ₽`} />
+                <Stat label="Прибыль" value={`${f(c.monthProfit)} ₽`} tone={c.monthProfit >= 0 ? "ok" : "warn"} />
+              </>)}
+            </Section>
+            <Promo />
+          </>
+        )}
+
+        {/* ═══════ 4 · ОТЧЁТ ═══════ */}
+        {tab === "rep" && (
+          <>
+            <Step num="4" title="Отчитайтесь" text="Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу." />
+
+            <Section title="Текст для управляющего">
+              <div className="row block"><textarea className="ta" readOnly value={report} rows={13} /></div>
+              <Tap onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
+            </Section>
+
+            <Section title="Таблица по ароматам"
+              footer={copied === "fail"
+                ? "Буфер обмена недоступен — выделите текст вручную."
+                : "Файл открывается в Excel и Google Таблицах."}>
+              <a className="row tap" href={"data:text/csv;charset=utf-8," + encodeURIComponent(csv)}
+                download="foodcost.csv"><span>Скачать таблицу CSV</span></a>
+              <Tap onClick={() => copy(csv, "csv")}>{copied === "csv" ? "Скопировано ✓" : "Скопировать таблицу"}</Tap>
+            </Section>
+
+            <Section title="Отправить итоги в базу TBF"
+              footer="Уходят только итоговые цифры и ваши контакты — без списка ароматов и накладных.">
+              <Stat label="Себестоимость" value={`${f(c.total, 1)} ₽`} />
+              <Stat label="Food cost" value={`${f(c.fc, 1)} %`} />
+              <Stat label="Кальянов в месяц" value={f(c.hookahs)} />
+              <Stat label="От кого" value={`${d.profile.venue} · ${d.profile.name}`} />
+              <Tap onClick={sendReport} disabled={sent === "wait"}>
+                {sent === "wait" ? "Отправляю…"
+                  : sent === "ok" ? "Отправлено ✓"
+                    : sent === "queued" ? "База ещё не подключена — сохранил в очередь"
+                      : sent === "err" ? "Не ушло — сохранил в очередь" : "Отправить отчёт"}</Tap>
+              {(d.queue || []).length > 0 && (
+                <Stat label="Ждут отправки" value={`${d.queue.length} отчётов`} />
+              )}
+            </Section>
+
+            <h2 className="hd">Динамика по периодам</h2>
+            <div className="card">
+              <div className="segctl mini">
+                {METRICS.map(([k, t]) => (
+                  <button key={k} data-on={metric === k ? "1" : "0"} onClick={() => setMetric(k)}>{t}</button>
+                ))}
+              </div>
+              {(() => {
+                const m = METRICS.find((x) => x[0] === metric);
+                const hist = [...(d.history || [])].reverse();
+                const points = hist.map((h) => ({ label: shortDate(h.closedAt), v: n(h[metric]) }));
+                const cur = points[points.length - 1];
+                const before = points[points.length - 2];
+                return (
+                  <>
+                    {points.length > 0 && (
+                      <div className="chart-hd">
+                        <b>{f(cur.v, m[3])} {m[2]}</b>
+                        {before && (
+                          <em className={cur.v - before.v > 0 ? "up" : cur.v - before.v < 0 ? "down" : ""}>
+                            {cur.v - before.v >= 0 ? "+" : "−"}{f(Math.abs(cur.v - before.v), m[3])} {m[2]} к прошлому
+                          </em>
+                        )}
+                      </div>
+                    )}
+                    <Chart points={points} digits={m[3]} unit={m[2]} />
+                  </>
+                );
+              })()}
+            </div>
+            <p className="ft" style={{ marginBottom: 24 }}>
+              Каждый закрытый период попадает сюда. Это то, что показывают управляющему:
+              не одна цифра, а куда она едет.
+            </p>
+
+            {(d.history || []).length > 0 && (
+              <Section title={`Закрытые периоды · ${d.history.length}`}>
+                {d.history.map((h) => (
+                  <div className="row" key={h.id}>
+                    <span className="lb two"><b>{shortDate(h.closedAt)} · {f(h.days)} дн.</b>
+                      <small>реализация {f(h.usedG / 1000, 1)} кг · food cost {f(h.fc, 1)}%
+                        {h.factGrams > 0 ? ` · закладка ${f(h.factGrams, 1)} г` : ""}</small></span>
+                    <span className="out">{f(h.total, 1)} ₽</span>
+                    <button className="del" aria-label="Удалить период"
+                      onClick={() => { if (window.confirm("Удалить этот период из истории?"))
+                        setD((p) => ({ ...p, history: p.history.filter((x) => x.id !== h.id) })); }}>✕</button>
+                  </div>
+                ))}
+                <a className="row tap" download="foodcost-history.csv"
+                  href={"data:text/csv;charset=utf-8," + encodeURIComponent(historyCsv)}>
+                  <span>Скачать историю CSV</span></a>
+              </Section>
+            )}
+
+            <Section title="Как приложение считает">
+              <div className="row block formulas">
+                <p><b>Цена грамма</b><br />(остаток на начало × прошлая цена + сумма поставок) ÷ (остаток + вес поставок)</p>
+                <p><b>Ушло за период</b><br />было + пришло − осталось</p>
+                <p><b>Грамм по реализации</b><br />деньги за выкуренный табак ÷ его вес</p>
+                <p><b>Себестоимость кальяна</b><br />грамм × закладка + кубики × цена кубика +
+                  (чаши в месяц + бой) ÷ кальяны + расходники ÷ кальяны</p>
+                <p><b>Food cost</b><br />себестоимость ÷ цена в меню × 100%</p>
+              </div>
+            </Section>
+            <Promo />
+            <Section>
+              <Tap tone="red" onClick={resetAll}>Очистить расчёты</Tap>
+            </Section>
+          </>
+        )}
+      </main>
+
+      {/* ── профиль ── */}
+      {sheet === "profile" && (
+        <div className="overlay" onClick={() => setSheet(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-hd"><b>Профиль</b>
+              <button className="sheet-x" onClick={() => setSheet(null)}>Готово</button></div>
+            <Section>
+              <Text label="Заведение" value={d.profile.venue}
+                onChange={(v) => set({ profile: { ...d.profile, venue: v } })} />
+              <Pick label="Должность" value={d.profile.role}
+                onChange={(v) => set({ profile: { ...d.profile, role: v } })}
+                options={[["Кальянный мастер", "Кальянный мастер"], ["Старший мастер", "Старший мастер"],
+                ["Управляющий", "Управляющий"], ["Владелец", "Владелец"], ["Другое", "Другое"]]} />
+              <Text label="Имя" value={d.profile.name}
+                onChange={(v) => set({ profile: { ...d.profile, name: v } })} />
+              <Field label="Телефон" type="tel" value={d.profile.phone}
+                onChange={(v) => set({ profile: { ...d.profile, phone: v } })} />
+            </Section>
+            <Section title="Что уходит в базу"
+              footer="Это ровно те поля, которые видит команда TBF. Всё остальное — накладные, ароматы, остатки — остаётся у вас.">
+              <div className="row block formulas">
+                <p>{Object.entries(payload).slice(0, 8).map(([k, v]) => `${k}: ${v}`).join("\n")}</p>
+              </div>
+              <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
+                {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
+            </Section>
+            <Section footer="Профиль и расчёты сотрутся с устройства, а в базу TBF уйдёт запрос на удаление ваших данных.">
+              <Tap tone="red" onClick={deleteProfile}>Удалить профиль и данные</Tap>
+            </Section>
+            <Promo />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── стиль: iOS ────────────────────────────────────────── */
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;590;700&display=swap');
+
+.ios * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+.ios {
+  --bg:#F2F2F7; --group:#FFFFFF; --sep:rgba(60,60,67,.20);
+  --label:#000000; --sec:rgba(60,60,67,.6); --ter:rgba(60,60,67,.3);
+  --blue:#007AFF; --green:#34C759; --red:#FF3B30; --orange:#FF9500; --gray:#8E8E93;
+  --fill:rgba(118,118,128,.12); --segon:#FFFFFF; --navbg:rgba(242,242,247,.82);
+  --shadow:0 1px 3px rgba(0,0,0,.08);
+  background:var(--bg); color:var(--label); min-height:100vh;
+  font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Inter',system-ui,sans-serif;
+  font-size:17px; line-height:1.29; letter-spacing:-.01em; -webkit-font-smoothing:antialiased;
+  padding-bottom:36px;
+}
+@media (prefers-color-scheme:dark) {
+  .ios {
+    --bg:#000000; --group:#1C1C1E; --sep:rgba(84,84,88,.6);
+    --label:#FFFFFF; --sec:rgba(235,235,245,.6); --ter:rgba(235,235,245,.3);
+    --blue:#0A84FF; --green:#30D158; --red:#FF453A; --orange:#FF9F0A; --gray:#8E8E93;
+    --fill:rgba(118,118,128,.24); --segon:#636366; --navbg:rgba(0,0,0,.8);
+    --shadow:0 1px 3px rgba(0,0,0,.5);
+  }
+}
+.ios input, .ios button, .ios select, .ios textarea { font:inherit; color:inherit; }
+.ios b { font-weight:590; }
+.ios :focus-visible { outline:2px solid var(--blue); outline-offset:2px; border-radius:8px; }
+.boot { padding:60px 16px; text-align:center; color:var(--sec); font-size:15px; }
+.hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
+
+.nav { position:sticky; top:0; z-index:20; background:var(--navbg);
+  -webkit-backdrop-filter:saturate(180%) blur(20px); backdrop-filter:saturate(180%) blur(20px);
+  border-bottom:.5px solid var(--sep); padding:10px 16px; }
+.nav-top { display:flex; align-items:center; justify-content:space-between; gap:10px;
+  max-width:620px; margin:0 auto 9px; }
+.nav-t { font-size:17px; font-weight:590; letter-spacing:-.02em; }
+.nav-r { display:flex; align-items:center; gap:10px; }
+.nav-v { font-size:16px; font-weight:590; color:var(--sec); opacity:0; transform:translateY(-3px);
+  transition:opacity .2s ease, transform .2s ease; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.nav-v.on { opacity:1; transform:none; }
+.ava { width:30px; height:30px; border-radius:50%; border:0; background:var(--blue); color:#fff;
+  font-size:14px; font-weight:590; cursor:pointer; flex:0 0 auto; }
+.segctl { display:flex; gap:2px; background:var(--fill); border-radius:9px; padding:2px;
+  max-width:620px; margin:0 auto; }
+.segctl button { flex:1; border:0; background:none; border-radius:7px; padding:6px 2px;
+  font-size:13px; font-weight:500; color:var(--label); cursor:pointer; transition:background .18s ease; }
+.segctl button[data-on="1"] { background:var(--segon); box-shadow:var(--shadow); font-weight:590; }
+
+.page { max-width:620px; margin:0 auto; padding:16px 16px 0; }
+.onb { padding-top:34px; }
+.onb-top { text-align:center; margin-bottom:26px; }
+.onb-badge { width:56px; height:56px; border-radius:14px; margin:0 auto 14px;
+  background:linear-gradient(145deg,#1C1C1E,#3A3A3C); color:#E9E2D5; font-size:15px; font-weight:700;
+  display:flex; align-items:center; justify-content:center; letter-spacing:.04em; }
+.onb-top h1 { font-size:26px; font-weight:700; letter-spacing:-.03em; margin:0 0 6px; }
+.onb-top p { font-size:15px; color:var(--sec); line-height:1.4; margin:0; }
+.cta { width:100%; background:var(--blue); color:#fff; border:0; border-radius:14px; padding:15px;
+  font-size:17px; font-weight:590; cursor:pointer; }
+.cta:disabled { background:var(--fill); color:var(--ter); cursor:default; }
+.check { cursor:pointer; align-items:flex-start; }
+.check .lb { font-size:15px; line-height:1.35; }
+.box-c { flex:0 0 auto; width:24px; height:24px; border-radius:50%; border:1.5px solid var(--ter);
+  display:flex; align-items:center; justify-content:center; font-size:13px; color:#fff; margin-top:1px; }
+.box-c.on { background:var(--blue); border-color:var(--blue); }
+
+.hero { background:var(--group); border-radius:14px; padding:16px; margin-bottom:16px; box-shadow:var(--shadow); }
+.hero .cap { font-size:13px; color:var(--sec); }
+.hero .big { font-size:44px; font-weight:700; letter-spacing:-.03em; line-height:1.06; margin:2px 0 5px;
+  font-variant-numeric:tabular-nums; }
+.hero .big em { font-style:normal; font-size:22px; font-weight:590; color:var(--sec); margin-left:5px; }
+.hero .meta { font-size:14px; color:var(--sec); line-height:1.35; }
+.hero .meta b { color:var(--label); }
+.pills { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; }
+.pill-fc { display:inline-block; padding:4px 10px; border-radius:20px; font-size:13px;
+  font-weight:500; background:var(--fill); color:var(--sec); }
+.pill-fc.ok { background:rgba(52,199,89,.15); color:var(--green); }
+.pill-fc.mid { background:rgba(255,149,0,.16); color:var(--orange); }
+.pill-fc.warn { background:rgba(255,59,48,.14); color:var(--red); }
+.segctl.mini { margin:12px 16px 6px; width:auto; }
+.segctl.mini button { font-size:12px; padding:5px 2px; }
+.chart { padding:2px 12px 12px; }
+.chart svg { display:block; overflow:visible; }
+.chart-x { display:flex; justify-content:space-between; font-size:11.5px; color:var(--ter);
+  padding:6px 2px 0; }
+.chart-hd { display:flex; align-items:baseline; gap:8px; padding:8px 16px 0; flex-wrap:wrap; }
+.chart-hd b { font-size:26px; font-weight:700; letter-spacing:-.03em; font-variant-numeric:tabular-nums; }
+.chart-hd em { font-style:normal; font-size:13px; color:var(--sec); font-variant-numeric:tabular-nums; }
+.chart-hd em.up { color:var(--red); }
+.chart-hd em.down { color:var(--green); }
+.storage { display:flex; height:10px; border-radius:5px; overflow:hidden; gap:1.5px; margin:14px 0 10px; }
+.storage div { transition:flex-grow .35s cubic-bezier(.25,.1,.25,1); min-width:2px; }
+.legend { display:flex; flex-wrap:wrap; gap:5px 14px; font-size:12px; color:var(--sec);
+  font-variant-numeric:tabular-nums; }
+.legend span { display:flex; align-items:center; gap:5px; }
+.legend i { width:8px; height:8px; border-radius:50%; }
+.legend em { font-style:normal; color:var(--ter); }
+
+.banner { display:flex; align-items:flex-start; gap:12px; background:var(--fill); border-radius:12px;
+  padding:12px 14px; margin-bottom:22px; font-size:13.5px; line-height:1.4; color:var(--sec); }
+.banner button { flex:0 0 auto; background:none; border:0; color:var(--blue); font-size:14px;
+  font-weight:590; cursor:pointer; padding:0; }
+
+.step { display:flex; gap:12px; align-items:flex-start; margin-bottom:22px; padding:0 2px; }
+.step-n { flex:0 0 26px; height:26px; border-radius:50%; background:var(--blue); color:#fff;
+  font-size:14px; font-weight:590; display:flex; align-items:center; justify-content:center; margin-top:1px; }
+.step-b b { font-size:17px; display:block; letter-spacing:-.02em; }
+.step-b p { font-size:14px; color:var(--sec); line-height:1.38; margin:3px 0 0; }
+.step-s { display:inline-block; margin-top:7px; font-size:12.5px; color:var(--sec);
+  background:var(--fill); border-radius:20px; padding:3px 9px; font-variant-numeric:tabular-nums; }
+
+.sect { margin-bottom:24px; }
+.hd { font-size:13px; color:var(--sec); text-transform:uppercase; letter-spacing:.04em;
+  font-weight:400; margin:0 0 7px 16px; }
+.ft a { color:var(--blue); }
+.ft { font-size:13px; color:var(--sec); line-height:1.38; margin:7px 16px 0; }
+.card { background:var(--group); border-radius:14px; overflow:hidden; box-shadow:var(--shadow); }
+
+.row { display:flex; align-items:center; gap:10px; min-height:48px; padding:9px 16px;
+  position:relative; width:100%; text-align:left; background:none; border:0; }
+.row + .row:before { content:""; position:absolute; left:16px; right:0; top:0; height:.5px; background:var(--sep); }
+.row.block { display:block; padding:12px 16px; }
+.lb { flex:1; min-width:0; font-size:17px; }
+.lb > small { display:block; font-size:13px; color:var(--sec); line-height:1.3; margin-top:2px; }
+.lb.two b { display:block; font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.lb.two small, .out.two small { display:block; font-size:13px; color:var(--sec); font-weight:400; }
+.val { display:flex; align-items:center; gap:4px; justify-content:flex-end; max-width:54%; }
+.val.pill { background:var(--fill); border-radius:9px; padding:7px 10px; }
+.val input { background:none; border:0; outline:none; text-align:right; font-size:17px;
+  color:var(--label); min-width:0; width:100%; }
+.val input[readonly] { color:var(--sec); }
+.val input::placeholder { color:var(--ter); }
+.val em { font-style:normal; font-size:15px; color:var(--sec); white-space:nowrap; }
+.val.sel { gap:3px; }
+.val.sel:after { content:"⌄"; font-size:14px; color:var(--sec); line-height:1; margin-top:-5px; }
+.val select { background:none; border:0; outline:none; color:var(--blue); font-size:17px;
+  text-align:right; text-align-last:right; appearance:none; -webkit-appearance:none; cursor:pointer; }
+.num { font-variant-numeric:tabular-nums; }
+.out { font-size:17px; color:var(--sec); text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.out.two b { display:block; color:var(--label); font-weight:400; }
+.row.strong { min-height:54px; background:var(--fill); }
+.row.strong .lb { font-weight:590; }
+.row.strong .lb > small { font-weight:400; }
+.row.strong .out { color:var(--label); font-size:21px; font-weight:590; letter-spacing:-.02em; }
+.row.heads { min-height:30px; padding-top:9px; padding-bottom:3px; }
+.row.heads .lb, .row.heads em { font-size:12px; color:var(--sec); text-transform:uppercase;
+  letter-spacing:.03em; font-style:normal; }
+.row.heads em { width:70px; text-align:center; }
+.row.heads .pair { gap:8px; }
+
+.pair { display:flex; gap:8px; }
+.box { width:70px; background:var(--fill); border:0; border-radius:9px; padding:9px 10px;
+  text-align:right; font-size:17px; outline:none; color:var(--label); }
+.box:focus { box-shadow:inset 0 0 0 2px var(--blue); }
+.box::placeholder { color:var(--ter); }
+.grow { flex:1; min-width:0; background:none; border:0; outline:none; font-size:17px; padding:2px 0; }
+.grow::placeholder { color:var(--ter); }
+
+.tap { color:var(--blue); font-size:17px; cursor:pointer; text-decoration:none; font-weight:500; }
+.tap:active { background:var(--fill); }
+.tap.red { color:var(--red); }
+.tap.sub { color:var(--sec); font-size:15px; font-weight:400; }
+.tap:disabled { color:var(--ter); cursor:default; }
+.del { background:none; border:0; color:var(--ter); font-size:15px; cursor:pointer; padding:4px 2px; }
+.mini { display:inline-block; margin-top:4px; background:none; border:0; padding:0; color:var(--blue);
+  font-size:13px; cursor:pointer; }
+.empty { padding:20px 16px; text-align:center; font-size:15px; color:var(--sec); line-height:1.5; }
+
+.bar { display:block; padding:11px 16px; }
+.bar-top { display:flex; justify-content:space-between; gap:12px; font-size:15px; margin-bottom:7px; }
+.bar-top .out { font-size:14px; }
+.track { height:5px; border-radius:3px; background:var(--fill); overflow:hidden; }
+.track i { display:block; height:100%; border-radius:3px; background:var(--blue); }
+
+.alert .lb b { color:var(--red); }
+.alert small { line-height:1.38; margin-top:3px; }
+.ta { width:100%; background:none; border:0; outline:none; resize:vertical; color:var(--label);
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; line-height:1.5; }
+.formulas p { font-size:14px; line-height:1.45; color:var(--sec); margin:0 0 14px; white-space:pre-wrap;
+  word-break:break-word; }
+.formulas p:last-child { margin-bottom:0; }
+.formulas b { color:var(--label); }
+.warn { color:var(--red); }
+.ok { color:var(--green); }
+
+/* реклама */
+.promo { display:flex; align-items:center; gap:12px; width:100%; padding:12px 16px; background:none;
+  border:0; text-align:left; cursor:pointer; position:relative; }
+.promo + .promo:before { content:""; position:absolute; left:16px; right:0; top:0; height:.5px; background:var(--sep); }
+.promo:active { background:var(--fill); }
+.promo-i { flex:0 0 auto; width:52px; height:52px; border-radius:13px; display:flex; align-items:center;
+  justify-content:center; color:#fff; font-size:13px; letter-spacing:.03em; }
+.promo-i.mix { background:linear-gradient(145deg,#0A84FF,#5E5CE6); }
+.promo-i.ch { background:linear-gradient(145deg,#1C1C1E,#4A4A4C); color:#C8A24A; }
+.promo-b { flex:1; min-width:0; }
+.promo-b b { display:block; font-size:16px; }
+.promo-b small { display:block; font-size:12.5px; color:var(--sec); line-height:1.32; margin:2px 0 3px; }
+.promo-b em { font-style:normal; font-size:12px; color:var(--ter); }
+.promo-go { flex:0 0 auto; background:var(--fill); color:var(--blue); font-size:14px; font-weight:590;
+  border-radius:20px; padding:6px 14px; }
+
+/* профиль */
+.overlay { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:40; display:flex;
+  align-items:flex-end; justify-content:center; }
+.sheet { background:var(--bg); width:100%; max-width:620px; max-height:88vh; overflow-y:auto;
+  border-radius:14px 14px 0 0; padding:0 16px 24px; }
+.sheet-hd { position:sticky; top:0; background:var(--bg); display:flex; justify-content:space-between;
+  align-items:center; padding:16px 0 12px; font-size:17px; }
+.sheet-x { background:none; border:0; color:var(--blue); font-size:17px; font-weight:590; cursor:pointer; }
+@media (prefers-reduced-motion:reduce) { .ios * { transition:none !important; } }
+`;
