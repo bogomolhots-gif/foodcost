@@ -98,9 +98,10 @@ function doPost(e) {
   }
 }
 
-// проверка, что развёртывание живое: откройте URL в браузере
+// проверка, что развёртывание живое: откройте URL в браузере.
+// ver позволяет убедиться, что задеплоена свежая версия кода
 function doGet() {
-  return out({ ok: true, service: 'foodcost-admin' });
+  return out({ ok: true, service: 'foodcost-admin', ver: 3, bot: BOT_TOKEN ? 'on' : 'off' });
 }
 
 function out(obj) {
