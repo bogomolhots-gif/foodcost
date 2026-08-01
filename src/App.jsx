@@ -253,19 +253,36 @@ const openTg = (url) => {
   else window.open(url, "_blank", "noopener");
 };
 
-/* ── хранилище: CloudStorage в Telegram, локальное — вне ── */
+/* ── хранилище: CloudStorage в Telegram, localStorage — вне ──
+   Клиент Telegram может не ответить на запрос CloudStorage
+   (macOS-клиент, старые версии) — поэтому таймаут и откат. */
+const CLOUD_TIMEOUT = 2500;
 const store = {
   async get(k) {
     if (tg?.CloudStorage?.getItem) {
-      return new Promise((res) => tg.CloudStorage.getItem(k, (e, v) => res(e ? null : v || null)));
+      try {
+        return await new Promise((res, rej) => {
+          const t = setTimeout(() => rej(new Error("cloud-timeout")), CLOUD_TIMEOUT);
+          try { tg.CloudStorage.getItem(k, (e, v) => { clearTimeout(t); res(e ? null : v || null); }); }
+          catch (e) { clearTimeout(t); rej(e); }
+        });
+      } catch (e) { /* CloudStorage молчит — читаем локально */ }
     }
-    try { const r = await window.storage.get(k); return r?.value ?? null; } catch (e) { return null; }
+    try { return localStorage.getItem(k); } catch (e) { return null; }
   },
   async set(k, v) {
     if (tg?.CloudStorage?.setItem) {
-      return new Promise((res) => tg.CloudStorage.setItem(k, v, () => res(true)));
+      try {
+        await new Promise((res, rej) => {
+          const t = setTimeout(() => rej(new Error("cloud-timeout")), CLOUD_TIMEOUT);
+          try { tg.CloudStorage.setItem(k, v, (e) => { clearTimeout(t); e ? rej(e) : res(true); }); }
+          catch (e) { clearTimeout(t); rej(e); }
+        });
+        try { localStorage.setItem(k, v); } catch (e) { /* зеркало, не критично */ }
+        return true;
+      } catch (e) { /* CloudStorage молчит — пишем локально */ }
     }
-    await window.storage.set(k, v); return true;
+    localStorage.setItem(k, v); return true;
   },
 };
 
@@ -524,7 +541,8 @@ export default function FoodCost() {
   useEffect(() => {
     (async () => {
       try { tg?.ready?.(); tg?.expand?.(); } catch (e) { /* не в Telegram */ }
-      const raw = await store.get(KEY);
+      let raw = null;
+      try { raw = await store.get(KEY); } catch (e) { /* хранилище недоступно — стартуем с дефолтов */ }
       if (raw) { try { setD({ ...DEFAULTS, ...JSON.parse(raw) }); } catch (e) { /* битые данные */ } }
       setReady(true);
     })();
