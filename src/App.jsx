@@ -19,15 +19,13 @@ const PRIVACY_URL    = "https://bogomolhots-gif.github.io/foodcost/privacy.html"
 
 /* Разбор файлов идёт целиком на устройстве: Excel и CSV — через SheetJS,
    PDF — через pdf.js. Никаких внешних сервисов и нейросетей. */
-const PDFJS_CDN = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174";
-
 const TBF = {
   bot: { url: "https://t.me/tbfapp_bot?startapp", handle: "@tbfapp_bot" },
   channel: { url: "https://t.me/tabakbezfiltra", handle: "@tabakbezfiltra" },
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "17 · 29 ноября 2026";
+const APP_VERSION = "18 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1" };
 
@@ -47,20 +45,6 @@ const HEAD_WORDS = ["наимен", "товар", "кол-во", "количес
 
 const isNum = (c) => IS_NUM.test(String(c).trim());
 const letters = (c) => String(c).replace(/[^A-Za-zА-Яа-яЁё]/g, "").length;
-
-function loadPdfJs() {
-  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
-  return new Promise((res, rej) => {
-    const sc = document.createElement("script");
-    sc.src = PDFJS_CDN + "/pdf.min.js";
-    sc.onload = () => {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_CDN + "/pdf.worker.min.js";
-      res(window.pdfjsLib);
-    };
-    sc.onerror = () => rej(new Error("cdn"));
-    document.head.appendChild(sc);
-  });
-}
 
 /* Куски текста на одной высоте склеиваем в ячейки по горизонтальным разрывам */
 function splitCells(items) {
@@ -93,17 +77,18 @@ function isItemRow(r) {
 }
 
 async function pdfToGrid(buffer) {
-  const lib = await loadPdfJs();
-  const doc = await lib.getDocument({ data: buffer, isEvalSupported: false }).promise;
+  const { openPdf } = await import("./pdf-engine.js").catch(() => { throw new Error("pdf-module"); });
+  const task = openPdf(buffer);
   const lines = [];
   try {
+    const doc = await task.promise;
     if (doc.numPages > 50) throw new Error("pages");
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
       const tc = await page.getTextContent();
       const byLine = new Map();
       tc.items.forEach((it) => {
-        if (!String(it.str).trim()) return;
+        if (typeof it.str !== "string" || !it.str.trim()) return;
         const y = Math.round(it.transform[5]);
         const arr = byLine.get(y) || [];
         arr.push({ x: it.transform[4], w: it.width || 0, s: it.str });
@@ -112,7 +97,7 @@ async function pdfToGrid(buffer) {
       [...byLine.entries()].sort((a, b) => b[0] - a[0]).forEach(([, items]) => lines.push(splitCells(items)));
     }
   } finally {
-    await doc.destroy?.();
+    await task.destroy();
   }
 
   const items = lines.filter(isItemRow);
@@ -772,10 +757,12 @@ export default function FoodCost() {
       if (request !== invoiceRead.current) return;
       setImp({
         stage: "error",
-        msg: e.message === "cdn"
+        msg: e.message === "pdf-module"
           ? "Не загрузился модуль чтения PDF — проверьте интернет или загрузите Excel."
           : e.message === "pages" ? "В PDF может быть до 50 страниц. Разделите документ на части."
-            : "В этом PDF нет текста — похоже, это скан или фотография. Попросите накладную в Excel либо выгрузите её из учётной системы.",
+            : e.message === "empty" ? "В этом PDF нет текста — похоже, это скан или фотография. Попросите накладную в Excel либо выгрузите её из учётной системы."
+              : e.name === "PasswordException" ? "PDF защищён паролем. Попросите копию без пароля или накладную в Excel."
+                : "Не удалось прочитать PDF. Проверьте, что файл открывается, или загрузите накладную в Excel.",
       });
     }
   };

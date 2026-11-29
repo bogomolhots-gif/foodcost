@@ -6,8 +6,7 @@
    Это jsdom, а не настоящий браузер: разметка и события реальные,
    раскладки и отрисовки нет. Ширину 375 px здесь проверить нельзя.
 
-   pdf.js берётся из npm-пакета pdfjs-dist той же версии 3.11.174,
-   что приложение тянет с cdnjs — в тестах CDN не дёргается.
+   Тесты используют тот же пакет PDF.js, что и приложение.
 
    fetch замокан: приложение не должно стучаться в живую админку TBF.
    ══════════════════════════════════════════════════════════ */
@@ -19,6 +18,9 @@ import path from "node:path";
 import { webcrypto } from "node:crypto";
 import App from "./App.jsx";
 import { DEFAULTS } from "./calc.js";
+
+const pdfFixture = vi.hoisted(() => ({ open: null }));
+vi.mock("./pdf-engine.js", () => ({ openPdf: buffer => pdfFixture.open(buffer) }));
 
 const KEY = "foodcost:station:v3";
 const ROOT = path.resolve(__dirname, "..");
@@ -51,7 +53,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  delete window.pdfjsLib;
+  pdfFixture.open = null;
 });
 
 const seed = (patch = {}) =>
@@ -341,13 +343,8 @@ describe("импорт накладной .xlsx", () => {
 
 describe("импорт накладной .pdf", () => {
   const withPdfJs = async () => {
-    const lib = await import("pdfjs-dist/legacy/build/pdf.js");
-    const pdfjs = lib.default ?? lib;
-    // подменяем только загрузчик: сам разбор идёт кодом приложения
-    window.pdfjsLib = {
-      GlobalWorkerOptions: pdfjs.GlobalWorkerOptions,
-      getDocument: (opts) => pdfjs.getDocument({ ...opts, useWorkerFetch: false, isEvalSupported: false, useSystemFonts: false }),
-    };
+    const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    pdfFixture.open = data => getDocument({ data: new Uint8Array(data), useWasm: false, useSystemFonts: false });
   };
 
   it("вытаскивает те же 8 позиций из текстового слоя", async () => {
@@ -405,21 +402,27 @@ describe("импорт накладной .pdf", () => {
   }, 30000);
 
   it("PDF без текстового слоя объясняет, что это скан", async () => {
-    window.pdfjsLib = {
-      GlobalWorkerOptions: {},
-      getDocument: () => ({
-        promise: Promise.resolve({
-          numPages: 1,
-          getPage: () => Promise.resolve({ getTextContent: () => Promise.resolve({ items: [] }) }),
-        }),
-      }),
-    };
+    pdfFixture.open = () => ({
+      promise: Promise.resolve({ numPages: 1, getPage: () => Promise.resolve({ getTextContent: () => Promise.resolve({ items: [] }) }) }),
+      destroy: () => Promise.resolve(),
+    });
     seed();
     const { container } = await boot();
     fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
     upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
     await screen.findByText("Не вышло");
     expect(screen.getByText(/это скан или фотография/)).toBeTruthy();
+  });
+
+  it("повреждённый PDF даёт свою подсказку и завершает задачу чтения", async () => {
+    const destroy = vi.fn();
+    pdfFixture.open = () => ({ promise: Promise.reject(new Error("Invalid PDF")), destroy });
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+    expect(await screen.findByText(/Проверьте, что файл открывается/)).toBeVisible();
+    expect(destroy).toHaveBeenCalledOnce();
   });
 });
 
