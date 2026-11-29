@@ -57,6 +57,7 @@ export function computeShelf(d) {
   }
 
   const days = Math.max(n(d.days), 1);
+  const purchaseDays = filled(d.purchaseDays) ? Math.max(n(d.purchaseDays), 1) : days;
   const nameCounts = new Map();
   for (const row of groups.values()) nameCounts.set(row.name, (nameCounts.get(row.name) ?? 0) + 1);
 
@@ -86,7 +87,7 @@ export function computeShelf(d) {
       stockNow, stockRub: stockNow * perG,
       perDay,
       daysLeft: perDay > 0 ? stockNow / perDay : null,
-      toOrder: perDay > 0 ? Math.max(perDay * days - stockNow, 0) : 0,
+      toOrder: perDay > 0 ? Math.max(perDay * purchaseDays - stockNow, 0) : 0,
     };
   });
 
@@ -111,6 +112,8 @@ export function computeShelf(d) {
     avgSold: usedG > 0 ? usedRub / usedG : 0,
     avgStock: inG > 0 ? inRub / inG : 0,
     avgAvailable: availableG > 0 ? availableRub / availableG : 0,
+    purchaseDays,
+    purchaseRub: rows.reduce((sum, row) => sum + row.toOrder * row.perG, 0),
   };
 }
 
@@ -143,6 +146,10 @@ export function computeCost(d, shelf) {
   const total = tobacco + coal + bowls + supplies;
 
   const price = n(d.price);
+  const target = n(d.targetFoodCost ?? 30);
+  const targetFoodCost = target > 0 && target <= 100 ? target : null;
+  const targetPrice = targetFoodCost && total > 0 ? Math.ceil(total / (targetFoodCost / 100)) : null;
+  const costBudget = targetFoodCost && price > 0 ? price * (targetFoodCost / 100) : null;
   const factHookahs = n(d.factHookahs);
   const factGrams = factHookahs > 0 && shelf.anyCounted ? shelf.usedG / factHookahs : 0;
   const deltaG = factGrams > 0 ? factGrams - gramsPerBowl : 0;
@@ -152,6 +159,7 @@ export function computeCost(d, shelf) {
     bowlsPlanned, breakMonthly, bowlsMonthly, suppliesMonthly,
     tobacco, coal, bowls, supplies, total,
     price,
+    targetFoodCost, targetPrice, costBudget,
     margin: price - total,
     fc: price > 0 ? (total / price) * 100 : 0,
     markup: total > 0 && price > 0 ? (price / total - 1) * 100 : 0,
@@ -171,7 +179,7 @@ export function computeCost(d, shelf) {
 export const DEFAULTS = {
   profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
   arrivals: [], inv: {}, prices: {},
-  days: "30",
+  days: "30", purchaseDays: "",
   gramSource: "manual", manualGram: "8",
   gramsPerBowl: "24",
   coalMode: "unit", coalPrice: "8", boxPrice: "", boxCoals: "", coalsPerBowl: "7",
@@ -182,7 +190,7 @@ export const DEFAULTS = {
     { id: "s1", name: "Моющее средство", cost: "1000" },
     { id: "s2", name: "Ершики", cost: "1000" },
   ],
-  price: "900",
+  price: "900", targetFoodCost: "30",
   seenDemo: false,
   history: [],            // закрытые периоды, свежие сверху
   queue: [],              // отчёты, которые не ушли в админку

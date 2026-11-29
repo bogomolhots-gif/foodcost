@@ -30,6 +30,14 @@ describe("значения по умолчанию", () => {
     expect(c.markup).toBeCloseTo((900 / 256.5 - 1) * 100, 9);
   });
 
+  it("округляет цену для цели вверх до рубля и показывает доступный бюджет на чашу", () => {
+    const { c } = both({ targetFoodCost: "22" });
+    expect(c.targetPrice).toBe(1166);
+    expect((100 * c.total) / c.targetPrice).toBeLessThanOrEqual(22);
+    expect(c.costBudget).toBe(198);
+    expect(both({ targetFoodCost: "101" }).c.targetPrice).toBeNull();
+  });
+
   it("умножает на месяц без сюрпризов", () => {
     const { c } = both({});
     expect(c.monthTobaccoG).toBe(48000);          // 2000 × 24 г
@@ -261,6 +269,14 @@ describe("прогноз закупки", () => {
     expect(r.stockNow).toBe(400);
     expect(r.daysLeft).toBeCloseTo(20, 9);      // 400 ÷ 20
     expect(r.toOrder).toBeCloseTo(200, 9);      // 20 × 30 − 400
+  });
+
+  it("планирует закупку на заданный срок и суммирует её по текущим ценам", () => {
+    const { shelf } = both({ ...forecast, purchaseDays: "40" });
+    expect(shelf.purchaseDays).toBe(40);
+    expect(row(shelf, "Sebero").toOrder).toBe(400);
+    expect(shelf.purchaseRub).toBe(3200);
+    expect(both({ ...forecast, purchaseDays: "7" }).shelf.purchaseRub).toBe(0);
   });
 
   it("не просит заказывать, если полки хватает с запасом", () => {

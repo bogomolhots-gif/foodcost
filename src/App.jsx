@@ -24,7 +24,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "4 · 29 ноября 2026";
+const APP_VERSION = "5 · 29 ноября 2026";
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -438,6 +438,8 @@ export default function FoodCost() {
 
   const shelf = useMemo(() => computeShelf(d), [d]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const purchase = useMemo(() => shelf.rows.filter(row => row.toOrder >= 0.01)
+    .sort((a, b) => a.daysLeft - b.daysLeft), [shelf]);
   const query = shelfQuery.trim().toLocaleLowerCase("ru");
   const inventoryRows = query ? shelf.rows.filter((row) => row.label.toLocaleLowerCase("ru").includes(query) ||
     row.brand.toLocaleLowerCase("ru").includes(query)) : shelf.rows;
@@ -450,10 +452,9 @@ export default function FoodCost() {
     { k: "Чаши", v: c.bowls, col: "var(--orange)" },
     { k: "Расходники", v: c.supplies, col: "var(--green)" },
   ];
-  const verdict = c.fc === 0 ? null
-    : c.fc <= 30 ? { t: "норма", cl: "ok" }
-      : c.fc <= 35 ? { t: "многовато", cl: "mid" }
-        : { t: "высокий", cl: "warn" };
+  const verdict = c.fc === 0 || c.targetFoodCost === null ? null
+    : c.fc <= c.targetFoodCost ? { t: "в пределах цели", cl: "ok" }
+      : { t: "выше цели", cl: "warn" };
 
   /* ── ручной приход ── */
   /* Ручной ввод по логике накладной: партия задаётся один раз,
@@ -825,8 +826,8 @@ export default function FoodCost() {
           <div className="big">{f(c.total, 1)}<em>₽</em></div>
           <div className="meta">
             {c.price > 0
-              ? <>Продаёте за {f(c.price)} ₽ — зарабатываете <b>{f(c.margin, 1)} ₽</b> с кальяна</>
-              : <>Укажите цену в меню на вкладке «3 Расчёт», чтобы увидеть заработок</>}
+              ? <>При цене {f(c.price)} ₽ остаётся <b>{f(c.margin, 1)} ₽</b> после себестоимости чаши</>
+              : <>Укажите цену в меню на вкладке «3 Расчёт»</>}
           </div>
           <div className="pills">
             {verdict && <span className={"pill-fc " + verdict.cl}>Food cost {f(c.fc, 1)}% — {verdict.t}</span>}
@@ -1135,8 +1136,10 @@ export default function FoodCost() {
                 </Section>
 
                 <Section title="Что заказать"
-                  footer="Считаем расход в день и добиваем полку до следующего такого же периода.">
-                  {shelf.rows.filter((r) => r.perDay > 0).map((r) => (
+                  footer="План учитывает расход за пересчитанный период. Бюджет рассчитан по текущим ценам грамма.">
+                  <Field label="Запас на" unit="дней" value={d.purchaseDays}
+                    placeholder={String(shelf.purchaseDays)} onChange={(v) => set({ purchaseDays: v })} />
+                  {purchase.map((r) => (
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.label}</b>
                         <small>осталось {f(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small></span>
@@ -1146,7 +1149,13 @@ export default function FoodCost() {
                         <small>заказать {f(r.toOrder)} г</small></span>
                     </div>
                   ))}
-                  {shelf.rows.every((r) => r.perDay <= 0) && <div className="empty">Нет расхода — нечего прогнозировать.</div>}
+                  {purchase.length ? <>
+                    <Stat label="Ориентир бюджета" value={`${f(shelf.purchaseRub)} ₽`} strong />
+                    <Tap onClick={() => copy(`Заказ на ${f(shelf.purchaseDays)} дн.\n${purchase
+                      .map(row => `${row.brand ? row.brand + " · " : ""}${row.name} — ${f(row.toOrder, 1)} г`).join("\n")}`,
+                    "purchase")}>{copied === "purchase" ? "Список скопирован" : "Скопировать список закупки"}</Tap>
+                  </> : <div className="empty">{shelf.usedG > 0 ? `Полки хватает на ${f(shelf.purchaseDays)} дн.`
+                    : "Внесите фактические остатки, чтобы рассчитать заказ."}</div>}
                 </Section>
 
                 <Section footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
@@ -1266,16 +1275,27 @@ export default function FoodCost() {
             </Section>
 
             <Section title="Цена в меню"
-              footer="Food cost — какую долю цены съедает себестоимость. Норма в отрасли 20–30%. Выше 35% — либо закладка тяжёлая, либо полка дорогая, либо цена отстала от закупки.">
+              footer="Food cost показывает, какую долю цены занимает себестоимость чаши.">
               <Field label="Продаём за" unit="₽" value={d.price} onChange={(v) => set({ price: v })} />
               <Stat label="Остаётся с кальяна" note={`${f(c.price)} ₽ − ${f(c.total, 1)} ₽`}
                 value={`${f(c.margin, 1)} ₽`} tone={c.margin >= 0 ? "ok" : "warn"} />
               <Stat label="Food cost" note="себестоимость ÷ цена" value={`${f(c.fc, 1)} %`}
-                tone={c.fc > 35 ? "warn" : "ok"} />
+                tone={verdict?.cl} />
               <Stat label="Наценка" value={`${f(c.markup)} %`} />
             </Section>
 
-            <Section title={`Что это значит за месяц · ${f(c.hookahs)} кальянов`}>
+            <Section title="Цель по себестоимости">
+              <Field label="Целевой food cost" unit="%" value={d.targetFoodCost}
+                onChange={(v) => set({ targetFoodCost: v })} />
+              {c.targetFoodCost === null ? <div className="row alert">Укажите долю больше 0 и не выше 100%.</div> : <>
+                <Stat label="Цена в меню для этой цели" value={c.targetPrice === null ? "—" : `${f(c.targetPrice)} ₽`} strong />
+                <Stat label="Допустимая себестоимость при текущей цене"
+                  value={c.costBudget === null ? "—" : `${f(c.costBudget, 1)} ₽`} />
+              </>}
+            </Section>
+
+            <Section title={`План на месяц · ${f(c.hookahs)} кальянов`}
+              footer="В учтённых расходах табак, уголь, амортизация чаш и расходники. Остаток покрывает аренду, зарплаты и другие затраты заведения.">
               <Stat label="Табака уйдёт" value={`${f(c.monthTobaccoG / 1000, 1)} кг · ${f(c.monthTobaccoRub)} ₽`} />
               <Stat label="Уголь" value={`${f(c.monthCoal)} ₽`} />
               <Stat label="Чаши" value={`${f(c.bowlsMonthly)} ₽`} />
@@ -1283,7 +1303,7 @@ export default function FoodCost() {
               <Stat label="Нужно денег на станцию" value={`${f(c.monthTotal)} ₽`} strong />
               {c.price > 0 && (<>
                 <Stat label="Выручка" value={`${f(c.monthRevenue)} ₽`} />
-                <Stat label="Прибыль" value={`${f(c.monthProfit)} ₽`} tone={c.monthProfit >= 0 ? "ok" : "warn"} />
+                <Stat label="Остаток после себестоимости" value={`${f(c.monthProfit)} ₽`} tone={c.monthProfit >= 0 ? "ok" : "warn"} />
               </>)}
             </Section>
             <button className="cta go" onClick={() => go("rep")}>Далее: собрать отчёт</button>
