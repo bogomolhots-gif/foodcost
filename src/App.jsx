@@ -9,6 +9,7 @@ import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
+import { compareCostPeriods } from "./cost-changes.js";
 import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -30,7 +31,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "30 · 29 ноября 2026";
+const APP_VERSION = "31 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -41,6 +42,7 @@ const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "
 const f = (v, d = 0) =>
   (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
 const weight = (grams) => f(grams, Number.isInteger(grams) ? 0 : 2);
+const rubleChange = value => `${value > 0 ? "+" : value < 0 ? "−" : ""}${f(Math.abs(value), 2)} ₽`;
 const uid = () => Math.random().toString(36).slice(2, 9);
 const uniqueId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${uid()}-${uid()}`;
 const reportId = () => `r_${uniqueId()}`;
@@ -272,6 +274,21 @@ const Tap = ({ children, onClick, tone, disabled }) => (
   <button type="button" className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
     <span>{children}</span></button>
 );
+
+function CostChanges({ comparison, previous }) {
+  if (!comparison) return null;
+  const tone = value => value > 0 ? "warn" : value < 0 ? "ok" : undefined;
+  return <Section title="Разница с последним периодом">
+    <Stat label={`Было ${f(comparison.before, 2)} ₽ · сейчас ${f(comparison.now, 2)} ₽`}
+      note={previous?.closedAt ? `Предыдущий период закрыт ${shortDate(previous.closedAt)}` : undefined}
+      value={rubleChange(comparison.delta)} tone={tone(comparison.delta)} strong />
+    {comparison.changes.map(row => <Stat key={row.key} label={row.label}
+      note={`${f(row.before, 2)} ₽ → ${f(row.now, 2)} ₽`} value={rubleChange(row.delta)} tone={tone(row.delta)} />)}
+    {comparison.remainder !== null && comparison.remainder !== 0 && <Stat
+      label={Math.abs(comparison.remainder) <= .02 ? "Разница в округлении" : "Прочая разница в итогах"}
+      value={rubleChange(comparison.remainder)} />}
+  </Section>;
+}
 
 function SupplierComparison({ prices, shelfRows }) {
   const [query, setQuery] = useState("");
@@ -980,6 +997,7 @@ export default function FoodCost() {
   const inventoryRows = query ? inventoryOrder.filter((row) => row.label.toLocaleLowerCase("ru").includes(query) ||
     row.brand.toLocaleLowerCase("ru").includes(query)) : inventoryOrder;
   const prev = (d.history || [])[0] || null;
+  const costChanges = useMemo(() => compareCostPeriods(prev, c), [prev, c]);
   const dTotal = prev ? c.total - prev.total : 0;
 
   const seg = [
@@ -1243,12 +1261,13 @@ export default function FoodCost() {
         ? `Факт. закладка: ${f(c.factGrams, 1)} г при норме ${f(c.gramsPerBowl)} г (${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г → ${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽ за период)`
         : ``,
       prev ? `\nПрошлый период: ${f(prev.total, 1)} ₽ · food cost ${f(prev.fc, 1)}% → сейчас ${f(c.total, 1)} ₽ · ${f(c.fc, 1)}%` : ``,
+      costChanges?.changes.length ? `Разница по статьям · ${costChanges.changes.map(row => `${row.label} ${rubleChange(row.delta)}`).join(" · ")}` : ``,
       top ? `\nТоп реализации:\n${top}` : ``,
       ``,
       `План месяца (${f(c.hookahs)} кальянов): бюджет ${f(c.monthTotal)} ₽` +
       (c.price > 0 ? ` · выручка ${f(c.monthRevenue)} ₽ · остаток после себестоимости ${f(c.monthProfit)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
-  }, [d, shelf, c, prev]);
+  }, [d, shelf, c, prev, costChanges]);
 
   const csv = useMemo(() => {
     const head = "Аромат;Бренд;Приход г;Приход ₽;Было г;Осталось г;Ушло г;Цена грамма ₽;Сумма ₽;Хватит дней";
@@ -2137,6 +2156,8 @@ export default function FoodCost() {
           <>
             <Step num="4" title="Отчитайтесь" text="Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу." />
 
+            <CostChanges comparison={costChanges} previous={prev} />
+
             <Section title="Текст для управляющего">
               <div className="row block"><textarea className="ta" readOnly value={report} rows={13} /></div>
               <Tap onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
@@ -2170,40 +2191,38 @@ export default function FoodCost() {
               </>}
             </Section>
 
-            <h2 className="hd">Динамика по периодам</h2>
-            <div className="card">
-              <div className="segctl mini">
-                {METRICS.map(([k, t]) => (
-                  <button key={k} data-on={metric === k ? "1" : "0"} onClick={() => setMetric(k)}>{t}</button>
-                ))}
+            <section className="sect" aria-label="Динамика по периодам">
+              <h2 className="hd">Динамика по периодам</h2>
+              <div className="card">
+                <div className="segctl mini">
+                  {METRICS.map(([k, t]) => (
+                    <button key={k} data-on={metric === k ? "1" : "0"} onClick={() => setMetric(k)}>{t}</button>
+                  ))}
+                </div>
+                {(() => {
+                  const m = METRICS.find((x) => x[0] === metric);
+                  const hist = [...(d.history || [])].reverse();
+                  const points = hist.map((h) => ({ label: shortDate(h.closedAt), v: n(h[metric]) }));
+                  const cur = points[points.length - 1];
+                  const before = points[points.length - 2];
+                  return (
+                    <>
+                      {points.length > 0 && (
+                        <div className="chart-hd">
+                          <b>{f(cur.v, m[3])} {m[2]}</b>
+                          {before && (
+                            <em className={cur.v - before.v > 0 ? "up" : cur.v - before.v < 0 ? "down" : ""}>
+                              {cur.v - before.v >= 0 ? "+" : "−"}{f(Math.abs(cur.v - before.v), m[3])} {m[2]} к прошлому
+                            </em>
+                          )}
+                        </div>
+                      )}
+                      <Chart points={points} digits={m[3]} unit={m[2]} />
+                    </>
+                  );
+                })()}
               </div>
-              {(() => {
-                const m = METRICS.find((x) => x[0] === metric);
-                const hist = [...(d.history || [])].reverse();
-                const points = hist.map((h) => ({ label: shortDate(h.closedAt), v: n(h[metric]) }));
-                const cur = points[points.length - 1];
-                const before = points[points.length - 2];
-                return (
-                  <>
-                    {points.length > 0 && (
-                      <div className="chart-hd">
-                        <b>{f(cur.v, m[3])} {m[2]}</b>
-                        {before && (
-                          <em className={cur.v - before.v > 0 ? "up" : cur.v - before.v < 0 ? "down" : ""}>
-                            {cur.v - before.v >= 0 ? "+" : "−"}{f(Math.abs(cur.v - before.v), m[3])} {m[2]} к прошлому
-                          </em>
-                        )}
-                      </div>
-                    )}
-                    <Chart points={points} digits={m[3]} unit={m[2]} />
-                  </>
-                );
-              })()}
-            </div>
-            <p className="ft" style={{ marginBottom: 24 }}>
-              Каждый закрытый период попадает сюда. Это то, что показывают управляющему:
-              не одна цифра, а куда она едет.
-            </p>
+            </section>
 
             {(d.history || []).length > 0 && (
               <Section title={`Закрытые периоды · ${d.history.length}`}>
@@ -2225,15 +2244,18 @@ export default function FoodCost() {
               </Section>
             )}
 
-            <Section title="Как приложение считает">
-              <div className="row block formulas">
-                <p><b>Цена грамма</b><br />(остаток на начало × прошлая цена + сумма поставок) ÷ (остаток + вес поставок)</p>
-                <p><b>Ушло за период</b><br />было + пришло − осталось</p>
-                <p><b>Грамм по реализации</b><br />деньги за выкуренный табак ÷ его вес</p>
-                <p><b>Себестоимость кальяна</b><br />грамм × закладка + кубики × цена кубика +
-                  (чаши в месяц + бой) ÷ кальяны + расходники ÷ кальяны</p>
-                <p><b>Food cost</b><br />себестоимость ÷ цена в меню × 100%</p>
-              </div>
+            <Section>
+              <details className="formulas-pane">
+                <summary className="row block">Как считаются показатели</summary>
+                <div className="row block formulas">
+                  <p><b>Цена грамма</b><br />(остаток на начало × прошлая цена + сумма поставок) ÷ (остаток + вес поставок)</p>
+                  <p><b>Ушло за период</b><br />было + пришло − осталось</p>
+                  <p><b>Грамм по реализации</b><br />деньги за выкуренный табак ÷ его вес</p>
+                  <p><b>Себестоимость кальяна</b><br />грамм × закладка + кубики × цена кубика +
+                    (чаши в месяц + бой) ÷ кальяны + расходники ÷ кальяны</p>
+                  <p><b>Food cost</b><br />себестоимость ÷ цена в меню × 100%</p>
+                </div>
+              </details>
             </Section>
             <Promo />
             <Section>
@@ -2481,6 +2503,8 @@ const CSS = `
 .row.strong .lb { font-weight:590; }
 .row.strong .lb > small { font-weight:400; }
 .row.strong .out { color:var(--label); font-size:21px; font-weight:590; letter-spacing:-.02em; }
+.row.strong .out.warn { color:var(--warn-text); }
+.row.strong .out.ok { color:var(--ok-text); }
 .row.heads { min-height:30px; padding-top:9px; padding-bottom:3px; }
 .row.heads .lb, .row.heads em { font-size:12px; color:var(--sec); text-transform:uppercase;
   letter-spacing:.03em; font-style:normal; }
@@ -2535,6 +2559,7 @@ const CSS = `
 .alert small { line-height:1.38; margin-top:3px; }
 .ta { width:100%; background:none; border:0; outline:none; resize:vertical; color:var(--label);
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:13px; line-height:1.5; }
+.formulas-pane summary { cursor:pointer; color:var(--blue); }
 .formulas p { font-size:14px; line-height:1.45; color:var(--sec); margin:0 0 14px; white-space:pre-wrap;
   word-break:break-word; }
 .formulas p:last-child { margin-bottom:0; }
