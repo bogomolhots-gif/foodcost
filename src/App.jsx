@@ -32,7 +32,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "34 · 29 ноября 2026";
+const APP_VERSION = "35 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -634,12 +634,45 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
   );
 }
 
+function ModalSheet({ label, close, children }) {
+  const dialog = useRef(null);
+  const heading = useRef(null);
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+
+  function onKey(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const controls = [...dialog.current.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")]
+      .filter(control => control.getClientRects().length > 0 && control.tabIndex >= 0);
+    const first = controls[0], last = controls.at(-1);
+    if (!first) return;
+    const active = dialog.current.ownerDocument.activeElement;
+    const wrapBack = event.shiftKey && (active === first || active === heading.current);
+    const wrapForward = !event.shiftKey && active === last;
+    if (wrapBack || wrapForward) {
+      event.preventDefault();
+      (wrapBack ? last : first).focus();
+    }
+  }
+
+  return <div className="overlay" onClick={event => { if (event.target === event.currentTarget) close(); }}>
+    <div className="sheet" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="foodcost-sheet-title" onKeyDown={onKey}>
+      <div className="sheet-hd"><b id="foodcost-sheet-title" role="heading" aria-level="2" ref={heading} tabIndex={-1}>{label}</b>
+        <button type="button" className="sheet-x" onClick={close}>Готово</button></div>
+      {children}
+    </div>
+  </div>;
+}
+
 function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
   const [adding, setAdding] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [name, setName] = useState("");
-  const title = useRef(null);
-  useEffect(() => { title.current?.focus(); }, []);
   const current = station.profile.venue;
   const others = station.venueArchives;
   const overview = useMemo(() => comparing ? venueComparison(station) : [], [comparing, station]);
@@ -647,48 +680,44 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
   const duplicate = [current, ...others.map(venue => venue.name)].some(label =>
     String(label ?? "").trim().toLocaleLowerCase("ru") === cleanName.toLocaleLowerCase("ru"));
 
-  return <div className="overlay" onClick={onClose} onKeyDown={event => { if (event.key === "Escape") onClose(); }}>
-    <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="venues-title" onClick={event => event.stopPropagation()}>
-      <div className="sheet-hd"><b id="venues-title" ref={title} tabIndex={-1}>Заведения</b>
-        <button type="button" className="sheet-x" onClick={onClose}>Готово</button></div>
-      <Section>
-        <Stat label={current || "Заведение"} note="Текущее заведение" />
-        {others.map(venue => <button key={venue.id} type="button" className="row tap venue-option" disabled={busy}
-          aria-label={`Открыть ${venue.name}`} onClick={() => onOpen(venue.id)}>{venue.name}<span aria-hidden="true">›</span></button>)}
-        {!adding && <Tap onClick={() => setAdding(true)} disabled={busy}>Добавить заведение</Tap>}
-        {others.length > 0 && <Tap onClick={() => setComparing(value => !value)}>
-          {comparing ? "Свернуть сравнение" : "Сравнить заведения"}</Tap>}
+  return <ModalSheet label="Заведения" close={onClose}>
+    <Section>
+      <Stat label={current || "Заведение"} note="Текущее заведение" />
+      {others.map(venue => <button key={venue.id} type="button" className="row tap venue-option" disabled={busy}
+        aria-label={`Открыть ${venue.name}`} onClick={() => onOpen(venue.id)}>{venue.name}<span aria-hidden="true">›</span></button>)}
+      {!adding && <Tap onClick={() => setAdding(true)} disabled={busy}>Добавить заведение</Tap>}
+      {others.length > 0 && <Tap onClick={() => setComparing(value => !value)}>
+        {comparing ? "Свернуть сравнение" : "Сравнить заведения"}</Tap>}
+    </Section>
+    {adding && <form onSubmit={event => { event.preventDefault(); if (cleanName && !duplicate && !busy) onCreate(cleanName); }}>
+      <Section title="Новое заведение">
+        <label className="row venue-input">
+          <span>Название или адрес</span>
+          <input value={name} onChange={event => setName(event.target.value)} placeholder="Например, Набережная, 12" />
+        </label>
+        {duplicate && cleanName && <div className="row alert" role="status">Такое название уже есть. Добавьте адрес.</div>}
+        <button type="submit" className="row tap" disabled={!cleanName || duplicate || busy}>Создать заведение</button>
+        <Tap tone="sub" onClick={() => setAdding(false)}>Отменить</Tap>
       </Section>
-      {adding && <form onSubmit={event => { event.preventDefault(); if (cleanName && !duplicate && !busy) onCreate(cleanName); }}>
-        <Section title="Новое заведение">
-          <label className="row venue-input">
-            <span>Название или адрес</span>
-            <input value={name} onChange={event => setName(event.target.value)} placeholder="Например, Набережная, 12" />
-          </label>
-          {duplicate && cleanName && <div className="row alert" role="status">Такое название уже есть. Добавьте адрес.</div>}
-          <button type="submit" className="row tap" disabled={!cleanName || duplicate || busy}>Создать заведение</button>
-          <Tap tone="sub" onClick={() => setAdding(false)}>Отменить</Tap>
-        </Section>
-      </form>}
-      {comparing && <div role="region" aria-label="Сравнение заведений">
-        <Section title="Сравнение заведений">
-          {overview.map(venue => <article key={venue.id} className="row block venue-summary">
-            <h3>{venue.name}</h3>
-            {(venue.demo || venue.preliminary) && <p className="venue-summary-note">{venue.demo ? "Параметры примера" : "Предварительная цена грамма"}</p>}
-            <dl>
-              <div><dt>Себестоимость чаши</dt><dd>{f(venue.cost, 1)} ₽</dd></div>
-              <div><dt>Цена в меню</dt><dd>{venue.menuPrice === null ? "—" : `${f(venue.menuPrice)} ₽`}</dd></div>
-              <div><dt>Food cost</dt><dd>{venue.foodCost === null ? "—" : `${f(venue.foodCost, 1)}%`}</dd></div>
-            </dl>
-            <p className="venue-summary-note">Полка {f(venue.flavors)} · замерено {f(venue.counted)}
-              {venue.lastClosed && ` · период закрыт ${shortDate(venue.lastClosed + "T12:00:00")}`}</p>
-          </article>)}
-          <a className="row tap" download="foodcost-заведения.csv"
-            href={"data:text/csv;charset=utf-8," + encodeURIComponent(venueComparisonCsv(overview))}>Скачать сравнение CSV</a>
-        </Section>
-      </div>}
-    </div>
-  </div>;
+    </form>}
+    {comparing && <div role="region" aria-label="Сравнение заведений">
+      <Section title="Сравнение заведений">
+        {overview.map(venue => <article key={venue.id} className="row block venue-summary">
+          <h3>{venue.name}</h3>
+          {(venue.demo || venue.preliminary) && <p className="venue-summary-note">{venue.demo ? "Параметры примера" : "Предварительная цена грамма"}</p>}
+          <dl>
+            <div><dt>Себестоимость чаши</dt><dd>{f(venue.cost, 1)} ₽</dd></div>
+            <div><dt>Цена в меню</dt><dd>{venue.menuPrice === null ? "—" : `${f(venue.menuPrice)} ₽`}</dd></div>
+            <div><dt>Food cost</dt><dd>{venue.foodCost === null ? "—" : `${f(venue.foodCost, 1)}%`}</dd></div>
+          </dl>
+          <p className="venue-summary-note">Полка {f(venue.flavors)} · замерено {f(venue.counted)}
+            {venue.lastClosed && ` · период закрыт ${shortDate(venue.lastClosed + "T12:00:00")}`}</p>
+        </article>)}
+        <a className="row tap" download="foodcost-заведения.csv"
+          href={"data:text/csv;charset=utf-8," + encodeURIComponent(venueComparisonCsv(overview))}>Скачать сравнение CSV</a>
+      </Section>
+    </div>}
+  </ModalSheet>;
 }
 
 const measurementIssue = {
@@ -899,7 +928,9 @@ export default function FoodCost() {
   const [backupPreview, setBackupPreview] = useState(null);
   const [copied, setCopied] = useState("");
   const [scrolled, setScrolled] = useState(false);
-  const [sheet, setSheet] = useState(null);     // 'profile' | null
+  const [sheet, setSheet] = useState(null);
+  const sheetOpener = useRef(null);
+  const profileButton = useRef(null);
   const [imp, setImp] = useState(null);         // состояние импорта накладной
   const [sent, setSent] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -928,6 +959,13 @@ export default function FoodCost() {
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
+  const openSheet = (event, name) => { sheetOpener.current = event.currentTarget; setSheet(name); };
+  useEffect(() => {
+    if (sheet || !sheetOpener.current) return;
+    const focus = sheetOpener.current.isConnected ? sheetOpener.current : profileButton.current;
+    sheetOpener.current = null;
+    focus?.focus({ preventScroll: true });
+  }, [sheet]);
 
   useEffect(() => {
     let active = true;
@@ -1577,7 +1615,7 @@ export default function FoodCost() {
           <span className="nav-r">
             <span className={"nav-v" + (scrolled && !needsCostFix ? " on" : "")}
               aria-hidden={needsCostFix || !scrolled}>{f(c.total, 1)} ₽</span>
-            <button className="ava" onClick={() => setSheet("profile")} aria-label="Профиль">{initials}</button>
+            <button className="ava" ref={profileButton} onClick={event => openSheet(event, "profile")} aria-label="Профиль">{initials}</button>
           </span>
         </div>
         <div className="segctl">
@@ -1591,7 +1629,7 @@ export default function FoodCost() {
       <main className="page">
         <div className="hero">
           {d.venueArchives.length > 0 && <button type="button" className="venue-picker"
-            aria-label="Сменить заведение" onClick={() => setSheet("venues")}>{d.profile.venue} <span aria-hidden="true">⌄</span></button>}
+            aria-label="Сменить заведение" onClick={event => openSheet(event, "venues")}>{d.profile.venue} <span aria-hidden="true">⌄</span></button>}
           <div className="cap">Один кальян обходится вам в</div>
           <div className="big">{needsCostFix ? "—" : <>{f(c.total, 1)}<em>₽</em></>}</div>
           <div className="meta">
@@ -2319,57 +2357,53 @@ export default function FoodCost() {
 
       {/* ── профиль ── */}
       {sheet === "profile" && (
-        <div className="overlay" onClick={() => setSheet(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div className="sheet-hd"><b>Профиль</b>
-              <button className="sheet-x" onClick={() => setSheet(null)}>Готово</button></div>
-            <Section>
-              <Tap onClick={() => setSheet("venues")}>Заведения</Tap>
-              <Text label="Заведение" value={d.profile.venue}
-                onChange={(v) => set({ profile: { ...d.profile, venue: v } })} />
-              <Pick label="Должность" value={d.profile.role}
-                onChange={(v) => set({ profile: { ...d.profile, role: v } })}
-                options={[["Кальянный мастер", "Кальянный мастер"], ["Старший мастер", "Старший мастер"],
-                ["Управляющий", "Управляющий"], ["Владелец", "Владелец"], ["Другое", "Другое"]]} />
-              <Text label="Имя" value={d.profile.name}
-                onChange={(v) => set({ profile: { ...d.profile, name: v } })} />
-              <Field label="Телефон" type="tel" value={d.profile.phone}
-                onChange={(v) => set({ profile: { ...d.profile, phone: v } })} />
-            </Section>
-            <Section title="Что уходит в базу"
-              footer="Это ровно те поля, которые видит команда TBF. Всё остальное — накладные, ароматы, остатки — остаётся у вас.">
-              <div className="row block formulas">
-                <p>{Object.entries(payload).slice(0, 8).map(([k, v]) => `${k}: ${v}`).join("\n")}</p>
-              </div>
-              <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
-                {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
-            </Section>
-            <Section title="Расчёты и копии" footer={storageLabel}>
-              <Tap onClick={exportBackup}>Скачать копию расчётов</Tap>
-              <label className="row tap sub">
-                <span>Выбрать файл копии</span>
-                <input type="file" accept=".json,application/json" className="hidden"
-                  onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void previewBackup(file); }} />
-              </label>
-              {backupPreview && <>
-                <Stat label={`Заведений в копии: ${f(backupPreview.count)}`} note={`Поставок: ${f(backupPreview.receipts)} · Периодов: ${f(backupPreview.periods)}`} />
-                <Tap onClick={() => applyBackup(true)}>Добавить как отдельные заведения</Tap>
-                <Tap tone="red" onClick={() => applyBackup(false)}>Заменить расчёты</Tap>
-                <Tap tone="sub" onClick={() => setBackupPreview(null)}>Отменить импорт копии</Tap>
-              </>}
-              {backupMessage && <div className="row" role="status">{backupMessage}</div>}
-            </Section>
-            <Section footer="Профиль и расчёты сотрутся с устройства, а в базу TBF уйдёт запрос на удаление ваших данных.">
-              <Tap tone="red" onClick={deleteProfile} disabled={deleting || sent === "wait"}>
-                {deleting ? "Запрашиваем удаление…" : "Удалить профиль и данные"}</Tap>
-              {accountMessage && <div className="row alert" role="status">{accountMessage}</div>}
-            </Section>
-            <Promo />
-            <p className="ft" style={{ textAlign: "center" }}>
-              Food cost · станция — версия {APP_VERSION}
-            </p>
-          </div>
-        </div>
+        <ModalSheet label="Профиль" close={() => setSheet(null)}>
+          <Section>
+            <Tap onClick={() => setSheet("venues")}>Заведения</Tap>
+            <Text label="Заведение" value={d.profile.venue}
+              onChange={(v) => set({ profile: { ...d.profile, venue: v } })} />
+            <Pick label="Должность" value={d.profile.role}
+              onChange={(v) => set({ profile: { ...d.profile, role: v } })}
+              options={[["Кальянный мастер", "Кальянный мастер"], ["Старший мастер", "Старший мастер"],
+              ["Управляющий", "Управляющий"], ["Владелец", "Владелец"], ["Другое", "Другое"]]} />
+            <Text label="Имя" value={d.profile.name}
+              onChange={(v) => set({ profile: { ...d.profile, name: v } })} />
+            <Field label="Телефон" type="tel" value={d.profile.phone}
+              onChange={(v) => set({ profile: { ...d.profile, phone: v } })} />
+          </Section>
+          <Section title="Что уходит в базу"
+            footer="Это ровно те поля, которые видит команда TBF. Всё остальное — накладные, ароматы, остатки — остаётся у вас.">
+            <div className="row block formulas">
+              <p>{Object.entries(payload).slice(0, 8).map(([k, v]) => `${k}: ${v}`).join("\n")}</p>
+            </div>
+            <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
+              {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
+          </Section>
+          <Section title="Расчёты и копии" footer={storageLabel}>
+            <Tap onClick={exportBackup}>Скачать копию расчётов</Tap>
+            <label className="row tap sub">
+              <span>Выбрать файл копии</span>
+              <input type="file" accept=".json,application/json" className="hidden"
+                onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void previewBackup(file); }} />
+            </label>
+            {backupPreview && <>
+              <Stat label={`Заведений в копии: ${f(backupPreview.count)}`} note={`Поставок: ${f(backupPreview.receipts)} · Периодов: ${f(backupPreview.periods)}`} />
+              <Tap onClick={() => applyBackup(true)}>Добавить как отдельные заведения</Tap>
+              <Tap tone="red" onClick={() => applyBackup(false)}>Заменить расчёты</Tap>
+              <Tap tone="sub" onClick={() => setBackupPreview(null)}>Отменить импорт копии</Tap>
+            </>}
+            {backupMessage && <div className="row" role="status">{backupMessage}</div>}
+          </Section>
+          <Section footer="Профиль и расчёты сотрутся с устройства, а в базу TBF уйдёт запрос на удаление ваших данных.">
+            <Tap tone="red" onClick={deleteProfile} disabled={deleting || sent === "wait"}>
+              {deleting ? "Запрашиваем удаление…" : "Удалить профиль и данные"}</Tap>
+            {accountMessage && <div className="row alert" role="status">{accountMessage}</div>}
+          </Section>
+          <Promo />
+          <p className="ft" style={{ textAlign: "center" }}>
+            Food cost · станция — версия {APP_VERSION}
+          </p>
+        </ModalSheet>
       )}
       {sheet === "venues" && <VenueSheet station={d}
         busy={deleting || sent === "wait"} onOpen={openVenue}
@@ -2637,7 +2671,7 @@ const CSS = `
 /* профиль */
 .overlay { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:40; display:flex;
   align-items:flex-end; justify-content:center; }
-.sheet { background:var(--bg); width:100%; max-width:620px; max-height:88vh; overflow-y:auto;
+.sheet { background:var(--bg); width:100%; max-width:620px; max-height:88vh; max-height:88dvh; overflow-y:auto;
   border-radius:14px 14px 0 0; padding:0 16px 24px; }
 .sheet-hd { position:sticky; top:0; background:var(--bg); display:flex; justify-content:space-between;
   align-items:center; padding:16px 0 12px; font-size:17px; }
