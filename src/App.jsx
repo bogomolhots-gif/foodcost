@@ -7,6 +7,7 @@ import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, resto
 import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { readMixRecipe } from "./recipe-paste.js";
+import { collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -27,12 +28,12 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "22 · 29 ноября 2026";
+const APP_VERSION = "23 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
 const MAX_IMPORT_BYTES = 15_000_000;
-const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1" };
+const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1", supplier: "", purchaseDate: "" };
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -197,14 +198,31 @@ const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type
   </label>
 );
 
-const Text = ({ label, hint, value, onChange, placeholder }) => (
+const Text = ({ label, hint, value, onChange, placeholder, maxLength }) => (
   <label className="row">
     <span className="lb">{label}{hint && <small>{hint}</small>}</span>
     <span className="val pill">
-      <input value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      <input value={value} placeholder={placeholder} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} />
     </span>
   </label>
 );
+
+function purchaseSource({ supplier: name, purchaseDate }) {
+  const supplier = supplierName(name);
+  return supplier ? { supplier, purchaseDate: purchaseDate || dateForPurchaseForm() } : { supplier: "", purchaseDate: "" };
+}
+
+function PurchaseSource({ value, onChange }) {
+  return <>
+    <Text label="Поставщик" value={value.supplier ?? ""} placeholder="Необязательно" maxLength={80}
+      onChange={supplier => onChange({ supplier })} />
+    {supplierName(value.supplier) && <label className="row purchase-source-date">
+      <span className="lb">Дата закупки{!value.purchaseDate && <small>По умолчанию сегодня</small>}</span>
+      <input type="date" aria-label="Дата закупки" value={value.purchaseDate ?? ""}
+        onChange={event => onChange({ purchaseDate: event.target.value })} />
+    </label>}
+  </>;
+}
 
 const Pick = ({ label, hint, value, onChange, options }) => (
   <label className="row">
@@ -228,6 +246,58 @@ const Tap = ({ children, onClick, tone, disabled }) => (
   <button type="button" className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
     <span>{children}</span></button>
 );
+
+function SupplierComparison({ prices, shelfRows }) {
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState("");
+  const [limit, setLimit] = useState(SUMMARY_PAGE_SIZE);
+  const byFlavor = useMemo(() => {
+    const groups = new Map();
+    for (const offer of prices) {
+      if (!groups.has(offer.key)) groups.set(offer.key, { ...offer, label: mixFlavorLabel(offer), offers: [] });
+      groups.get(offer.key).offers.push(offer);
+    }
+    return groups;
+  }, [prices]);
+  const filter = receiptSearchText(query.trim());
+  const matches = [...byFlavor.values()].filter(row => receiptSearchText(row.label).includes(filter))
+    .sort((left, right) => right.offers.length - left.offers.length || left.label.localeCompare(right.label, "ru"));
+  const active = byFlavor.get(picked) ?? (byFlavor.size === 1 ? matches[0] : null);
+  const wanted = active ? shelfRows.find(row => row.key === active.key)?.toOrder ?? 0 : 0;
+  const offers = active ? active.offers.map(offer => ({ ...offer, estimate: supplierOrderEstimate(offer, wanted) }))
+    .sort((a, b) => (a.estimate?.rubles ?? Infinity) - (b.estimate?.rubles ?? Infinity) || a.rubles / a.grams - b.rubles / b.grams) : [];
+  const items = active ? offers : matches;
+  const changeFlavor = key => { setPicked(key); setLimit(SUMMARY_PAGE_SIZE); };
+
+  return <Section title="Цены поставщиков">
+    <details className="supplier-prices">
+      <summary className="row block">Сравнить прошлые закупки</summary>
+      {active ? <>
+        <div className="row"><span className="lb two"><strong>{active.label}</strong>
+          {wanted >= .01 && <small>В план закупки нужно {weight(wanted)} г</small>}</span></div>
+        {offers.slice(0, limit).map(offer => (
+          <div className="row supplier-offer" key={JSON.stringify([offer.supplier, offer.packG])}>
+            <span className="lb two"><strong>{offer.supplier}</strong>
+              <small>{offer.date.split("-").reverse().join(".")}{offer.packG &&
+                ` · ${weight(offer.packG)} г за ${f(offer.packG * offer.rubles / offer.grams, 2)} ₽`}</small>
+              {offer.estimate && <small>{f(offer.estimate.packs)} пач. · {weight(offer.estimate.grams)} г за {f(offer.estimate.rubles, 2)} ₽</small>}</span>
+            <span className="out">{f(offer.rubles / offer.grams, 2)} ₽/г</span>
+          </div>
+        ))}
+      </> : <>
+        <Text label="Аромат для сравнения" placeholder="Название или бренд" value={query}
+          onChange={value => { setQuery(value); setLimit(SUMMARY_PAGE_SIZE); }} />
+        {matches.slice(0, limit).map(row => <Tap key={row.key} onClick={() => changeFlavor(row.key)}>{row.label}</Tap>)}
+        {!matches.length && <div className="empty">Совпадений нет</div>}
+      </>}
+      {items.length > limit && <Tap onClick={() => setLimit(current => current + SUMMARY_PAGE_SIZE)}>
+        Ещё {Math.min(SUMMARY_PAGE_SIZE, items.length - limit)} {active ? "цен" : "ароматов"}
+      </Tap>}
+      {active && byFlavor.size > 1 && <Tap onClick={() => changeFlavor("")}>Выбрать другой аромат</Tap>}
+      <p className="ft supplier-note">Последние внесённые цены по каждому поставщику и фасовке.</p>
+    </details>
+  </Section>;
+}
 
 /* ── динамика ──────────────────────────────────────────── */
 const METRICS = [
@@ -657,6 +727,8 @@ export default function FoodCost() {
   }, []);
 
   const shelf = useMemo(() => computeShelf(d), [d]);
+  const supplierPrices = useMemo(() => collectSupplierPrices(d.supplierPrices, d.arrivals, d.invoices),
+    [d.supplierPrices, d.arrivals, d.invoices]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
   const autoPriceNote = shelf.pricedUsedG > 0 ? "Цена грамма по учтённой реализации на шаге 2."
     : shelf.pricedAvailableG > 0 ? "Средняя цена грамма с учётом начального остатка и поставок." : undefined;
@@ -673,15 +745,16 @@ export default function FoodCost() {
     return (d.invoices || []).filter(invoice => totals.has(invoice.id))
       .map(invoice => ({ ...invoice, ...totals.get(invoice.id) }));
   }, [d.arrivals, d.invoices]);
-  const invoiceNames = useMemo(() => new Map(invoices.map(({ id, name }) => [id, name])), [invoices]);
+  const invoicesById = useMemo(() => new Map(invoices.map(invoice => [invoice.id, invoice])), [invoices]);
   const receiptRows = useMemo(() => {
     const terms = receiptSearchText(receiptQuery).trim().split(/\s+/).filter(Boolean);
     if (!terms.length) return d.arrivals;
     return d.arrivals.filter(row => {
-      const text = receiptSearchText([row.name, row.brand, invoiceNames.get(row.invoiceId)].join(" "));
+      const invoice = invoicesById.get(row.invoiceId);
+      const text = receiptSearchText([row.name, row.brand, invoice?.name, (invoice ?? row).supplier].join(" "));
       return terms.every(term => text.includes(term));
     });
-  }, [d.arrivals, invoiceNames, receiptQuery]);
+  }, [d.arrivals, invoicesById, receiptQuery]);
   const draftGrams = r2(nonnegativeDecimal(receiptDraft?.grams) ?? 0);
   const draftPrice = r2(nonnegativeDecimal(receiptDraft?.price) ?? 0);
   const canSaveReceipt = [draftGrams, draftPrice].every(value => Number.isFinite(value) && value > 0);
@@ -735,7 +808,8 @@ export default function FoodCost() {
     setD((p) => ({
       ...p,
       arrivals: [{ id, name: entry.name.trim(), brand: entry.brand.trim(),
-                   grams: String(r2(lineG)), price: String(r2(lineRub)), packG: String(n(entry.packG)) }, ...p.arrivals],
+                   grams: String(r2(lineG)), price: String(r2(lineRub)), packG: String(n(entry.packG)),
+                   ...purchaseSource(entry) }, ...p.arrivals],
       gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
       seenDemo: true,
     }));
@@ -746,15 +820,25 @@ export default function FoodCost() {
   };
 
   const editReceipt = (row) => {
-    setReceiptDraft({ id: row.id, grams: String(row.grams), price: String(row.price) });
+    const invoice = invoicesById.get(row.invoiceId);
+    const source = invoice ?? row;
+    setReceiptDraft({ id: row.id, grams: String(row.grams), price: String(row.price), invoiceId: invoice?.id,
+      supplier: source.supplier ?? "", purchaseDate: source.purchaseDate ||
+        (invoice?.importedAt ? dateForPurchaseForm(new Date(invoice.importedAt)) : "") });
     setReceiptNote("");
   };
 
   const saveReceipt = () => {
     if (!receiptDraft || !canSaveReceipt) return;
     const correctedAt = new Date().toISOString();
-    setD(p => p.venueId === d.venueId ? ({ ...p, arrivals: p.arrivals.map(row => row.id === receiptDraft.id
-      ? { ...row, grams: String(draftGrams), price: String(draftPrice), correctedAt } : row) }) : p);
+    const source = purchaseSource(receiptDraft);
+    const { id, invoiceId } = receiptDraft;
+    setD(p => p.venueId === d.venueId ? ({ ...p,
+      arrivals: p.arrivals.map(row => row.id === id ? {
+        ...row, grams: String(draftGrams), price: String(draftPrice), correctedAt, ...(!invoiceId ? source : {}),
+      } : row),
+      invoices: invoiceId ? p.invoices.map(invoice => invoice.id === invoiceId ? { ...invoice, ...source } : invoice) : p.invoices,
+    }) : p);
     setReceiptDraft(null);
     setReceiptNote("Поставка исправлена");
     buzz("success");
@@ -796,7 +880,7 @@ export default function FoodCost() {
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
     setD((p) => p === d ? ({
-      ...p, inv, prices, purchaseTerms, arrivals: [], invoices: [], factHookahs: "",
+      ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "",
       history: [snap, ...(p.history || [])].slice(0, 24),
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
         previousTail: p.history?.[23] ?? null },
@@ -910,7 +994,7 @@ export default function FoodCost() {
     const staged = imp;
     try {
       if (duplicateInvoice && !(await ask("Этот файл уже внесён. Добавить его повторно отдельной накладной?"))) return;
-      const invoice = { id: uid(), ...staged.mapping.file, importedAt: new Date().toISOString() };
+      const invoice = { id: uid(), ...staged.mapping.file, ...purchaseSource(staged.mapping), importedAt: new Date().toISOString() };
       const items = staged.items.map(row => ({ ...row, invoiceId: invoice.id }));
       setD(p => p.venueId === d.venueId ? ({ ...p, arrivals: [...items, ...p.arrivals], invoices: [invoice, ...(p.invoices || [])],
         gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource, seenDemo: true }) : p);
@@ -1322,6 +1406,8 @@ export default function FoodCost() {
                   </div>
                 ))}
                 {imp.items.length > 40 && <div className="empty">…и ещё {imp.items.length - 40}</div>}
+                <PurchaseSource value={imp.mapping} onChange={patch =>
+                  setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
                 <Tap onClick={() => setImp(imp.mapping)}>Изменить колонки</Tap>
                 <Tap onClick={commitImport}>{duplicateInvoice ? "Добавить повторно" : "Добавить всё в приход"}</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
@@ -1332,7 +1418,8 @@ export default function FoodCost() {
               {invoices.map(invoice => (
                 <div className="row" key={invoice.id}>
                   <span className="lb two invoice-name"><b>{invoice.name}</b>
-                    <small>{invoice.rows} поз. · {f(invoice.grams, 1)} г · {f(invoice.rub, 1)} ₽</small></span>
+                    <small>{invoice.rows} поз. · {f(invoice.grams, 1)} г · {f(invoice.rub, 1)} ₽</small>
+                    {invoice.supplier && <small>{invoice.supplier}</small>}</span>
                   <button className="del" aria-label={`Убрать накладную ${invoice.name}`}
                     onClick={() => removeInvoice(invoice)}>✕</button>
                 </div>
@@ -1340,7 +1427,7 @@ export default function FoodCost() {
             </Section>}
 
             <Section title="Или впишите руками · партия"
-              footer="Эти три поля заполняются один раз на всю поставку. Меняете бренд или вес — меняете только их.">
+              footer="Данные партии заполняются один раз. Укажите поставщика, чтобы сравнить цены закупок.">
               <Text label="Бренд" hint="не обязательно" value={entry.brand} placeholder="Darkside"
                 onChange={(v) => setEntry({ ...entry, brand: v })} />
               {brands.length > 0 && (
@@ -1361,6 +1448,7 @@ export default function FoodCost() {
               </div>
               <Field label="Цена пачки" unit="₽" value={entry.packPrice} placeholder="475"
                 onChange={(v) => setEntry({ ...entry, packPrice: v })} />
+              <PurchaseSource value={entry} onChange={patch => setEntry(current => ({ ...current, ...patch }))} />
               {lineG > 0 && lineRub > 0 && (
                 <Stat label="Грамм выходит" note={`${f(n(entry.packPrice))} ₽ ÷ ${f(n(entry.packG))} г`}
                   value={`${f(n(entry.packPrice) / Math.max(n(entry.packG), 1), 2)} ₽`} />
@@ -1427,34 +1515,36 @@ export default function FoodCost() {
 
             {d.arrivals.length > 0 && (
               <Section title={`Поставки за период · ${d.arrivals.length}`}>
-                <Text label="Найти поставку" value={receiptQuery} placeholder="Аромат, бренд, файл"
+                <Text label="Найти поставку" value={receiptQuery} placeholder="Аромат, бренд, поставщик, файл"
                   onChange={value => { setReceiptQuery(value); setReceiptLimit(RECEIPT_PAGE_SIZE); }} />
                 {receiptNote && <div className="row" role="status">{receiptNote}</div>}
-                {receiptRows.slice(0, receiptLimit).map((a) => (
-                  <React.Fragment key={a.id}>
-                    <div className="row receipt-row">
-                      <span className="lb two"><b>{a.name}</b>
-                        <small>{weight(n(a.grams))} г · {f(n(a.price))} ₽ · {f(n(a.price) / Math.max(n(a.grams), 1), 2)} ₽/г</small>
-                        {(a.brand || invoiceNames.has(a.invoiceId) || a.correctedAt) && <small>
-                          {[a.brand, invoiceNames.get(a.invoiceId), a.correctedAt && "Исправлено"].filter(Boolean).join(" · ")}
-                        </small>}
-                      </span>
-                      <button type="button" className="mini receipt-action" aria-label={`Исправить поставку ${a.name}`}
-                        aria-expanded={receiptDraft?.id === a.id} onClick={() => editReceipt(a)}>Исправить</button>
-                      <button type="button" className="del receipt-action" aria-label="Удалить поставку"
-                        onClick={() => removeReceipt(a.id)}>✕</button>
-                    </div>
-                    {receiptDraft?.id === a.id && <>
-                      <Field label="Вес поставки" unit="г" value={receiptDraft.grams}
-                        onChange={grams => setReceiptDraft(draft => ({ ...draft, grams }))} />
-                      <Field label="Сумма поставки" unit="₽" value={receiptDraft.price}
-                        onChange={price => setReceiptDraft(draft => ({ ...draft, price }))} />
-                      <Tap disabled={!canSaveReceipt} onClick={saveReceipt}>Сохранить поставку</Tap>
-                      <Tap tone="sub" onClick={() => setReceiptDraft(null)}>Отменить исправление</Tap>
-                    </>}
-                  </React.Fragment>
-                ))}
-                {receiptRows.length === 0 && <div className="empty">Попробуйте другое название, бренд или имя накладной.</div>}
+                {receiptRows.slice(0, receiptLimit).map((a) => {
+                  const invoice = invoicesById.get(a.invoiceId);
+                  const details = [a.brand, invoice?.name, (invoice ?? a).supplier, a.correctedAt && "Исправлено"].filter(Boolean);
+                  return <React.Fragment key={a.id}>
+                      <div className="row receipt-row">
+                        <span className="lb two"><b>{a.name}</b>
+                          <small>{weight(n(a.grams))} г · {f(n(a.price))} ₽ · {f(n(a.price) / Math.max(n(a.grams), 1), 2)} ₽/г</small>
+                          {details.length > 0 && <small>{details.join(" · ")}</small>}
+                        </span>
+                        <button type="button" className="mini receipt-action" aria-label={`Исправить поставку ${a.name}`}
+                          aria-expanded={receiptDraft?.id === a.id} onClick={() => editReceipt(a)}>Исправить</button>
+                        <button type="button" className="del receipt-action" aria-label="Удалить поставку"
+                          onClick={() => removeReceipt(a.id)}>✕</button>
+                      </div>
+                      {receiptDraft?.id === a.id && <>
+                        <Field label="Вес поставки" unit="г" value={receiptDraft.grams}
+                          onChange={grams => setReceiptDraft(draft => ({ ...draft, grams }))} />
+                        <Field label="Сумма поставки" unit="₽" value={receiptDraft.price}
+                          onChange={price => setReceiptDraft(draft => ({ ...draft, price }))} />
+                        {invoice && <div className="row"><span className="lb"><small>Поставщик и дата относятся ко всей накладной.</small></span></div>}
+                        <PurchaseSource value={receiptDraft} onChange={patch => setReceiptDraft(draft => ({ ...draft, ...patch }))} />
+                        <Tap disabled={!canSaveReceipt} onClick={saveReceipt}>Сохранить поставку</Tap>
+                        <Tap tone="sub" onClick={() => setReceiptDraft(null)}>Отменить исправление</Tap>
+                      </>}
+                  </React.Fragment>;
+                })}
+                {receiptRows.length === 0 && <div className="empty">Попробуйте другое название, бренд, поставщика или накладную.</div>}
                 {receiptRows.length > receiptLimit && <Tap onClick={() => setReceiptLimit(limit => limit + RECEIPT_PAGE_SIZE)}>
                   Ещё {Math.min(RECEIPT_PAGE_SIZE, receiptRows.length - receiptLimit)} поставок
                 </Tap>}
@@ -1624,6 +1714,7 @@ export default function FoodCost() {
                 </Section>
               </>
             )}
+            {supplierPrices.length > 0 && <SupplierComparison key={d.venueId} prices={supplierPrices} shelfRows={shelf.rows} />}
             <button className="cta go" onClick={() => go("cost")}>Далее: проверить расчёт</button>
             <Promo />
           </>
@@ -2039,6 +2130,12 @@ const CSS = `
 .venue-summary dt, .venue-summary .venue-summary-note { font-size:12px; color:var(--sec); line-height:1.3; }
 .venue-summary dd { margin:3px 0 0; font-weight:590; font-variant-numeric:tabular-nums; }
 .venue-summary .venue-summary-note { margin:7px 0 0; }
+.purchase-source-date { min-width:0; }
+.purchase-source-date input { min-width:0; max-width:100%; padding:6px; border:0; border-radius:8px; background:var(--fill); }
+.supplier-prices summary { cursor:pointer; color:var(--blue); }
+.supplier-offer .lb { overflow-wrap:anywhere; }
+.supplier-offer .out { font-size:15px; }
+.supplier-note { padding-bottom:12px; }
 .measurement-problems { padding-left:18px; margin:7px 0 0; font-size:14px; color:var(--sec); }
 .measurement-problems li { margin:5px 0; overflow-wrap:anywhere; }
 .receipt-row .lb { min-width:0; overflow-wrap:anywhere; }

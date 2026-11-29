@@ -1,7 +1,8 @@
 import { computeCost, computeShelf, DEFAULTS, r2 } from "./calc.js";
 import { invoiceCsvText } from "./invoice.js";
+import { collectSupplierPrices } from "./supplier-prices.js";
 
-export const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "days", "factHookahs"];
+export const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs"];
 
 const ACCOUNT_FIELDS = ["profile", "queue", "venueId", "venueArchives"];
 const CALCULATION_FIELDS = Object.keys(DEFAULTS).filter(key => !ACCOUNT_FIELDS.includes(key));
@@ -44,6 +45,7 @@ function readVenueData(raw) {
       !records(raw.inv) || !records(raw.prices)) throw new Error("Invalid calculation data");
   const data = calculationData(raw);
   if (!records(data.purchaseTerms)) data.purchaseTerms = {};
+  data.supplierPrices = collectSupplierPrices(data.supplierPrices, [], []);
   const closure = lastClosure(data);
   const before = closure?.before;
   data.periodUndo = records(before) && rowsOf(before.arrivals) && rowsOf(before.invoices) &&

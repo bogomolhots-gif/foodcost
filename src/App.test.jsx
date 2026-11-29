@@ -228,7 +228,10 @@ describe("импорт накладной .xlsx", () => {
     fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
     await screen.findByText(/Нашлось позиций: 8/);
     expect(screen.queryByText(/7701234567/)).toBeNull();
-    expect(screen.queryByText(/Поставщик/)).toBeNull();
+    const preview = screen.getByText(/Нашлось позиций: 8/).closest("section");
+    const titles = [...preview.querySelectorAll("div.row .lb.two b")].map(item => item.textContent);
+    expect(titles).toHaveLength(8);
+    expect(titles.every(title => !title.startsWith("Поставщик"))).toBe(true);
   });
 
   it("автоугадывание колонок: «Сумма по строке» встаёт на «Сумма, ₽», а не на «Цена, ₽»", async () => {

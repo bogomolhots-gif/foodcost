@@ -23,6 +23,12 @@ const menuPriceFor = (total, percent) => percent && total > 0 ? Math.ceil(total 
 const FLAVOR_KEY_PREFIX = "flavor:";
 const flavorKey = (name, brand) => brand ? FLAVOR_KEY_PREFIX + JSON.stringify([name, brand]) : name;
 
+export function receiptFlavor(row) {
+  const name = String(row.name || "").trim() || "—";
+  const brand = String(row.brand || "").trim();
+  return { name, brand, key: flavorKey(name, brand) };
+}
+
 function flavorFromKey(key) {
   if (!key.startsWith(FLAVOR_KEY_PREFIX)) return null;
   try {
@@ -43,9 +49,7 @@ export function computeShelf(d) {
   const arrivalsByName = new Map();
   const inventory = d.inv || {};
   (d.arrivals || []).forEach((a) => {
-    const name = String(a.name || "").trim() || "—";
-    const brand = String(a.brand || "").trim();
-    const key = flavorKey(name, brand);
+    const { name, brand, key } = receiptFlavor(a);
     const cur = groups.get(key) || { key, name, brand, g: 0, rub: 0, inventoryKey: key };
     const grams = n(a.grams);
     const rubles = nonnegativeDecimal(a.price);
@@ -234,7 +238,7 @@ export const DEFAULTS = {
   profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
   venueId: "primary", venueArchives: [],
   arrivals: [], invoices: [], inv: {}, prices: {},
-  days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {},
+  days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {}, supplierPrices: [],
   gramSource: "manual", manualGram: "8",
   gramsPerBowl: "24",
   coalMode: "unit", coalPrice: "8", boxPrice: "", boxCoals: "", coalsPerBowl: "7",
