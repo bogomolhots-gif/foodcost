@@ -4,9 +4,11 @@
    Вынесено из App.jsx как есть, чтобы можно было тестировать.
    ══════════════════════════════════════════════════════════ */
 
+const parseInputNumber = value => parseFloat(String(value ?? "").replace(",", ".").replace(/\s/g, ""));
+
 export const n = (v) => {
-  const x = parseFloat(String(v ?? "").replace(",", ".").replace(/\s/g, ""));
-  return isFinite(x) ? x : 0;
+  const x = parseInputNumber(v);
+  return Number.isFinite(x) ? x : 0;
 };
 export const filled = (v) => v !== undefined && v !== null && String(v).trim() !== "";
 export const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
@@ -174,6 +176,27 @@ export function computeShelf(d) {
     purchaseRub: rows.reduce((sum, row) => sum + (row.toOrder >= 0.01 ? row.orderRub ?? 0 : 0), 0),
     purchaseQuoteMissing: rows.filter(row => row.toOrder >= 0.01 && row.orderRub === null).length,
   };
+}
+
+export function invalidCostInputs(d, cost) {
+  const fields = [
+    ["Закладка в чашу", d.gramsPerBowl], ["Кубиков на чашу", d.coalsPerBowl], ["Кальянов за месяц", d.hookahs],
+    ["Цена в меню", d.price], ["Целевой food cost", d.targetFoodCost],
+    ["Бой чаш", d.breakQty],
+  ];
+  if (d.gramSource === "manual" || cost.autoPriceFallback) fields.push(["Цена грамма", d.manualGram]);
+  if (d.coalMode === "box") fields.push(["Цена коробки угля", d.boxPrice], ["Кубиков в коробке", d.boxCoals]);
+  else fields.push(["Цена одного кубика", d.coalPrice]);
+  for (const bowl of d.bowls ?? []) {
+    const label = bowl.name || "Чаши";
+    fields.push([`${label} · цена партии`, bowl.sum], [`${label} · штук в партии`, bowl.qty], [`${label} · срок в месяцах`, bowl.months]);
+  }
+  for (const item of d.supplies ?? []) fields.push([item.name || "Расходники", item.cost]);
+  return fields.filter(([, value]) => {
+    if (!filled(value)) return false;
+    const number = parseInputNumber(value);
+    return !Number.isFinite(number) || number < 0;
+  }).map(([label]) => label);
 }
 
 /* Себестоимость одного кальяна */

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, nonnegativeDecimal, computeShelf, computeCost, computeMixQuote, DEFAULTS } from "./calc.js";
+import { n, r2, nonnegativeDecimal, computeShelf, computeCost, computeMixQuote, DEFAULTS, invalidCostInputs } from "./calc.js";
 import { createStationStorage } from "./storage.js";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
@@ -31,7 +31,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "31 · 29 ноября 2026";
+const APP_VERSION = "32 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -274,6 +274,16 @@ const Tap = ({ children, onClick, tone, disabled }) => (
   <button type="button" className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
     <span>{children}</span></button>
 );
+
+function CostInputNotice({ fields, onEdit }) {
+  if (!fields.length) return null;
+  return <Section>
+    <div className="row alert" role="alert"><span className="lb two"><b>Проверьте поля расчёта</b>
+      <small>{fields.slice(0, 4).join(" · ")}{fields.length > 4 && ` · ещё ${fields.length - 4}`}</small>
+      <small>В этих полях нужны числа от нуля.</small></span></div>
+    {onEdit && <Tap onClick={onEdit}>Перейти к расчёту</Tap>}
+  </Section>;
+}
 
 function CostChanges({ comparison, previous }) {
   if (!comparison) return null;
@@ -928,6 +938,8 @@ export default function FoodCost() {
   const supplierPrices = useMemo(() => collectSupplierPrices(d.supplierPrices, d.arrivals, d.invoices),
     [d.supplierPrices, d.arrivals, d.invoices]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
+  const needsCostFix = costInputIssues.length > 0;
   const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
   const saveMenuRecipe = (fields, id) => {
     const previous = id ? menu.find(row => row.id === id) : null;
@@ -1006,7 +1018,7 @@ export default function FoodCost() {
     { k: "Чаши", v: c.bowls, col: "var(--orange)" },
     { k: "Расходники", v: c.supplies, col: "var(--green)" },
   ];
-  const verdict = c.fc === 0 || c.targetFoodCost === null ? null
+  const verdict = needsCostFix || c.fc === 0 || c.targetFoodCost === null ? null
     : c.fc <= c.targetFoodCost ? { t: "в пределах цели", cl: "ok" }
       : { t: "выше цели", cl: "warn" };
 
@@ -1089,7 +1101,7 @@ export default function FoodCost() {
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
   const closePeriod = async () => {
-    if (shelf.hasNegative) return;
+    if (shelf.hasNegative || needsCostFix) return;
     const missing = shelf.rows.filter(row => !row.counted).length;
     const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
       (shelf.openingPricesMissing ? ` Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : "");
@@ -1242,6 +1254,7 @@ export default function FoodCost() {
 
   /* ── отчёт ── */
   const report = useMemo(() => {
+    if (needsCostFix) return "Проверьте поля на вкладке «3 Расчёт». После исправления здесь появится готовый отчёт.";
     const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
       .map((r, i) => `${i + 1}. ${r.label} — ${f(r.used)} г / ${f(r.usedRub)} ₽`).join("\n");
     return [
@@ -1267,7 +1280,7 @@ export default function FoodCost() {
       `План месяца (${f(c.hookahs)} кальянов): бюджет ${f(c.monthTotal)} ₽` +
       (c.price > 0 ? ` · выручка ${f(c.monthRevenue)} ₽ · остаток после себестоимости ${f(c.monthProfit)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
-  }, [d, shelf, c, prev, costChanges]);
+  }, [d, shelf, c, prev, costChanges, needsCostFix]);
 
   const csv = useMemo(() => {
     const head = "Аромат;Бренд;Приход г;Приход ₽;Было г;Осталось г;Ушло г;Цена грамма ₽;Сумма ₽;Хватит дней";
@@ -1312,7 +1325,7 @@ export default function FoodCost() {
   }), [d, c, shelf, prev]);
 
   const sendReport = async (queued = null) => {
-    if (adminBusy.current) return;
+    if (adminBusy.current || (!queued && needsCostFix)) return;
     adminBusy.current = true;
     setSent("wait");
     try {
@@ -1522,7 +1535,8 @@ export default function FoodCost() {
         <div className="nav-top">
           <span className="nav-t">Food Cost</span>
           <span className="nav-r">
-            <span className={"nav-v" + (scrolled ? " on" : "")}>{f(c.total, 1)} ₽</span>
+            <span className={"nav-v" + (scrolled && !needsCostFix ? " on" : "")}
+              aria-hidden={needsCostFix || !scrolled}>{f(c.total, 1)} ₽</span>
             <button className="ava" onClick={() => setSheet("profile")} aria-label="Профиль">{initials}</button>
           </span>
         </div>
@@ -1539,15 +1553,15 @@ export default function FoodCost() {
           {d.venueArchives.length > 0 && <button type="button" className="venue-picker"
             aria-label="Сменить заведение" onClick={() => setSheet("venues")}>{d.profile.venue} <span aria-hidden="true">⌄</span></button>}
           <div className="cap">Один кальян обходится вам в</div>
-          <div className="big">{f(c.total, 1)}<em>₽</em></div>
+          <div className="big">{needsCostFix ? "—" : <>{f(c.total, 1)}<em>₽</em></>}</div>
           <div className="meta">
-            {c.price > 0
+            {needsCostFix ? "Проверьте параметры на вкладке «3 Расчёт»" : c.price > 0
               ? <>При цене {f(c.price)} ₽ остаётся <b>{f(c.margin, 1)} ₽</b> после себестоимости чаши</>
               : <>Укажите цену в меню на вкладке «3 Расчёт»</>}
           </div>
           <div className="pills">
             {verdict && <span className={"pill-fc " + verdict.cl}>Food cost {f(c.fc, 1)}% — {verdict.t}</span>}
-            {prev && (
+            {prev && !needsCostFix && (
               <span className={"pill-fc " + (dTotal > 0.05 ? "warn" : dTotal < -0.05 ? "ok" : "")}>
                 {dTotal > 0.05 ? "↑" : dTotal < -0.05 ? "↓" : "="} {f(Math.abs(dTotal), 1)} ₽ к прошлому периоду
               </span>
@@ -1908,6 +1922,8 @@ export default function FoodCost() {
               </Section>
             )}
 
+            <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
+
             {shelf.anyCounted && (
               <>
                 <Section title="Сколько выкурили">
@@ -1988,7 +2004,7 @@ export default function FoodCost() {
                 </Section>
 
                 <Section footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
-                  <Tap onClick={closePeriod} disabled={shelf.hasNegative}>Закрыть период и начать новый</Tap>
+                  <Tap onClick={closePeriod} disabled={shelf.hasNegative || needsCostFix}>Закрыть период и начать новый</Tap>
                 </Section>
               </>
             )}
@@ -2002,7 +2018,9 @@ export default function FoodCost() {
           <>
             <Step num="3" title="Проверьте параметры станции"
               text="Четыре блока ниже — всё, из чего складывается кальян. Меняете цифру — сумма наверху пересчитывается сразу."
-              status={`Сейчас: ${f(c.total, 1)} ₽ за кальян`} />
+              status={needsCostFix ? "Проверьте значения" : `Сейчас: ${f(c.total, 1)} ₽ за кальян`} />
+
+            <CostInputNotice fields={costInputIssues} />
 
             <Section title="Табак"
               footer={d.gramSource === "auto"
@@ -2156,11 +2174,12 @@ export default function FoodCost() {
           <>
             <Step num="4" title="Отчитайтесь" text="Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу." />
 
-            <CostChanges comparison={costChanges} previous={prev} />
+            <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
+            {!needsCostFix && <CostChanges comparison={costChanges} previous={prev} />}
 
             <Section title="Текст для управляющего">
               <div className="row block"><textarea className="ta" readOnly value={report} rows={13} /></div>
-              <Tap onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
+              <Tap disabled={needsCostFix} onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
             </Section>
 
             <Section title="Таблица по ароматам"
@@ -2174,11 +2193,13 @@ export default function FoodCost() {
 
             <Section title="Отправить итоги в базу TBF"
               footer="Уходят только итоговые цифры и ваши контакты — без списка ароматов и накладных.">
-              <Stat label="Себестоимость" value={`${f(c.total, 1)} ₽`} />
-              <Stat label="Food cost" value={`${f(c.fc, 1)} %`} />
-              <Stat label="Кальянов в месяц" value={f(c.hookahs)} />
+              {!needsCostFix && <>
+                <Stat label="Себестоимость" value={`${f(c.total, 1)} ₽`} />
+                <Stat label="Food cost" value={`${f(c.fc, 1)} %`} />
+                <Stat label="Кальянов в месяц" value={f(c.hookahs)} />
+              </>}
               <Stat label="От кого" value={`${d.profile.venue} · ${d.profile.name}`} />
-              <Tap onClick={() => sendReport()} disabled={sent === "wait" || deleting}>
+              <Tap onClick={() => sendReport()} disabled={sent === "wait" || deleting || needsCostFix}>
                 {sent === "wait" ? "Отправляем…" : "Отправить отчёт"}</Tap>
               {sent === "ok" && <div className="row" role="status">Отправлено ✓</div>}
               {sent === "unconfirmed" && <div className="row alert" role="status">Отправка не подтверждена. Отчёт в очереди.</div>}

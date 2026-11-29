@@ -812,6 +812,29 @@ describe("инвентаризация", () => {
 /* ═══════════════════ 6. Закрытие периода и история ═══════════════════ */
 
 describe("закрытие периода", () => {
+  it("просит исправить отрицательное значение перед закрытием и подготовкой отчёта", async () => {
+    seed({ seenDemo: true, arrivals: [{ id: "one", name: "Mint", grams: "250", price: "2000" }] });
+    await boot();
+    fireEvent.change(fieldByLabel("Цена одного кубика"), { target: { value: "-8" } });
+    await screen.findByText("Проверьте поля расчёта");
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Скопировать текст" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "Скачать таблицу CSV" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Mint: осталось"), { target: { value: "150" } });
+    expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeDisabled();
+    expect(JSON.parse(localStorage.getItem(KEY)).history).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Перейти к расчёту" }));
+    fireEvent.change(fieldByLabel("Цена одного кубика"), { target: { value: "10 ₽" } });
+    expect(screen.queryByText("Проверьте поля расчёта")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   const closeOnce = async () => {
     fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
     fireEvent.change(screen.getByLabelText("Sebero: осталось"), { target: { value: "400" } });
