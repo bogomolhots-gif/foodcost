@@ -21,3 +21,14 @@ it("проверяет общий вес, совпадение бренда и �
   expect(readMixRecipe(copied.replace("Груша · Юг", "Мята · Север · Light"), inventory).missing).toEqual(["Мята · Север · Light"]);
   expect(readMixRecipe("https://t.me/tbfapp_bot", inventory).error).toMatch(/«Копировать граммы»/u);
 });
+
+it("выбирает точную линейку, даже если на полке есть аромат без линейки", () => {
+  const shelf = [...inventory, { key: "mint-core", name: "Мята", brand: "Север · Core" },
+    { key: "mint-light", name: "Мята", brand: "Север · Light" }];
+  const both = copied.replace("Груша · Юг", "Мята · Север · Light");
+  expect(readMixRecipe(both, shelf)).toMatchObject({
+    lines: [{ key: "mint-core", grams: "12" }, { key: "mint-light", grams: "12" }], missing: [],
+  });
+  const duplicate = { key: "other-core", name: "Мята", brand: "СЕВЕР · Core" };
+  expect(readMixRecipe(copied, [...shelf, duplicate]).missing).toEqual(["Мята · Север · Core"]);
+});

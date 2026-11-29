@@ -27,7 +27,8 @@ export function readMixRecipe(text, inventory) {
   const used = new Set();
   for (const ingredient of ingredients) {
     const label = comparable(ingredient.label);
-    const found = entries.filter(([row, prefix]) => label === prefix || (row.brand && label.startsWith(prefix + " · ")));
+    const exact = entries.filter(([, prefix]) => label === prefix);
+    const found = exact.length ? exact : entries.filter(([row, prefix]) => row.brand && label.startsWith(prefix + " · "));
     if (found.length !== 1 || used.has(found[0][0].key)) {
       missing.push(ingredient.label);
       continue;
