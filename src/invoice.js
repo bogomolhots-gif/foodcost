@@ -98,7 +98,8 @@ export function previewInvoice(mapping, makeId) {
     const qty = numeric(row[colQty]);
     const linePrice = numeric(row[colSum]);
     if (!(qty > 0 && linePrice > 0)) { skipped++; continue; }
-    const grams = unit === "kg" ? qty * 1000 : unit === "pcs" ? qty * (packWeight(name) || numeric(packG)) : qty;
+    const pack = unit === "pcs" ? packWeight(name) || numeric(packG) : null;
+    const grams = unit === "kg" ? qty * 1000 : unit === "pcs" ? qty * pack : qty;
     const sum = priceMode === "unit" ? linePrice * qty : linePrice;
     if (!(r2(grams) > 0)) {
       skipped++;
@@ -107,7 +108,8 @@ export function previewInvoice(mapping, makeId) {
     }
     if (!(r2(sum) > 0)) { skipped++; continue; }
     const brand = colBrand ? String(row[colBrand] ?? "").trim() : "";
-    items.push({ id: makeId(), name, brand, grams: String(r2(grams)), price: String(r2(sum)) });
+    items.push({ id: makeId(), name, brand, grams: String(r2(grams)), price: String(r2(sum)),
+      ...(pack > 0 ? { packG: String(pack) } : {}) });
     if (items.length > MAX_INVOICE_ITEMS) return { error: `В одной накладной поддерживается до ${MAX_INVOICE_ITEMS} позиций. Разделите таблицу на части.` };
   }
   return { items, skipped, missingPackWeight };

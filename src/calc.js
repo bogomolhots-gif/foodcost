@@ -47,8 +47,13 @@ export function computeShelf(d) {
     const brand = String(a.brand || "").trim();
     const key = flavorKey(name, brand);
     const cur = groups.get(key) || { key, name, brand, g: 0, rub: 0, inventoryKey: key };
-    cur.g += n(a.grams);
+    const grams = n(a.grams);
+    const rubles = nonnegativeDecimal(a.price);
+    cur.g += grams;
     cur.rub += n(a.price);
+    if (!cur.latest && grams > 0 && rubles !== null && Number.isFinite(rubles / grams)) {
+      cur.latest = { pricePerG: rubles / grams, packG: nonnegativeDecimal(a.packG) || null };
+    }
     groups.set(key, cur);
     const matches = arrivalsByName.get(name) ?? new Set();
     matches.add(key);
@@ -90,6 +95,15 @@ export function computeShelf(d) {
     const stockNow = counted && !invalidCount ? endG : Math.max(0, baseG);
     const perDay = counted && !invalidCount && used > 0 ? used / days : 0;
     const ambiguous = nameCounts.get(a.name) > 1;
+    const previousTerms = d.purchaseTerms?.[a.key] ?? d.purchaseTerms?.[a.inventoryKey];
+    const previousPrice = nonnegativeDecimal(previousTerms?.pricePerG);
+    const latest = a.latest ?? (previousPrice === null ? null
+      : { pricePerG: previousPrice, packG: nonnegativeDecimal(previousTerms.packG) || null });
+    const toOrder = Math.max(perDay * purchaseDays - stockNow, 0);
+    const orderPacks = d.purchaseMode === "packs" && latest?.packG && toOrder >= 0.01
+      ? Math.ceil(r2(toOrder) / latest.packG - 1e-10) : null;
+    const orderG = orderPacks === null ? toOrder : orderPacks * latest.packG;
+    const orderPrice = latest?.pricePerG ?? (hasPrice && !missingOpeningPrice ? perG : null);
 
     return {
       key: a.key, inventoryKey: a.inventoryKey, name: a.name, brand: a.brand,
@@ -101,7 +115,8 @@ export function computeShelf(d) {
       stockNow, stockRub: stockNow * perG,
       perDay,
       daysLeft: perDay > 0 ? stockNow / perDay : null,
-      toOrder: perDay > 0 ? Math.max(perDay * purchaseDays - stockNow, 0) : 0,
+      toOrder, orderG, orderPacks, latest,
+      orderRub: orderPrice === null ? null : orderG * orderPrice,
     };
   });
 
@@ -130,7 +145,8 @@ export function computeShelf(d) {
     avgStock: inG > 0 ? inRub / inG : 0,
     avgAvailable: availableG > 0 ? availableRub / availableG : 0,
     purchaseDays,
-    purchaseRub: rows.reduce((sum, row) => sum + row.toOrder * row.perG, 0),
+    purchaseRub: rows.reduce((sum, row) => sum + (row.toOrder >= 0.01 ? row.orderRub ?? 0 : 0), 0),
+    purchaseQuoteMissing: rows.filter(row => row.toOrder >= 0.01 && row.orderRub === null).length,
   };
 }
 
@@ -216,7 +232,7 @@ export function computeMixQuote(parts, shelf, cost) {
 export const DEFAULTS = {
   profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
   arrivals: [], invoices: [], inv: {}, prices: {},
-  days: "30", purchaseDays: "",
+  days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {},
   gramSource: "manual", manualGram: "8",
   gramsPerBowl: "24",
   coalMode: "unit", coalPrice: "8", boxPrice: "", boxCoals: "", coalsPerBowl: "7",

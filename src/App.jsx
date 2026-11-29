@@ -25,9 +25,9 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "13 · 29 ноября 2026";
+const APP_VERSION = "14 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
-const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "days", "factHookahs"];
+const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "days", "factHookahs"];
 
 const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?.id === station.periodUndo.id
   ? station.periodUndo : null;
@@ -35,6 +35,7 @@ const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
   (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
+const weight = (grams) => f(grams, Number.isInteger(grams) ? 0 : 2);
 const uid = () => Math.random().toString(36).slice(2, 9);
 const reportId = () => `r_${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${uid()}-${uid()}`}`;
 
@@ -592,7 +593,7 @@ export default function FoodCost() {
     setD((p) => ({
       ...p,
       arrivals: [{ id, name: entry.name.trim(), brand: entry.brand.trim(),
-                   grams: String(r2(lineG)), price: String(r2(lineRub)) }, ...p.arrivals],
+                   grams: String(r2(lineG)), price: String(r2(lineRub)), packG: String(n(entry.packG)) }, ...p.arrivals],
       gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
       seenDemo: true,
     }));
@@ -627,6 +628,7 @@ export default function FoodCost() {
     if (!(await ask("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся." + note))) return;
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
+    const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
     const snap = {
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
@@ -639,7 +641,7 @@ export default function FoodCost() {
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
     setD((p) => p === d ? ({
-      ...p, inv, prices, arrivals: [], invoices: [], factHookahs: "",
+      ...p, inv, prices, purchaseTerms, arrivals: [], invoices: [], factHookahs: "",
       history: [snap, ...(p.history || [])].slice(0, 24),
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
         previousTail: p.history?.[23] ?? null },
@@ -1356,23 +1358,30 @@ export default function FoodCost() {
                 </Section>
 
                 <Section title="Что заказать"
-                  footer="План учитывает расход за пересчитанный период. Бюджет рассчитан по текущим ценам грамма.">
+                  footer="По расходу за период и последней внесённой цене каждого аромата. Если поставки ещё нет, берётся цена остатка.">
                   <Field label="Запас на" unit="дней" value={d.purchaseDays}
                     placeholder={String(shelf.purchaseDays)} onChange={(v) => set({ purchaseDays: v })} />
+                  {purchase.some(row => row.latest?.packG) && <Pick label="Формат заказа" value={d.purchaseMode}
+                    onChange={purchaseMode => set({ purchaseMode })} options={[["grams", "Нужный вес"], ["packs", "Целые пачки"]]} />}
                   {purchase.map((r) => (
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.label}</b>
-                        <small>осталось {f(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small></span>
+                        <small>осталось {f(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small>
+                        {r.orderRub === null && <small className="warn">Цена закупки неизвестна</small>}</span>
                       <span className="out two">
                         <b className={r.daysLeft !== null && r.daysLeft < 7 ? "warn" : ""}>
                           {r.daysLeft === null ? "—" : `хватит на ${f(r.daysLeft)} дн.`}</b>
-                        <small>заказать {f(r.toOrder)} г</small></span>
+                        <small>{r.orderPacks === null ? `заказать ${weight(r.orderG)} г`
+                          : `${f(r.orderPacks)} × ${weight(r.latest.packG)} г · ${weight(r.orderG)} г`}</small></span>
                     </div>
                   ))}
                   {purchase.length ? <>
-                    <Stat label="Ориентир бюджета" value={`${f(shelf.purchaseRub)} ₽`} strong />
+                    <Stat label={shelf.purchaseQuoteMissing ? "Бюджет по известным ценам" : "Ориентир бюджета"}
+                      note={shelf.purchaseQuoteMissing ? `Без цены у ${shelf.purchaseQuoteMissing} позиций` : undefined}
+                      value={shelf.purchaseQuoteMissing === purchase.length ? "—" : `${f(shelf.purchaseRub)} ₽`} strong />
                     <Tap onClick={() => copy(`Заказ на ${f(shelf.purchaseDays)} дн.\n${purchase
-                      .map(row => `${row.brand ? row.brand + " · " : ""}${row.name} — ${f(row.toOrder, 1)} г`).join("\n")}`,
+                      .map(row => `${mixFlavorLabel(row)} — ${row.orderPacks === null ? `${weight(row.orderG)} г`
+                        : `${f(row.orderPacks)} × ${weight(row.latest.packG)} г (${weight(row.orderG)} г)`}`).join("\n")}`,
                     "purchase")}>{copied === "purchase" ? "Список скопирован" : "Скопировать список закупки"}</Tap>
                   </> : <div className="empty">{shelf.usedG > 0 ? `Полки хватает на ${f(shelf.purchaseDays)} дн.`
                     : "Внесите фактические остатки, чтобы рассчитать заказ."}</div>}

@@ -34,9 +34,9 @@ describe("накладная", () => {
     const headers = ["Наименование", "Кол-во, шт", "Сумма НДС", "Сумма, ₽"];
     const rows = [["Виноград 100 г", 3, 120, 600], ["Мята 0,25 кг", 2, 180, 900], ["Лимон", 2, 120, 600]];
     expect(preview(headers, rows)).toMatchObject({
-      items: [{ grams: "300", price: "600" }, { grams: "500", price: "900" }], skipped: 1, missingPackWeight: 1,
+      items: [{ grams: "300", price: "600", packG: "100" }, { grams: "500", price: "900", packG: "250" }], skipped: 1, missingPackWeight: 1,
     });
-    expect(preview(headers, rows, { packG: "120" }).items[2]).toMatchObject({ grams: "240", price: "600" });
+    expect(preview(headers, rows, { packG: "120" }).items[2]).toMatchObject({ grams: "240", price: "600", packG: "120" });
   });
 
   it("оставляет явный выбор, когда несколько полей указывают на одну колонку", () => {

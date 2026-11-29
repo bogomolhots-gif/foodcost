@@ -319,6 +319,27 @@ describe("прогноз закупки", () => {
     expect(both({ ...forecast, purchaseDays: "7" }).shelf.purchaseRub).toBe(0);
   });
 
+  it("берёт цену свежей поставки и округляет заказ только при выборе целых пачек", () => {
+    const incoming = { ...forecast, purchaseDays: "42", arrivals: [
+      { id: "latest", name: "Sebero", grams: "100", price: "1200", packG: "50" },
+      { id: "earlier", name: "Sebero", grams: "900", price: "5400", packG: "150" },
+    ] };
+    const byWeight = both(incoming).shelf;
+    expect(row(byWeight, "Sebero")).toMatchObject({ perG: 6.6, toOrder: 440, orderG: 440, orderPacks: null, orderRub: 5280 });
+    const packed = both({ ...incoming, purchaseMode: "packs" }).shelf;
+    expect(row(packed, "Sebero")).toMatchObject({ toOrder: 440, orderG: 450, orderPacks: 9, orderRub: 5400 });
+    expect(packed.purchaseRub).toBe(5400);
+  });
+
+  it("держит последнюю цену и фасовку после закрытия и отмечает отсутствие цены у других позиций", () => {
+    const { shelf } = both({ purchaseMode: "packs", inv: {
+      Sebero: { start: "400", end: "100" }, Лайм: { start: "100", end: "20" },
+    }, prices: { Sebero: "6.6" }, purchaseTerms: { Sebero: { pricePerG: 12, packG: 50 } } });
+    expect(row(shelf, "Sebero")).toMatchObject({ perG: 6.6, orderPacks: 4, orderRub: 2400 });
+    expect(row(shelf, "Лайм")).toMatchObject({ orderG: 60, orderRub: null });
+    expect(shelf).toMatchObject({ purchaseRub: 2400, purchaseQuoteMissing: 1 });
+  });
+
   it("не просит заказывать, если полки хватает с запасом", () => {
     const r = row(computeShelf(state({ ...forecast, inv: { Sebero: { start: "0", end: "900" } } })), "Sebero");
     expect(r.used).toBe(100);

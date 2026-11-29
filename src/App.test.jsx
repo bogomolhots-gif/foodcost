@@ -584,6 +584,27 @@ it("считает и восстанавливает черновик микса
 });
 
 describe("инвентаризация", () => {
+  it("считает закупку по свежей цене, показывает целые пачки и переносит фасовку в новый период", async () => {
+    seed({ purchaseDays: "42", inv: { Sebero: { start: "0", end: "400" } }, arrivals: [
+      { id: "latest", name: "Sebero", grams: "100", price: "1200", packG: "50" },
+      { id: "earlier", name: "Sebero", grams: "900", price: "5400", packG: "150" },
+    ] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    expect(screen.getByText(/5.280 ₽/u)).toBeVisible();
+    fireEvent.change(fieldByLabel("Формат заказа"), { target: { value: "packs" } });
+    expect(screen.getByText("9 × 50 г · 450 г")).toBeVisible();
+    expect(screen.getByText(/5.400 ₽/u)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть период и начать новый" }));
+    await screen.findByText("Закрытые периоды · 1");
+    expect(JSON.parse(localStorage.getItem(KEY)).purchaseTerms).toEqual({ Sebero: { pricePerG: 12, packG: 50 } });
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Sebero: осталось"), { target: { value: "100" } });
+    fireEvent.change(fieldByLabel("Запас на"), { target: { value: "30" } });
+    expect(screen.getByText("4 × 50 г · 200 г")).toBeVisible();
+    expect(screen.getByText(/2.400 ₽/u)).toBeVisible();
+  });
+
   it("позволяет уточнить цену начального остатка и получить точный расчёт", async () => {
     seed({ gramSource: "auto", inv: { Mint: { start: "200", end: "150" } },
       arrivals: [{ id: "a1", name: "Mint", grams: "100", price: "1000" }] });
