@@ -203,5 +203,6 @@ export const DEFAULTS = {
   price: "900", targetFoodCost: "30",
   seenDemo: false,
   history: [],            // закрытые периоды, свежие сверху
+  periodUndo: null,        // данные последнего закрытия до начала нового учёта
   queue: [],              // отчёты, которые не ушли в админку
 };

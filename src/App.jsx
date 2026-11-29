@@ -25,8 +25,12 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "10 · 29 ноября 2026";
+const APP_VERSION = "11 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
+const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "days", "factHookahs"];
+
+const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?.id === station.periodUndo.id
+  ? station.periodUndo : null;
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -399,7 +403,7 @@ export default function FoodCost() {
   const adminBusy = useRef(false);
   const invoiceRead = useRef(0);
   const committingInvoice = useRef(false);
-  const [d, setD] = useState(DEFAULTS);
+  const [d, setStation] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
   const [storageStatus, setStorageStatus] = useState("device");
@@ -415,6 +419,12 @@ export default function FoodCost() {
   const [shelfQuery, setShelfQuery] = useState("");
   const [shelfLimit, setShelfLimit] = useState(STOCK_PAGE_SIZE);
   const [openingPriceKey, setOpeningPriceKey] = useState(null);
+  const setD = (update) => setStation((current) => {
+    const next = typeof update === "function" ? update(current) : update;
+    if (!current.periodUndo || next.periodUndo !== current.periodUndo) return next;
+    if (lastClosure(next) && PERIOD_FIELDS.every((field) => next[field] === current[field])) return next;
+    return { ...next, periodUndo: null };
+  });
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
@@ -565,12 +575,27 @@ export default function FoodCost() {
       top: shelf.rows.filter((r) => r.used > 0).slice(0, 5)
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
-    setD((p) => ({
+    setD((p) => p === d ? ({
       ...p, inv, prices, arrivals: [], invoices: [], factHookahs: "",
       history: [snap, ...(p.history || [])].slice(0, 24),
-    }));
+      periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
+        previousTail: p.history?.[23] ?? null },
+    }) : p);
     buzz("success");
     go("rep");
+  };
+
+  const reopenPeriod = async () => {
+    const closure = lastClosure(d);
+    if (!closure || !(await ask("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать."))) return;
+    setD((current) => {
+      if (lastClosure(current) !== closure) return current;
+      const history = current.history.slice(1);
+      if (closure.previousTail) history.push(closure.previousTail);
+      return { ...current, ...closure.before, periodUndo: null, history };
+    });
+    buzz("success");
+    go("inv");
   };
 
   const openInvoice = (file, message) => {
@@ -797,9 +822,17 @@ export default function FoodCost() {
       const input = JSON.parse(await file.text());
       data = input?.data;
       const records = value => value && typeof value === "object" && !Array.isArray(value);
+      const rowsOf = rows => Array.isArray(rows) && rows.every(records);
       if (input?.format !== "foodcost-calculations" || input.version !== 1 || !records(data) ||
-          ![data.arrivals, data.bowls, data.supplies, data.history, data.invoices ?? []].every(rows => Array.isArray(rows) && rows.every(records)) ||
+          ![data.arrivals, data.bowls, data.supplies, data.history, data.invoices ?? []].every(rowsOf) ||
           !records(data.inv) || !records(data.prices)) throw new Error("format");
+      const closure = lastClosure(data);
+      const before = closure?.before;
+      data.periodUndo = records(before) && rowsOf(before.arrivals) && rowsOf(before.invoices) &&
+        records(before.inv) && records(before.prices) ? {
+          id: closure.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, before[field] ?? DEFAULTS[field]])),
+          previousTail: records(closure.previousTail) ? closure.previousTail : null,
+        } : null;
     } catch {
       setBackupMessage("Не удалось открыть копию. Выберите файл расчётов Food Cost в формате JSON.");
       return;
@@ -1502,6 +1535,7 @@ export default function FoodCost() {
 
             {(d.history || []).length > 0 && (
               <Section title={`Закрытые периоды · ${d.history.length}`}>
+                {lastClosure(d) && <Tap onClick={reopenPeriod}>Вернуть последний период</Tap>}
                 {d.history.map((h) => (
                   <div className="row" key={h.id}>
                     <span className="lb two"><b>{shortDate(h.closedAt)} · {f(h.days)} дн.</b>

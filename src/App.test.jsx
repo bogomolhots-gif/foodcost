@@ -731,6 +731,45 @@ describe("закрытие периода", () => {
     expect(screen.getByText("Пересчитайте полку")).toBeTruthy();     // остались на вкладке 2
   });
 
+  it("восстанавливает приход, замеры и цены последнего периода после перезапуска", async () => {
+    const history = Array.from({ length: 24 }, (_, i) => ({ id: `old-${i}`, closedAt: "2026-11-01", total: 100 }));
+    const arrivals = [{ id: "a1", name: "Sebero", brand: "", grams: "1000", price: "8000", invoiceId: "invoice" }];
+    const invoices = [{ id: "invoice", name: "Приход.csv" }];
+    seed({ gramSource: "auto", arrivals, invoices, history, inv: { Sebero: { start: "200", end: "" } },
+      prices: { Sebero: "6" }, factHookahs: "30" });
+    const first = await boot();
+    await closeOnce();
+    first.unmount();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Вернуть последний период" }));
+    await screen.findByText("Пересчитайте полку");
+    expect(screen.getByLabelText("Sebero: было")).toHaveValue("200");
+    expect(screen.getByLabelText("Sebero: осталось")).toHaveValue("400");
+    const restored = JSON.parse(localStorage.getItem(KEY));
+    expect(restored).toMatchObject({ arrivals, invoices, history, prices: { Sebero: "6" }, factHookahs: "30" });
+    expect(restored.periodUndo).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("сохраняет новую цену меню и не перезаписывает начатый следующий период", async () => {
+    seed({ arrivals: [{ id: "a1", name: "Sebero", grams: "1000", price: "8000" }] });
+    await boot();
+    await closeOnce();
+    fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+    fireEvent.change(fieldByLabel("Продаём за"), { target: { value: "1005" } });
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Вернуть последний период" }));
+    await screen.findByText("Пересчитайте полку");
+    expect(JSON.parse(localStorage.getItem(KEY)).price).toBe("1005");
+    await closeOnce();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Sebero: осталось"), { target: { value: "350" } });
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    expect(screen.queryByRole("button", { name: "Вернуть последний период" })).toBeNull();
+    expect(JSON.parse(localStorage.getItem(KEY)).inv.Sebero.end).toBe("350");
+  });
+
   it("график требует двух периодов и рисуется на втором", async () => {
     seed({
       days: "30", gramSource: "auto",
