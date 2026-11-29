@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULTS } from "./calc.js";
+import { createStationStorage, LEGACY_KEY } from "./storage.js";
+
+const station = (price = "950", count = 0, id = 42) => ({
+  ...DEFAULTS,
+  price,
+  profile: { consent: true, venue: "Проверка", tgId: id },
+  arrivals: Array.from({ length: count }, (_, index) => ({
+    id: `receipt-${index}`, name: `Лайм и мята 🌿 ${index}`, brand: "Север", grams: "250", price: "1800",
+  })),
+});
+
+function device(initial = {}) {
+  const values = new Map(Object.entries(initial));
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key), values };
+}
+
+function telegram(values = new Map(), { userId = 42, fail = () => false } = {}) {
+  const get = (key, done) => done(fail("read", key) ? "UNAVAILABLE" : null, values.get(key));
+  return {
+    initData: "test-session",
+    initDataUnsafe: { user: { id: userId } },
+    CloudStorage: {
+      getItem: get,
+      getItems(keys, done) {
+        done(keys.some(key => fail("read", key)) ? "UNAVAILABLE" : null,
+          Object.fromEntries(keys.map(key => [key, values.get(key)])));
+      },
+      setItem(key, value, done) {
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(key) || value.length > 4096 || fail("write", key)) {
+          done("WRITE_FAILED", false);
+          return;
+        }
+        values.set(key, value);
+        done(null, true);
+      },
+      removeItems(keys, done) { keys.forEach(key => values.delete(key)); done(null, true); },
+    },
+  };
+}
+
+describe("сохранение склада", () => {
+  it("читает прежний браузерный ключ и сохраняет туда новые данные", async () => {
+    const local = device({ [LEGACY_KEY]: JSON.stringify(station("950", 0, null)) });
+    const store = createStationStorage(null, local);
+    expect((await store.load()).data.price).toBe("950");
+    expect(store.saveLocal(station("1100", 0, null))).toBe("device");
+    expect(JSON.parse(local.getItem(LEGACY_KEY)).price).toBe("1100");
+  });
+
+  it("переносит прежнее сохранение Telegram и открывает большой склад на другом устройстве", async () => {
+    const cloud = new Map([[LEGACY_KEY, JSON.stringify(station())]]);
+    const store = createStationStorage(telegram(cloud), device());
+    expect((await store.load()).data.price).toBe("950");
+    const large = station("1200", 160);
+    expect(store.saveLocal(large)).toBe("pending");
+    expect(await store.sync()).toBe("cloud");
+    expect([...cloud.keys()].filter(key => key !== LEGACY_KEY).length).toBeGreaterThan(3);
+    const fresh = createStationStorage(telegram(cloud), device());
+    expect(await fresh.load()).toEqual({ data: large, status: "cloud" });
+  });
+
+  it("загружает локальную копию прежнего профиля только того же пользователя Telegram", async () => {
+    const local = device({ [LEGACY_KEY]: JSON.stringify(station()) });
+    const app = telegram(new Map(), { fail: action => action === "read" });
+    expect(await createStationStorage(app, local).load()).toEqual({ data: station(), status: "pending" });
+    const otherApp = telegram(new Map(), { userId: 48, fail: action => action === "read" });
+    expect(await createStationStorage(otherApp, local).load()).toEqual({ data: null, status: "unavailable" });
+  });
+
+  it("сохраняет доступ к последней полной копии при сбое записи частей", async () => {
+    const cloud = new Map();
+    let writing = 0;
+    let fail = false;
+    const app = telegram(cloud, { fail: action => fail && action === "write" && ++writing === 2 });
+    const local = device();
+    const store = createStationStorage(app, local);
+    await store.load();
+    store.saveLocal(station("1200", 160));
+    expect(await store.sync()).toBe("cloud");
+    fail = true;
+    store.saveLocal(station("1900", 160));
+    expect(await store.sync()).toBe("pending");
+    expect((await createStationStorage(telegram(cloud), device()).load()).data.price).toBe("1200");
+    expect(await createStationStorage(telegram(cloud), local).load()).toMatchObject({
+      data: { price: "1900" }, status: "pending",
+    });
+  });
+
+  it("не заменяет новые данные Telegram отложенной записью со второго устройства", async () => {
+    const cloud = new Map();
+    const app = telegram(cloud);
+    const a = createStationStorage(app, device());
+    const bDevice = device();
+    const b = createStationStorage(app, bDevice);
+    await a.load();
+    await b.load();
+    b.saveLocal(station("1650", 4));
+    a.saveLocal(station("2200", 8));
+    expect(await a.sync()).toBe("cloud");
+    expect(await b.sync()).toBe("conflict");
+    expect(await createStationStorage(app, bDevice).load()).toMatchObject({
+      data: { price: "1650" }, status: "conflict",
+    });
+    expect((await b.load({ useCloud: true })).data.price).toBe("2200");
+  });
+
+  it("обновление сразу после записи сохраняется поверх первой версии", async () => {
+    const cloud = new Map();
+    const app = telegram(cloud);
+    const store = createStationStorage(app, device());
+    await store.load();
+    store.saveLocal(station("1800", 5));
+    const first = store.sync();
+    await Promise.resolve();
+    store.saveLocal(station("1900", 6));
+    const latest = store.sync();
+    await first;
+    expect(await latest).toBe("cloud");
+    expect((await createStationStorage(app, device()).load()).data.price).toBe("1900");
+  });
+});

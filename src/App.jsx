@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, computeShelf, computeCost, DEFAULTS } from "./calc.js";
+import { createStationStorage } from "./storage.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -24,7 +25,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "2 · 1 августа 2026";
+const APP_VERSION = "3 · 29 ноября 2026";
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -148,41 +149,6 @@ const buzz = (kind) => {
     else tg?.HapticFeedback?.impactOccurred?.(kind || "light");
   } catch (e) { /* без хаптики */ }
 };
-
-/* ── хранилище: CloudStorage в Telegram, localStorage — вне ──
-   Клиент Telegram может не ответить на запрос CloudStorage
-   (macOS-клиент, старые версии) — поэтому таймаут и откат. */
-const CLOUD_TIMEOUT = 2500;
-const store = {
-  async get(k) {
-    if (tg?.CloudStorage?.getItem) {
-      try {
-        return await new Promise((res, rej) => {
-          const t = setTimeout(() => rej(new Error("cloud-timeout")), CLOUD_TIMEOUT);
-          try { tg.CloudStorage.getItem(k, (e, v) => { clearTimeout(t); res(e ? null : v || null); }); }
-          catch (e) { clearTimeout(t); rej(e); }
-        });
-      } catch (e) { /* CloudStorage молчит — читаем локально */ }
-    }
-    try { return localStorage.getItem(k); } catch (e) { return null; }
-  },
-  async set(k, v) {
-    if (tg?.CloudStorage?.setItem) {
-      try {
-        await new Promise((res, rej) => {
-          const t = setTimeout(() => rej(new Error("cloud-timeout")), CLOUD_TIMEOUT);
-          try { tg.CloudStorage.setItem(k, v, (e) => { clearTimeout(t); e ? rej(e) : res(true); }); }
-          catch (e) { clearTimeout(t); rej(e); }
-        });
-        try { localStorage.setItem(k, v); } catch (e) { /* зеркало, не критично */ }
-        return true;
-      } catch (e) { /* CloudStorage молчит — пишем локально */ }
-    }
-    localStorage.setItem(k, v); return true;
-  },
-};
-
-const KEY = "foodcost:station:v3";
 
 /* ── отправка в админку ────────────────────────────────── */
 async function postToAdmin(payload) {
@@ -339,7 +305,7 @@ const Promo = () => (
 );
 
 /* ── экран знакомства ──────────────────────────────────── */
-function Onboarding({ onDone }) {
+function Onboarding({ onDone, storageNotice }) {
   const [p, setP] = useState({
     venue: "", role: "Кальянный мастер", name: "",
     phone: tg?.initDataUnsafe?.user?.phone_number || "", consent: false,
@@ -365,6 +331,8 @@ function Onboarding({ onDone }) {
             Перед началом — пара строк о вас.</p>
         </div>
 
+        {storageNotice}
+
         <Section title="Кто вы">
           <Text label="Заведение" value={p.venue} placeholder="Например, Nebo Lounge"
             onChange={(v) => setP({ ...p, venue: v })} />
@@ -378,7 +346,7 @@ function Onboarding({ onDone }) {
           {tg?.requestContact && <Tap onClick={askContact}>Подставить номер из Telegram</Tap>}
         </Section>
 
-        <Section footer={<>Расчёты остаются на вашем устройстве. В общую базу уходит только то, что
+        <Section footer={<>Расчёты хранятся на устройстве и в вашем хранилище Telegram. В общую базу уходит то, что
           перечислено выше, и итоги отчёта, когда вы нажимаете «Отправить».
           {PRIVACY_URL && <> <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer">Политика конфиденциальности</a>.</>}</>}>
           <button className="row check" onClick={() => setP({ ...p, consent: !p.consent })}>
@@ -403,10 +371,13 @@ function Onboarding({ onDone }) {
 
 /* ══════════════════════════════════════════════════════════ */
 export default function FoodCost() {
+  const store = useMemo(() => createStationStorage(tg), []);
+  const savedState = useRef(null);
   const [d, setD] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
-  const [saveErr, setSaveErr] = useState(false);
+  const [storageStatus, setStorageStatus] = useState("device");
+  const [backupMessage, setBackupMessage] = useState("");
   const [copied, setCopied] = useState("");
   const [scrolled, setScrolled] = useState(false);
   const [sheet, setSheet] = useState(null);     // 'profile' | null
@@ -418,23 +389,33 @@ export default function FoodCost() {
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
 
   useEffect(() => {
+    let active = true;
     (async () => {
       try { tg?.ready?.(); tg?.expand?.(); } catch (e) { /* не в Telegram */ }
-      let raw = null;
-      try { raw = await store.get(KEY); } catch (e) { /* хранилище недоступно — стартуем с дефолтов */ }
-      if (raw) { try { setD({ ...DEFAULTS, ...JSON.parse(raw) }); } catch (e) { /* битые данные */ } }
+      const loaded = await store.load();
+      if (!active) return;
+      const next = { ...DEFAULTS, ...loaded.data };
+      savedState.current = next;
+      setD(next);
+      setStorageStatus(loaded.status);
       setReady(true);
     })();
-  }, []);
+    return () => { active = false; };
+  }, [store]);
 
   useEffect(() => {
-    if (!ready) return;
-    const t = setTimeout(async () => {
-      try { await store.set(KEY, JSON.stringify(d)); setSaveErr(false); }
-      catch (e) { setSaveErr(true); }
-    }, 400);
-    return () => clearTimeout(t);
-  }, [d, ready]);
+    if (!ready || d === savedState.current) return;
+    savedState.current = d;
+    const localStatus = store.saveLocal(d);
+    setStorageStatus(localStatus === "pending" ? "saving" : localStatus);
+    if (!store.canSync) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      const status = await store.sync();
+      if (active) setStorageStatus(status);
+    }, 700);
+    return () => { active = false; clearTimeout(timer); };
+  }, [d, ready, store]);
 
   useEffect(() => {
     const onScroll = () => setScrolled((window.scrollY || 0) > 110);
@@ -708,10 +689,89 @@ export default function FoodCost() {
     } catch (e) { setCopied("fail"); setTimeout(() => setCopied(""), 2500); }
   };
 
+  const reloadStation = async (useCloud = false) => {
+    if (useCloud && !(await ask("Открыть копию Telegram вместо текущих расчётов? Текущие расчёты можно сначала скачать в профиле."))) return;
+    const loaded = await store.load({ useCloud });
+    if (loaded.status !== "unavailable") {
+      const next = { ...DEFAULTS, ...loaded.data };
+      savedState.current = next;
+      setD(next);
+    }
+    setStorageStatus(loaded.status);
+  };
+
+  const retryStorage = async () => {
+    if (storageStatus === "cached" || storageStatus === "unavailable") {
+      await reloadStation();
+      return;
+    }
+    setStorageStatus("saving");
+    setStorageStatus(await store.sync());
+  };
+
+  const exportBackup = () => {
+    const { profile, queue, ...data } = d;
+    const json = JSON.stringify({ format: "foodcost-calculations", version: 1, data }, null, 2);
+    const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `foodcost-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  const importBackup = async (file) => {
+    if (!file) return;
+    setBackupMessage("");
+    let data;
+    try {
+      if (file.size > 2_000_000) throw new Error("file size");
+      const input = JSON.parse(await file.text());
+      data = input?.data;
+      const records = value => value && typeof value === "object" && !Array.isArray(value);
+      if (input?.format !== "foodcost-calculations" || input.version !== 1 || !records(data) ||
+          ![data.arrivals, data.bowls, data.supplies, data.history].every(rows => Array.isArray(rows) && rows.every(records)) ||
+          !records(data.inv) || !records(data.prices)) throw new Error("format");
+    } catch {
+      setBackupMessage("Не удалось открыть копию. Выберите файл расчётов Food Cost в формате JSON.");
+      return;
+    }
+    if (!(await ask(`Заменить расчёты этой копией? В ней ${data.arrivals.length} позиций прихода и ${data.history.length} закрытых периодов.`))) return;
+    const restore = Object.fromEntries(Object.keys(DEFAULTS)
+      .filter(key => key !== "profile" && key !== "queue" && Object.prototype.hasOwnProperty.call(data, key))
+      .map(key => [key, data[key]]));
+    setD(current => ({ ...DEFAULTS, ...restore, profile: current.profile, queue: current.queue }));
+    setBackupMessage("Расчёты восстановлены");
+  };
+
+  const storageLabel = {
+    cloud: "Копия в Telegram обновлена",
+    device: "Расчёты хранятся на этом устройстве",
+    saving: "Сохраняем в Telegram…",
+    pending: "Расчёты сохранены на устройстве. Копия в Telegram ждёт синхронизации.",
+    cached: "Открыта копия с устройства. Хранилище Telegram недоступно.",
+    conflict: "В Telegram появилась другая версия. Ваши правки доступны на этом устройстве.",
+    unavailable: "Не удалось открыть копию из Telegram. Попробуйте снова.",
+    failed: "Не удалось сохранить последние правки.",
+  }[storageStatus];
+  const storageNotice = ["pending", "cached", "conflict", "unavailable", "failed"].includes(storageStatus) && (
+    <div className="storage-notice" role="status">
+      <span>{storageLabel}</span>
+      {storageStatus === "conflict" ?
+        <button onClick={() => reloadStation(true)}>Открыть копию Telegram</button> :
+        store.canSync && <button onClick={retryStorage}>Повторить</button>}
+    </div>
+  );
+
   const deleteProfile = async () => {
     if (!(await ask("Удалить профиль и все расчёты? Запрос на удаление ваших данных уйдёт в базу TBF."))) return;
     await postToAdmin({ ...payload, type: "delete" });
-    try { await store.set(KEY, JSON.stringify({ ...DEFAULTS })); } catch (e) { /* уже пусто */ }
+    store.saveLocal(DEFAULTS);
+    setStorageStatus(await store.sync());
+    store.clearLegacy();
+    savedState.current = DEFAULTS;
     setD(DEFAULTS); setSheet(null); setTab("cost");
   };
 
@@ -721,7 +781,7 @@ export default function FoodCost() {
   };
 
   if (!ready) return <div className="ios"><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
-  if (!d.profile?.consent) return <Onboarding onDone={(p) => {
+  if (!d.profile?.consent) return <Onboarding storageNotice={storageNotice} onDone={(p) => {
     set({ profile: { ...p, consent: true } }); go("stock");
   }} />;
 
@@ -773,8 +833,9 @@ export default function FoodCost() {
                 <em>{c.total > 0 ? f((s.v / c.total) * 100) : 0}%</em></span>
             ))}
           </div>
-          {saveErr && <div className="meta warn" style={{ marginTop: 8 }}>Данные не сохраняются</div>}
         </div>
+
+        {storageNotice}
 
         {!d.seenDemo && (
           <div className="banner">
@@ -1347,6 +1408,15 @@ export default function FoodCost() {
               <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
                 {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
             </Section>
+            <Section title="Расчёты и копии" footer={storageLabel}>
+              <Tap onClick={exportBackup}>Скачать копию расчётов</Tap>
+              <label className="row tap sub">
+                <span>Восстановить из файла</span>
+                <input type="file" accept=".json,application/json" className="hidden"
+                  onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importBackup(file); }} />
+              </label>
+              {backupMessage && <div className="row" role="status">{backupMessage}</div>}
+            </Section>
             <Section footer="Профиль и расчёты сотрутся с устройства, а в базу TBF уйдёт запрос на удаление ваших данных.">
               <Tap tone="red" onClick={deleteProfile}>Удалить профиль и данные</Tap>
             </Section>
@@ -1390,6 +1460,11 @@ const CSS = `
 .ios b { font-weight:590; }
 .ios :focus-visible { outline:2px solid var(--blue); outline-offset:2px; border-radius:8px; }
 .boot { padding:60px 16px; text-align:center; color:var(--sec); font-size:15px; }
+.storage-notice { margin:0 0 14px; padding:12px 14px; border-radius:12px; background:var(--fill);
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; color:var(--sec); font-size:14px; line-height:1.4; }
+.storage-notice span { flex:1 1 205px; }
+.storage-notice button { min-height:38px; border:0; padding:0; background:transparent; color:var(--blue);
+  font:inherit; font-weight:600; text-align:left; cursor:pointer; }
 .hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 
 .nav { position:sticky; top:0; z-index:20; background:var(--navbg);
