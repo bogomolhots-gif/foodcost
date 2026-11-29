@@ -31,7 +31,8 @@ export function switchVenue(state, id, newName) {
 }
 
 export function exportCalculations(state) {
-  const backup = { format: "foodcost-calculations", version: 1, data: calculationData(state) };
+  const venueName = typeof state.profile?.venue === "string" ? state.profile.venue.trim() : "";
+  const backup = { format: "foodcost-calculations", version: 1, data: calculationData(state), ...(venueName && { venueName }) };
   if (state.venueArchives.length) {
     backup.venues = {
       active: { id: state.venueId, name: state.profile.venue || "Заведение" },
@@ -63,7 +64,8 @@ function readVenueData(raw) {
 export function readCalculations(input) {
   if (input?.format !== "foodcost-calculations" || input.version !== 1) throw new Error("Invalid calculation file");
   const data = readVenueData(input.data);
-  if (input.venues === undefined) return { data, venues: null };
+  const venueName = typeof input.venueName === "string" ? input.venueName.trim() : "";
+  if (input.venues === undefined) return { data, venues: null, venueName };
   const ids = new Set();
   const venueRef = (entry) => {
     if (!records(entry) || typeof entry.id !== "string" || !/^[a-z0-9_-]{1,80}$/.test(entry.id) ||
@@ -84,6 +86,30 @@ export function restoreCalculations(current, { data, venues }) {
     queue: current.queue, venueId: venues?.active.id ?? current.venueId,
     venueArchives: venues?.others ?? current.venueArchives,
   };
+}
+
+export function appendVenueCalculations(current, { data, venues, venueName }, idPrefix) {
+  const source = venues ? [{ name: venues.active.name, data }, ...venues.others]
+    : [{ name: venueName || "Восстановленное заведение", data }];
+  const occupiedIds = new Set([current.venueId, ...current.venueArchives.map(venue => venue.id)]);
+  const nameKey = value => String(value ?? "").trim().toLocaleLowerCase("ru").replaceAll("ё", "е");
+  const occupiedNames = new Set([current.profile?.venue, ...current.venueArchives.map(venue => venue.name)].map(nameKey));
+  let serial = 0;
+  const added = source.map(venue => {
+    const base = venue.name.trim();
+    let name = base;
+    let copy = 1;
+    while (occupiedNames.has(nameKey(name))) {
+      name = `${base} · копия${copy === 1 ? "" : ` ${copy}`}`;
+      copy++;
+    }
+    let id;
+    do { id = `${idPrefix}_${++serial}`; } while (occupiedIds.has(id));
+    occupiedIds.add(id);
+    occupiedNames.add(nameKey(name));
+    return { id, name, data: venue.data };
+  });
+  return { ...current, venueArchives: [...added, ...current.venueArchives] };
 }
 
 export function venueComparison(state) {

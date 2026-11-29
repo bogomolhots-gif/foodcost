@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, nonnegativeDecimal, computeShelf, computeCost, computeMixQuote, DEFAULTS } from "./calc.js";
 import { createStationStorage } from "./storage.js";
-import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
+import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
 import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
@@ -29,7 +29,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "26 · 29 ноября 2026";
+const APP_VERSION = "27 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -731,12 +731,14 @@ export default function FoodCost() {
   const adminBusy = useRef(false);
   const invoiceRead = useRef(0);
   const measurementRead = useRef(0);
+  const backupRead = useRef(0);
   const committingInvoice = useRef(false);
   const [d, setStation] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
   const [storageStatus, setStorageStatus] = useState("device");
   const [backupMessage, setBackupMessage] = useState("");
+  const [backupPreview, setBackupPreview] = useState(null);
   const [copied, setCopied] = useState("");
   const [scrolled, setScrolled] = useState(false);
   const [sheet, setSheet] = useState(null);     // 'profile' | null
@@ -1232,6 +1234,7 @@ export default function FoodCost() {
     const loaded = await store.load({ useCloud });
     if (loaded.status !== "unavailable") {
       const next = { ...DEFAULTS, ...loaded.data };
+      if (useCloud || next.venueId !== d.venueId) clearVenueView();
       savedState.current = next;
       setD(next);
     }
@@ -1259,28 +1262,46 @@ export default function FoodCost() {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
-  const importBackup = async (file) => {
+  const previewBackup = async (file) => {
     if (!file) return;
+    const request = ++backupRead.current;
     setBackupMessage("");
-    let restored;
+    setBackupPreview(null);
     try {
       if (file.size > 2_000_000) throw new Error("file size");
-      restored = readCalculations(JSON.parse(await file.text()));
+      const restored = readCalculations(JSON.parse(await file.text()));
+      if (request !== backupRead.current) return;
+      const otherVenues = restored.venues?.others ?? [];
+      const states = [restored.data, ...otherVenues.map(venue => venue.data)];
+      setBackupPreview({ restored, request, venueId: d.venueId, count: states.length,
+        receipts: states.reduce((sum, state) => sum + state.arrivals.length, 0),
+        periods: states.reduce((sum, state) => sum + state.history.length, 0) });
     } catch {
-      setBackupMessage("Не удалось открыть копию. Выберите файл расчётов Food Cost в формате JSON.");
-      return;
+      if (request === backupRead.current) setBackupMessage("Не удалось открыть копию. Выберите файл Food Cost в формате JSON.");
     }
-    const { data, venues } = restored;
-    const question = venues ? `Заменить расчёты всех заведений? В файле заведений: ${venues.others.length + 1}.`
-      : `Заменить расчёты текущего заведения? В копии ${data.arrivals.length} позиций прихода и ${data.history.length} закрытых периодов.`;
-    if (!(await ask(question))) return;
-    setD(current => current.venueId === d.venueId ? restoreCalculations(current, restored) : current);
+  };
+
+  const applyBackup = async (asNew) => {
+    const preview = backupPreview;
+    if (!preview || preview.request !== backupRead.current || preview.venueId !== d.venueId) return;
+    if (!asNew) {
+      const question = preview.restored.venues ? `Заменить расчёты всех заведений? В копии заведений: ${preview.count}.`
+        : `Заменить расчёты текущего заведения? В копии ${preview.receipts} поставок и ${preview.periods} периодов.`;
+      if (!(await ask(question)) || preview.request !== backupRead.current) return;
+    }
+    const prefix = `venue_${uniqueId()}`;
+    setD(current => {
+      if (current.venueId !== preview.venueId) return current;
+      return asNew ? appendVenueCalculations(current, preview.restored, prefix) : restoreCalculations(current, preview.restored);
+    });
     clearVenueView();
-    setBackupMessage("Расчёты восстановлены");
+    setBackupMessage(asNew ? `Добавлено заведений: ${preview.count}` : "Расчёты восстановлены");
   };
 
   const clearVenueView = () => {
     invoiceRead.current++;
+    backupRead.current++;
+    setBackupPreview(null);
     clearMeasurements();
     setImp(null);
     setEntry(NEW_RECEIPT);
@@ -2145,10 +2166,16 @@ export default function FoodCost() {
             <Section title="Расчёты и копии" footer={storageLabel}>
               <Tap onClick={exportBackup}>Скачать копию расчётов</Tap>
               <label className="row tap sub">
-                <span>Восстановить из файла</span>
+                <span>Выбрать файл копии</span>
                 <input type="file" accept=".json,application/json" className="hidden"
-                  onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importBackup(file); }} />
+                  onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void previewBackup(file); }} />
               </label>
+              {backupPreview && <>
+                <Stat label={`Заведений в копии: ${f(backupPreview.count)}`} note={`Поставок: ${f(backupPreview.receipts)} · Периодов: ${f(backupPreview.periods)}`} />
+                <Tap onClick={() => applyBackup(true)}>Добавить как отдельные заведения</Tap>
+                <Tap tone="red" onClick={() => applyBackup(false)}>Заменить расчёты</Tap>
+                <Tap tone="sub" onClick={() => setBackupPreview(null)}>Отменить импорт копии</Tap>
+              </>}
               {backupMessage && <div className="row" role="status">{backupMessage}</div>}
             </Section>
             <Section footer="Профиль и расчёты сотрутся с устройства, а в базу TBF уйдёт запрос на удаление ваших данных.">

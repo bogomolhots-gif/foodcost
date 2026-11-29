@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { DEFAULTS } from "./calc.js";
-import { exportCalculations, readCalculations, restoreCalculations, switchVenue, venueComparison, venueComparisonCsv } from "./stations.js";
+import { appendVenueCalculations, exportCalculations, readCalculations, restoreCalculations, switchVenue, venueComparison, venueComparisonCsv } from "./stations.js";
 
 const primary = {
   ...DEFAULTS, profile: { venue: "Основной зал", name: "Мастер", phone: "+70000000000", consent: true },
@@ -51,4 +51,23 @@ it("сравнивает расходы по площадкам и выгруж�
   expect(csv).toContain("'=Набережная;184,5;;");
   expect(csv).toContain("Основной зал;280,5;1500;18,7");
   expect(csv).not.toMatch(/\+7000|Мастер|report-1/u);
+});
+
+
+it("добавляет расчёты из резервной копии как отдельные заведения", () => {
+  const working = switchVenue(primary, "venue_2", "Набережная");
+  const recorded = { ...working, price: "2750", arrivals: [{ id: "x", name: "Ягоды", grams: "100", price: "1200" }] };
+  const backup = readCalculations(exportCalculations(recorded));
+  const result = appendVenueCalculations(working, backup, "venue_import");
+  expect(result).toMatchObject({ profile: working.profile, queue: working.queue, price: "900", arrivals: [], venueId: "venue_2" });
+  expect(result.venueArchives).toHaveLength(3);
+  const restored = result.venueArchives.find(venue => venue.name === "Набережная · копия");
+  expect(switchVenue(result, restored.id)).toMatchObject({ price: "2750", arrivals: recorded.arrivals });
+  expect(result.venueArchives.some(venue => venue.name === "Основной зал · копия")).toBe(true);
+  expect(result.venueArchives.find(venue => venue.id === "primary")).toEqual(working.venueArchives[0]);
+  const oldFile = exportCalculations(primary);
+  delete oldFile.venueName;
+  const withOld = appendVenueCalculations(result, readCalculations(oldFile), "venue_import");
+  expect(withOld.venueArchives[0].name).toBe("Восстановленное заведение");
+  expect(new Set(withOld.venueArchives.map(({ id }) => id)).size).toBe(4);
 });
