@@ -11,6 +11,11 @@ export const n = (v) => {
   return Number.isFinite(x) ? x : 0;
 };
 export const filled = (v) => v !== undefined && v !== null && String(v).trim() !== "";
+const invalidAmount = value => {
+  if (!filled(value)) return false;
+  const number = parseInputNumber(value);
+  return !Number.isFinite(number) || number < 0;
+};
 export const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
 
 export function nonnegativeDecimal(value) {
@@ -115,7 +120,9 @@ export function computeShelf(d) {
     const perG = baseG > 0 ? baseRub / baseG : prevPrice;
 
     const used = counted ? startG + a.g - endG : 0;
-    const invalidCount = startG < 0 || (counted && (endG < 0 || used < 0));
+    const invalidStart = invalidAmount(iv.start);
+    const invalidEnd = counted && (invalidAmount(iv.end) || (!invalidStart && used < 0));
+    const invalidCount = invalidStart || invalidEnd;
     const stockNow = counted && !invalidCount ? endG : Math.max(0, baseG);
     const perDay = counted && !invalidCount && used > 0 ? used / days : 0;
     const ambiguous = nameCounts.get(a.name) > 1;
@@ -136,7 +143,7 @@ export function computeShelf(d) {
     return {
       key: a.key, inventoryKey: a.inventoryKey, name: a.name, brand: a.brand,
       label: ambiguous ? `${a.name} · ${a.brand || "Бренд не указан"}` : a.name,
-      inG: a.g, inRub: a.rub, startG, endG, counted, invalidCount,
+      inG: a.g, inRub: a.rub, startG, endG, counted, invalidCount, invalidStart, invalidEnd,
       startValue: iv.start ?? "", endValue: iv.end ?? "", baseG, baseRub,
       openingPrice, missingOpeningPrice, hasPrice,
       perG, used, usedRub: used * perG,
@@ -192,11 +199,7 @@ export function invalidCostInputs(d, cost) {
     fields.push([`${label} · цена партии`, bowl.sum], [`${label} · штук в партии`, bowl.qty], [`${label} · срок в месяцах`, bowl.months]);
   }
   for (const item of d.supplies ?? []) fields.push([item.name || "Расходники", item.cost]);
-  return fields.filter(([, value]) => {
-    if (!filled(value)) return false;
-    const number = parseInputNumber(value);
-    return !Number.isFinite(number) || number < 0;
-  }).map(([label]) => label);
+  return fields.filter(([, value]) => invalidAmount(value)).map(([label]) => label);
 }
 
 /* Себестоимость одного кальяна */
@@ -267,7 +270,7 @@ export function priceRecipe(parts, products, cost) {
   const lines = parts.map((part) => {
     const product = products.get(part.key);
     const weight = nonnegativeDecimal(part.grams);
-    const price = product?.hasPrice && !product.missingOpeningPrice && product.startG >= 0 &&
+    const price = product?.hasPrice && !product.missingOpeningPrice && !product.invalidStart && product.startG >= 0 &&
       Number.isFinite(product.perG) && product.perG >= 0 ? product.perG : null;
     const label = product ? (product.brand ? `${product.brand} · ${product.name}` : product.name) : part.label;
     return { ...part, label, weight, price, missing: !product, subtotal: price !== null && weight > 0 ? weight * price : null };

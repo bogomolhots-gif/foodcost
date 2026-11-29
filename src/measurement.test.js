@@ -53,3 +53,12 @@ it("готовит 1000 независимых замеров из одной т
   expect(after.stockG).toBe(100_000);
   expect(after.usedG).toBe(150_000);
 });
+
+
+it("просит поправить неверный начальный вес и может заменить ошибочный конечный замер", () => {
+  const grid = [["Аромат", "Осталось г"], ["Мята", "50"]];
+  const before = computeShelf({ ...state, inv: { Мята: { start: "неизвестно", end: "не взвешено" } } });
+  expect(previewMeasurements(grid, before.rows).problems).toMatchObject([{ line: 2, reason: "start" }]);
+  const ready = computeShelf({ ...state, inv: { Мята: { start: "25", end: "не взвешено" } } });
+  expect(previewMeasurements(grid, ready.rows).changes[0].quantities.end).toBe("50");
+});

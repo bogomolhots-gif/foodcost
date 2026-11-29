@@ -31,7 +31,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "32 · 29 ноября 2026";
+const APP_VERSION = "33 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -274,6 +274,14 @@ const Tap = ({ children, onClick, tone, disabled }) => (
   <button type="button" className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
     <span>{children}</span></button>
 );
+
+function InventoryInputNotice({ onEdit }) {
+  return <Section>
+    <div className="row alert" role="alert"><span className="lb two"><b>Где-то ошибка в цифрах</b>
+      <small>Введите число от нуля. Конечный остаток не может превышать начальный вес и приходы.</small></span></div>
+    {onEdit && <Tap onClick={onEdit}>Проверить остатки</Tap>}
+  </Section>;
+}
 
 function CostInputNotice({ fields, onEdit }) {
   if (!fields.length) return null;
@@ -664,6 +672,7 @@ const measurementIssue = {
   brand: "Укажите бренд для одноимённых ароматов.",
   duplicate: "Оставьте один замер на аромат и бренд.",
   exceeds: "Проверьте вес и учтённые поставки.",
+  start: "Сначала исправьте вес на начало периода.",
   unknown: "Сначала добавьте аромат с этим брендом в полку.",
   weight: "Введите вес от нуля.",
 };
@@ -940,6 +949,7 @@ export default function FoodCost() {
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
   const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
   const needsCostFix = costInputIssues.length > 0;
+  const needsReportFix = needsCostFix || shelf.hasNegative;
   const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
   const saveMenuRecipe = (fields, id) => {
     const previous = id ? menu.find(row => row.id === id) : null;
@@ -1255,6 +1265,7 @@ export default function FoodCost() {
   /* ── отчёт ── */
   const report = useMemo(() => {
     if (needsCostFix) return "Проверьте поля на вкладке «3 Расчёт». После исправления здесь появится готовый отчёт.";
+    if (shelf.hasNegative) return "Исправьте отмеченные веса на вкладке «2 Остатки», чтобы подготовить отчёт.";
     const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
       .map((r, i) => `${i + 1}. ${r.label} — ${f(r.used)} г / ${f(r.usedRub)} ₽`).join("\n");
     return [
@@ -1286,8 +1297,8 @@ export default function FoodCost() {
     const head = "Аромат;Бренд;Приход г;Приход ₽;Было г;Осталось г;Ушло г;Цена грамма ₽;Сумма ₽;Хватит дней";
     const dec = (x, k = Number.isInteger(x) ? 0 : 2) => f(x, k).replace(/\s/g, "");
     const lines = shelf.rows.map((r) => [
-      invoiceCsvText(r.name), invoiceCsvText(r.brand), dec(r.inG), dec(r.inRub), dec(r.startG),
-      r.counted ? dec(r.endG) : "", r.counted && !r.invalidCount ? dec(r.used) : "", r.hasPrice ? dec(r.perG, 2) : "",
+      invoiceCsvText(r.name), invoiceCsvText(r.brand), dec(r.inG), dec(r.inRub), r.invalidStart ? "" : dec(r.startG),
+      r.counted && !r.invalidCount ? dec(r.endG) : "", r.counted && !r.invalidCount ? dec(r.used) : "", r.hasPrice ? dec(r.perG, 2) : "",
       r.counted && !r.invalidCount && r.hasPrice ? dec(r.usedRub) : "",
       r.daysLeft === null ? "" : dec(r.daysLeft, 0),
     ].join(";"));
@@ -1325,7 +1336,7 @@ export default function FoodCost() {
   }), [d, c, shelf, prev]);
 
   const sendReport = async (queued = null) => {
-    if (adminBusy.current || (!queued && needsCostFix)) return;
+    if (adminBusy.current || (!queued && needsReportFix)) return;
     adminBusy.current = true;
     setSent("wait");
     try {
@@ -1893,10 +1904,10 @@ export default function FoodCost() {
                       </span>
                       <span className="pair">
                         <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: было`}
-                          aria-invalid={r.startG < 0 || undefined} value={r.startValue}
+                          aria-invalid={r.invalidStart || undefined} value={r.startValue}
                           onChange={(e) => updateInventory(r, { start: e.target.value })} />
                         <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: осталось`}
-                          aria-invalid={r.invalidCount || undefined} value={r.endValue}
+                          aria-invalid={r.invalidEnd || undefined} value={r.endValue}
                           onChange={(e) => updateInventory(r, { end: e.target.value })} />
                       </span>
                     </div>
@@ -1914,13 +1925,7 @@ export default function FoodCost() {
               )}
             </Section>
 
-            {shelf.hasNegative && (
-              <Section>
-                <div className="row alert"><span className="lb two"><b>Где-то ошибка в цифрах</b>
-                  <small>Проверьте отмеченные строки. Вес должен быть положительным или равным нулю.
-                    Конечный остаток не может превышать начальный вес и приходы.</small></span></div>
-              </Section>
-            )}
+            {shelf.hasNegative && <InventoryInputNotice />}
 
             <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
 
@@ -2175,11 +2180,12 @@ export default function FoodCost() {
             <Step num="4" title="Отчитайтесь" text="Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу." />
 
             <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
-            {!needsCostFix && <CostChanges comparison={costChanges} previous={prev} />}
+            {shelf.hasNegative && <InventoryInputNotice onEdit={() => go("inv")} />}
+            {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
 
             <Section title="Текст для управляющего">
               <div className="row block"><textarea className="ta" readOnly value={report} rows={13} /></div>
-              <Tap disabled={needsCostFix} onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
+              <Tap disabled={needsReportFix} onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
             </Section>
 
             <Section title="Таблица по ароматам"
@@ -2193,13 +2199,13 @@ export default function FoodCost() {
 
             <Section title="Отправить итоги в базу TBF"
               footer="Уходят только итоговые цифры и ваши контакты — без списка ароматов и накладных.">
-              {!needsCostFix && <>
+              {!needsReportFix && <>
                 <Stat label="Себестоимость" value={`${f(c.total, 1)} ₽`} />
                 <Stat label="Food cost" value={`${f(c.fc, 1)} %`} />
                 <Stat label="Кальянов в месяц" value={f(c.hookahs)} />
               </>}
               <Stat label="От кого" value={`${d.profile.venue} · ${d.profile.name}`} />
-              <Tap onClick={() => sendReport()} disabled={sent === "wait" || deleting || needsCostFix}>
+              <Tap onClick={() => sendReport()} disabled={sent === "wait" || deleting || needsReportFix}>
                 {sent === "wait" ? "Отправляем…" : "Отправить отчёт"}</Tap>
               {sent === "ok" && <div className="row" role="status">Отправлено ✓</div>}
               {sent === "unconfirmed" && <div className="row alert" role="status">Отправка не подтверждена. Отчёт в очереди.</div>}

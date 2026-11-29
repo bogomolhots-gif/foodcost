@@ -640,6 +640,31 @@ it("принимает скопированные граммы из Миксол
 });
 
 describe("инвентаризация", () => {
+  it("не принимает буквенный остаток за ноль и сохраняет точный вес после исправления", async () => {
+    seed({ seenDemo: true, arrivals: [{ id: "one", name: "Mint", grams: "250", price: "2000" },
+      { id: "two", name: "Apple", grams: "200", price: "900" }] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    const mint = screen.getByLabelText("Mint: осталось");
+    fireEvent.change(mint, { target: { value: "не взвешено" } });
+    fireEvent.change(screen.getByLabelText("Apple: осталось"), { target: { value: "50" } });
+    expect(mint).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeDisabled();
+    const csv = decodeURIComponent(screen.getByRole("link", { name: "Скачать таблицу CSV" }).getAttribute("href"));
+    expect(csv.split("\n").find(line=>line.startsWith("Mint;")).split(";").slice(5,7)).toEqual(["", ""]);
+    fireEvent.click(screen.getByRole("button", { name: "Проверить остатки" }));
+    fireEvent.change(screen.getByLabelText("Mint: осталось"), { target: { value: "150 г" } });
+    expect(screen.getByLabelText("Mint: осталось")).not.toHaveAttribute("aria-invalid");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть период и начать новый" }));
+    await screen.findByText("Закрытые периоды · 1");
+    const state = JSON.parse(localStorage.getItem(KEY));
+    expect(state.history[0].usedG).toBe(250);
+    expect(state.inv.Mint.start).toBe("150");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("проверяет замеры из CSV до записи и применяет только подходящие строки", async () => {
     seed({ arrivals: [{ id: "a1", name: "Мята", brand: "Север", grams: "200", price: "1600" }] });
     await boot();

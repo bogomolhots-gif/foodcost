@@ -55,7 +55,8 @@ export function previewMeasurements(grid, inventory) {
   for (const { line, name, row, grams } of matched) {
     if (copies.get(row.key) > 1) problems.push({ line, name, reason: "duplicate" });
     else if (!Number.isFinite(grams) || !Number.isFinite(r2(grams))) problems.push({ line, name, reason: "weight" });
-    else if (row.startG < 0 || r2(grams) > r2(row.baseG)) problems.push({ line, name, reason: "exceeds" });
+    else if (row.invalidStart || row.startG < 0) problems.push({ line, name, reason: "start" });
+    else if (r2(grams) > r2(row.baseG)) problems.push({ line, name, reason: "exceeds" });
     else if (row.counted && r2(row.endG) === r2(grams)) unchanged++;
     else changes.push({ row, quantities: { end: String(r2(grams)) } });
   }
