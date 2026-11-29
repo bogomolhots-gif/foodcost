@@ -19,12 +19,12 @@ const PRIVACY_URL    = "https://bogomolhots-gif.github.io/foodcost/privacy.html"
 const PDFJS_CDN = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174";
 
 const TBF = {
-  bot: { url: "https://t.me/tbfapp_bot", handle: "@tbfapp_bot" },
+  bot: { url: "https://t.me/tbfapp_bot?startapp", handle: "@tbfapp_bot" },
   channel: { url: "https://t.me/tabakbezfiltra", handle: "@tabakbezfiltra" },
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "5 · 29 ноября 2026";
+const APP_VERSION = "6 · 29 ноября 2026";
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -152,15 +152,20 @@ const buzz = (kind) => {
 /* ── отправка в админку ────────────────────────────────── */
 async function postToAdmin(payload) {
   if (!ADMIN_ENDPOINT) return { ok: false, reason: "no-endpoint" };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    await fetch(ADMIN_ENDPOINT, {
+    const response = await fetch(ADMIN_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" }, // простой запрос — без preflight
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
-    return { ok: true };
-  } catch (e) {
+    return response.ok && (await response.json())?.ok === true ? { ok: true } : { ok: false, reason: "reply" };
+  } catch {
     return { ok: false, reason: "network" };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -284,8 +289,8 @@ const Promo = () => (
       <button className="promo" onClick={() => openTg(TBF.bot.url)}>
         <span className="promo-i mix"><b>TBF</b></span>
         <span className="promo-b">
-          <b>Миксолог TBF</b>
-          <small>Соберёт микс под ваш бар: по вкусам, брендам или из того, что стоит на полке</small>
+          <b>ТБФ App</b>
+          <small>Миксолог и игра «Ключи от ночи»</small>
           <em>{TBF.bot.handle}</em>
         </span>
         <span className="promo-go">Открыть</span>
@@ -372,6 +377,7 @@ function Onboarding({ onDone, storageNotice }) {
 export default function FoodCost() {
   const store = useMemo(() => createStationStorage(tg), []);
   const savedState = useRef(null);
+  const adminBusy = useRef(false);
   const [d, setD] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
@@ -382,6 +388,8 @@ export default function FoodCost() {
   const [sheet, setSheet] = useState(null);     // 'profile' | null
   const [imp, setImp] = useState(null);         // состояние импорта накладной
   const [sent, setSent] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [accountMessage, setAccountMessage] = useState("");
   const [metric, setMetric] = useState("total");
   const [shelfQuery, setShelfQuery] = useState("");
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
@@ -422,19 +430,6 @@ export default function FoodCost() {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
-
-  // накопившиеся отчёты уходят сами, как только появляется связь
-  useEffect(() => {
-    if (!ready || !ADMIN_ENDPOINT || !(d.queue || []).length) return;
-    (async () => {
-      const rest = [];
-      for (const item of d.queue) {
-        const res = await postToAdmin(item);
-        if (!res.ok) rest.push(item);
-      }
-      if (rest.length !== d.queue.length) setD((p) => ({ ...p, queue: rest }));
-    })();
-  }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const shelf = useMemo(() => computeShelf(d), [d]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
@@ -684,14 +679,24 @@ export default function FoodCost() {
     prevTotal: prev ? prev.total : "",
   }), [d, c, shelf, prev]);
 
-  const sendReport = async () => {
+  const sendReport = async (queued = null) => {
+    if (adminBusy.current) return;
+    adminBusy.current = true;
     setSent("wait");
-    const res = await postToAdmin(payload);
-    if (res.ok) { setSent("ok"); buzz("success"); setTimeout(() => setSent(""), 2500); }
-    else {
-      setD((p) => ({ ...p, queue: [...(p.queue || []).slice(-19), payload] }));
-      setSent(res.reason === "no-endpoint" ? "queued" : "err");
-      setTimeout(() => setSent(""), 3500);
+    try {
+      const res = await postToAdmin(queued || payload);
+      if (res.ok) {
+        if (queued) setD(current => ({ ...current, queue: (current.queue || []).filter(item => item !== queued) }));
+        setSent("ok");
+        buzz("success");
+      } else if (!queued && (d.queue || []).length >= 100) {
+        setSent("full");
+      } else {
+        if (!queued) setD(current => ({ ...current, queue: [...(current.queue || []), payload] }));
+        setSent("unconfirmed");
+      }
+    } finally {
+      adminBusy.current = false;
     }
   };
 
@@ -779,13 +784,27 @@ export default function FoodCost() {
   );
 
   const deleteProfile = async () => {
+    if (adminBusy.current) return;
     if (!(await ask("Удалить профиль и все расчёты? Запрос на удаление ваших данных уйдёт в базу TBF."))) return;
-    await postToAdmin({ ...payload, type: "delete" });
-    store.saveLocal(DEFAULTS);
-    setStorageStatus(await store.sync());
-    store.clearLegacy();
-    savedState.current = DEFAULTS;
-    setD(DEFAULTS); setSheet(null); setTab("cost");
+    if (adminBusy.current) return;
+    adminBusy.current = true;
+    setDeleting(true);
+    setAccountMessage("");
+    try {
+      const result = await postToAdmin({ ...payload, type: "delete" });
+      if (!result.ok) {
+        setAccountMessage("Запрос на удаление не подтверждён. Профиль и расчёты сохранены.");
+        return;
+      }
+      store.saveLocal(DEFAULTS);
+      setStorageStatus(await store.sync());
+      store.clearLegacy();
+      savedState.current = DEFAULTS;
+      setD(DEFAULTS); setSheet(null); setTab("cost");
+    } finally {
+      setDeleting(false);
+      adminBusy.current = false;
+    }
   };
 
   const resetAll = async () => {
@@ -1336,14 +1355,16 @@ export default function FoodCost() {
               <Stat label="Food cost" value={`${f(c.fc, 1)} %`} />
               <Stat label="Кальянов в месяц" value={f(c.hookahs)} />
               <Stat label="От кого" value={`${d.profile.venue} · ${d.profile.name}`} />
-              <Tap onClick={sendReport} disabled={sent === "wait"}>
-                {sent === "wait" ? "Отправляю…"
-                  : sent === "ok" ? "Отправлено ✓"
-                    : sent === "queued" ? "База ещё не подключена — сохранил в очередь"
-                      : sent === "err" ? "Не ушло — сохранил в очередь" : "Отправить отчёт"}</Tap>
-              {(d.queue || []).length > 0 && (
-                <Stat label="Ждут отправки" value={`${d.queue.length} отчётов`} />
-              )}
+              <Tap onClick={() => sendReport()} disabled={sent === "wait" || deleting}>
+                {sent === "wait" ? "Отправляем…" : "Отправить отчёт"}</Tap>
+              {sent === "ok" && <div className="row" role="status">Отправлено ✓</div>}
+              {sent === "unconfirmed" && <div className="row alert" role="status">Отправка не подтверждена. Отчёт в очереди.</div>}
+              {sent === "full" && <div className="row alert" role="status">Очередь заполнена. Скопируйте текущий отчёт или отправьте один из сохранённых.</div>}
+              {(d.queue || []).length > 0 && <>
+                <Stat label="Ждут отправки" value={String(d.queue.length)} />
+                <Tap onClick={() => sendReport(d.queue[0])} disabled={sent === "wait" || deleting}>
+                  Повторить из очереди</Tap>
+              </>}
             </Section>
 
             <h2 className="hd">Динамика по периодам</h2>
@@ -1454,7 +1475,9 @@ export default function FoodCost() {
               {backupMessage && <div className="row" role="status">{backupMessage}</div>}
             </Section>
             <Section footer="Профиль и расчёты сотрутся с устройства, а в базу TBF уйдёт запрос на удаление ваших данных.">
-              <Tap tone="red" onClick={deleteProfile}>Удалить профиль и данные</Tap>
+              <Tap tone="red" onClick={deleteProfile} disabled={deleting || sent === "wait"}>
+                {deleting ? "Запрашиваем удаление…" : "Удалить профиль и данные"}</Tap>
+              {accountMessage && <div className="row alert" role="status">{accountMessage}</div>}
             </Section>
             <Promo />
             <p className="ft" style={{ textAlign: "center" }}>

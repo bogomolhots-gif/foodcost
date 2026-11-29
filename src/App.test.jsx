@@ -36,7 +36,7 @@ let fetchMock;
 
 beforeEach(() => {
   localStorage.clear();
-  fetchMock = vi.fn(() => Promise.resolve({ ok: true, text: () => Promise.resolve("") }));
+  fetchMock = vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) }));
   vi.stubGlobal("fetch", fetchMock);
   vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
@@ -793,8 +793,26 @@ describe("отчёт", () => {
     await boot();
     fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
     fireEvent.click(screen.getByRole("button", { name: "Отправить отчёт" }));
-    await screen.findByText("Не ушло — сохранил в очередь");
+    await screen.findByText("Отправка не подтверждена. Отчёт в очереди.");
     await screen.findByText("Ждут отправки");
+  });
+
+  it("сохраняет отчёт при отказе сервера и повторяет только с явным действием", async () => {
+    fetchMock.mockResolvedValueOnce({ ok: true, json: async () => ({ ok: false }) });
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отправить отчёт" }));
+    await screen.findByText("Отправка не подтверждена. Отчёт в очереди.");
+    const original = fetchMock.mock.calls[0][1].body;
+    cleanup();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    fireEvent.click(await screen.findByRole("button", { name: "Повторить из очереди" }));
+    await screen.findByText("Отправлено ✓");
+    expect(fetchMock.mock.calls[1][1].body).toBe(original);
+    expect(screen.queryByText("Ждут отправки")).toBeNull();
   });
 });
 
@@ -832,11 +850,7 @@ describe("профиль", () => {
     });
   });
 
-  /* Фиксирую как есть: обещание «запрос на удаление уйдёт в базу TBF» не
-     выполняется, если в момент нажатия нет сети. Отчёты в такой ситуации
-     складываются в очередь и уходят позже, а запрос на удаление — нет.
-     Данные с устройства при этом стираются. */
-  it("без сети запрос на удаление теряется, а данные всё равно стираются", async () => {
+  it("сохраняет профиль, пока сервис не подтвердил запрос на удаление", async () => {
     fetchMock.mockRejectedValue(new Error("offline"));
     seed({ arrivals: [{ id: "a1", name: "Grape", brand: "", grams: "250", price: "1900" }] });
     await boot();
@@ -844,12 +858,12 @@ describe("профиль", () => {
     await screen.findByText("Удалить профиль и данные");
     fireEvent.click(screen.getByRole("button", { name: "Удалить профиль и данные" }));
 
-    await screen.findByRole("button", { name: "Начать считать" });
-    await waitFor(() => {
-      const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
-      expect(saved.profile).toBe(null);
-      expect(saved.queue, "запрос на удаление нигде не сохранён").toEqual([]);
-    });
+    await screen.findByText("Запрос на удаление не подтверждён. Профиль и расчёты сохранены.");
+    expect(screen.queryByRole("button", { name: "Начать считать" })).toBeNull();
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    expect(saved.profile).toEqual(PROFILE);
+    expect(saved.arrivals).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("«Очистить расчёты» сбрасывает цифры, но оставляет профиль", async () => {
