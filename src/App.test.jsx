@@ -943,6 +943,28 @@ describe("отчёт", () => {
     expect(fetchMock.mock.calls[1][1].body).toBe(original);
     expect(screen.queryByText("Ждут отправки")).toBeNull();
   });
+
+  it("сохраняет идентификатор отчёта до запроса и повторно использует его после потери ответа", async () => {
+    let persisted;
+    fetchMock.mockImplementationOnce((_url, { body }) => {
+      persisted = JSON.parse(localStorage.getItem(KEY)).queue[0];
+      expect(persisted).toEqual(JSON.parse(body));
+      return Promise.reject(new Error("response lost"));
+    });
+    seedReady();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отправить отчёт" }));
+    await screen.findByText("Отправка не подтверждена. Отчёт в очереди.");
+    expect(persisted?.requestId).toMatch(/^r_[a-z0-9-]{16,80}$/u);
+    cleanup();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Повторить из очереди" }));
+    await screen.findByText("Отправлено ✓");
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(persisted);
+    expect(JSON.parse(localStorage.getItem(KEY)).queue).toEqual([]);
+  });
 });
 
 /* ═══════════════════ 8. Профиль ═══════════════════ */

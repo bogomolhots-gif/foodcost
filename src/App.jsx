@@ -25,7 +25,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "12 · 29 ноября 2026";
+const APP_VERSION = "13 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "days", "factHookahs"];
 
@@ -36,6 +36,7 @@ const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?
 const f = (v, d = 0) =>
   (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
 const uid = () => Math.random().toString(36).slice(2, 9);
+const reportId = () => `r_${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${uid()}-${uid()}`}`;
 
 /* ── PDF: текстовый слой читаем на устройстве ─────────── */
 const COL_GAP = 5;            // разрыв больше — значит, соседняя колонка
@@ -819,15 +820,22 @@ export default function FoodCost() {
     adminBusy.current = true;
     setSent("wait");
     try {
-      const res = await postToAdmin(queued || payload);
+      const report = queued?.requestId ? queued : { ...(queued || payload), requestId: reportId() };
+      const canQueue = !!queued || (d.queue || []).length < 100;
+      if (canQueue && report !== queued) {
+        const queue = queued ? d.queue.map(item => item === queued ? report : item) : [...(d.queue || []), report];
+        const next = { ...d, queue };
+        store.saveLocal(next);
+        setD(next);
+      }
+      const res = await postToAdmin(report);
       if (res.ok) {
-        if (queued) setD(current => ({ ...current, queue: (current.queue || []).filter(item => item !== queued) }));
+        if (canQueue) setD(current => ({ ...current, queue: (current.queue || []).filter(item => item.requestId !== report.requestId) }));
         setSent("ok");
         buzz("success");
-      } else if (!queued && (d.queue || []).length >= 100) {
+      } else if (!canQueue) {
         setSent("full");
       } else {
-        if (!queued) setD(current => ({ ...current, queue: [...(current.queue || []), payload] }));
         setSent("unconfirmed");
       }
     } finally {

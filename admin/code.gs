@@ -57,11 +57,13 @@ var HEAD = [
   'Ушло г', 'Ушло ₽', 'Остаток г', 'Остаток ₽', 'Ароматов'
 ];
 
+var REQUEST_HEADER = 'ID отправки';
+
 function sheetFor(name) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = ss.getSheetByName(name);
-  if (!sh) {
-    sh = ss.insertSheet(name);
+  if (!sh) sh = ss.insertSheet(name);
+  if (!sh.getLastRow()) {
     sh.appendRow(HEAD);
     sh.getRange(1, 1, 1, HEAD.length).setFontWeight('bold');
     sh.setFrozenRows(1);
@@ -69,39 +71,93 @@ function sheetFor(name) {
   return sh;
 }
 
+function textCell(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  var text = String(value);
+  return /^\s*[=+\-@]/.test(text) ? "'" + text : text;
+}
+
+function numberCell(value) {
+  if (typeof value === 'number' && isFinite(value)) return value;
+  if (typeof value === 'string' && /^-?\d+(?:[.,]\d+)?$/.test(value)) {
+    var number = Number(value.replace(',', '.'));
+    if (isFinite(number)) return number;
+  }
+  return '';
+}
+
 function rowFrom(d) {
+  var timestamp = new Date(d.ts || Date.now());
   return [
-    d.ts ? new Date(d.ts) : new Date(),
-    d.venue || '', d.role || '', d.name || '', "'" + (d.phone || ''),
-    d.tgId || '', d.tgUser || '',
-    d.days || '', d.hookahsMonth || '', d.hookahsFact || '',
-    d.avgGram || '', d.gramsPerBowl || '', d.factGrams || '',
-    d.tobacco || '', d.coal || '', d.bowls || '', d.supplies || '', d.total || '',
-    d.price || '', d.fc || '', d.margin || '',
-    d.usedG || '', d.usedRub || '', d.stockG || '', d.stockRub || '', d.flavors || ''
+    isNaN(timestamp.getTime()) ? new Date() : timestamp,
+    textCell(d.venue), textCell(d.role), textCell(d.name), typeof d.phone === 'string' && d.phone ? "'" + d.phone : '',
+    textCell(d.tgId), textCell(d.tgUser),
+    numberCell(d.days), numberCell(d.hookahsMonth), numberCell(d.hookahsFact),
+    numberCell(d.avgGram), numberCell(d.gramsPerBowl), numberCell(d.factGrams),
+    numberCell(d.tobacco), numberCell(d.coal), numberCell(d.bowls), numberCell(d.supplies), numberCell(d.total),
+    numberCell(d.price), numberCell(d.fc), numberCell(d.margin),
+    numberCell(d.usedG), numberCell(d.usedRub), numberCell(d.stockG), numberCell(d.stockRub), numberCell(d.flavors)
   ];
+}
+
+function requestColumn(sheet) {
+  var last = Math.max(sheet.getLastColumn(), HEAD.length);
+  if (last > HEAD.length) {
+    var offset = sheet.getRange(1, HEAD.length + 1, 1, last - HEAD.length).getValues()[0].indexOf(REQUEST_HEADER);
+    if (offset !== -1) return HEAD.length + offset + 1;
+  }
+  var column = last + 1;
+  var capacity = sheet.getMaxColumns();
+  if (column > capacity) sheet.insertColumnsAfter(capacity, column - capacity);
+  sheet.getRange(1, column).setValue(REQUEST_HEADER).setFontWeight('bold');
+  return column;
+}
+
+function writeSubmission(target, report) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    var sheet = sheetFor(target);
+    var row = rowFrom(report);
+    if (report.requestId) {
+      var column = requestColumn(sheet);
+      var rows = sheet.getLastRow() - 1;
+      if (rows > 0 && sheet.getRange(2, column, rows, 1).createTextFinder(report.requestId)
+        .matchCase(true).matchEntireCell(true).findNext()) return { ok: true, duplicate: true };
+      while (row.length < column - 1) row.push('');
+      row.push(report.requestId);
+    }
+    sheet.appendRow(row);
+    SpreadsheetApp.flush();
+    return { ok: true };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function doPost(e) {
   try {
     var d = JSON.parse(e.postData.contents);
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return out({ ok: false, error: 'invalid_request' });
     // апдейты Telegram-вебхука уходят боту, отчёты приложения — в таблицу
     if (d.update_id !== undefined) {
       if (BOT_TOKEN && !alreadyHandled(d.update_id)) handleUpdate(d);
       return out({ ok: true });
     }
+    if (d.requestId !== undefined && (typeof d.requestId !== 'string' || !/^r_[a-z0-9-]{16,80}$/.test(d.requestId))) {
+      return out({ ok: false, error: 'invalid_request' });
+    }
     var target = d.type === 'delete' ? 'Удаления' : 'Отчёты';
-    sheetFor(target).appendRow(rowFrom(d));
-    return out({ ok: true });
+    return out(writeSubmission(target, d));
   } catch (err) {
-    return out({ ok: false, error: String(err) });
+    return out({ ok: false, error: 'write_failed' });
   }
 }
 
 // проверка, что развёртывание живое: откройте URL в браузере.
 // ver позволяет убедиться, что задеплоена свежая версия кода
 function doGet() {
-  return out({ ok: true, service: 'foodcost-admin', ver: 3, bot: BOT_TOKEN ? 'on' : 'off' });
+  return out({ ok: true, service: 'foodcost-admin', ver: 4, bot: BOT_TOKEN ? 'on' : 'off' });
 }
 
 function out(obj) {
