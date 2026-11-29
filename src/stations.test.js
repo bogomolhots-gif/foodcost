@@ -53,6 +53,32 @@ it("сравнивает расходы по площадкам и выгруж�
   expect(csv).not.toMatch(/\+7000|Мастер|report-1/u);
 });
 
+it("отмечает ошибки отдельных заведений и не выдаёт неполный расчёт за итоговый", () => {
+  const source = { ...primary, seenDemo: true };
+  const badCoal = { ...switchVenue(source, "venue_coal", "Западная"), seenDemo: true, coalPrice: "-8" };
+  const badAutoStock = { ...switchVenue(badCoal, "venue_auto", "Южная"), seenDemo: true,
+    arrivals: source.arrivals, inv: { "Лайм": { end: "ошибка" } }, gramSource: "auto" };
+  const badManualStock = { ...switchVenue(badAutoStock, "venue_manual", "Восточная"), seenDemo: true,
+    arrivals: source.arrivals, inv: { "Лайм": { end: "ошибка" } } };
+  const summary = venueComparison(badManualStock);
+  expect(summary.find(venue => venue.id === "venue_coal")).toMatchObject({
+    cost: null, menuPrice: null, foodCost: null, margin: null, status: "Проверьте параметры расчёта",
+  });
+  expect(summary.find(venue => venue.id === "venue_auto")).toMatchObject({
+    cost: null, menuPrice: 900, foodCost: null, margin: null, status: "Проверьте остатки",
+  });
+  expect(summary.find(venue => venue.id === "venue_manual")).toMatchObject({
+    cost: 256.5, menuPrice: 900, foodCost: 28.5, status: "Проверьте остатки",
+  });
+  expect(summary.find(venue => venue.id === source.venueId)).toMatchObject({
+    cost: 280.5, status: "Текущий расчёт",
+  });
+  const csv = venueComparisonCsv(summary);
+  expect(csv).toContain("Западная;;;;;0;0;;Проверьте параметры расчёта");
+  expect(csv).toContain("Южная;;900;;;1;0;;Проверьте остатки");
+  expect(csv).toContain("Восточная;256,5;900;28,5;643,5;1;0;;Проверьте остатки");
+});
+
 
 it("добавляет расчёты из резервной копии как отдельные заведения", () => {
   const working = switchVenue(primary, "venue_2", "Набережная");

@@ -1241,6 +1241,16 @@ describe("профиль", () => {
 /* ═══════════════════ 9. Сохранение между запусками ═══════════════════ */
 
 describe("сохранение", () => {
+  it("предлагает скачать текущие расчёты, если браузер перестал их сохранять", async () => {
+    seed();
+    await boot();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("Quota exceeded", "QuotaExceededError"); });
+    fireEvent.change(screen.getByLabelText(/Кладу в чашу/), { target: { value: "20" } });
+    const notice = await screen.findByText("Не удалось сохранить последние правки.", { exact: true });
+    expect(within(notice.closest(".storage-notice")).getByRole("button", { name: "Скачать копию расчётов" })).toBeVisible();
+    expect(JSON.parse(localStorage.getItem(KEY)).gramsPerBowl).toBe("24");
+  });
+
   it("введённое переживает перезагрузку", async () => {
     seed();
     await boot();

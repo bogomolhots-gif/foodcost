@@ -1,4 +1,4 @@
-import { computeCost, computeShelf, DEFAULTS, r2 } from "./calc.js";
+import { computeCost, computeShelf, DEFAULTS, invalidCostInputs, r2 } from "./calc.js";
 import { invoiceCsvText } from "./invoice.js";
 import { collectSupplierPrices } from "./supplier-prices.js";
 import { readMenuRecipes } from "./menu.js";
@@ -118,13 +118,21 @@ export function venueComparison(state) {
     const current = { ...DEFAULTS, ...data };
     const shelf = computeShelf(current);
     const cost = computeCost(current, shelf);
+    const invalidCost = invalidCostInputs(current, cost).length > 0;
+    const completeCost = !invalidCost && !(current.gramSource === "auto" && shelf.hasNegative);
+    const hasMenuPrice = !invalidCost && cost.price > 0;
+    const preliminary = cost.autoPriceFallback || (current.gramSource === "auto" && shelf.openingPricesMissing > 0);
+    let status = "Текущий расчёт";
+    if (invalidCost) status = "Проверьте параметры расчёта";
+    else if (shelf.hasNegative) status = "Проверьте остатки";
+    else if (!current.seenDemo) status = "Параметры примера";
+    else if (preliminary) status = "Предварительная цена грамма";
     const closedAt = current.history[0]?.closedAt;
     return {
-      id, name, cost: r2(cost.total), menuPrice: cost.price > 0 ? cost.price : null,
-      foodCost: cost.price > 0 ? r2(cost.fc) : null, margin: cost.price > 0 ? r2(cost.margin) : null,
+      id, name, cost: completeCost ? r2(cost.total) : null, menuPrice: hasMenuPrice ? cost.price : null,
+      foodCost: completeCost && hasMenuPrice ? r2(cost.fc) : null, margin: completeCost && hasMenuPrice ? r2(cost.margin) : null,
       flavors: shelf.rows.length, counted: shelf.rows.filter(row => row.counted && !row.invalidCount).length,
-      lastClosed: typeof closedAt === "string" ? closedAt.slice(0, 10) : "",
-      demo: !current.seenDemo, preliminary: cost.autoPriceFallback || (current.gramSource === "auto" && shelf.openingPricesMissing > 0),
+      lastClosed: typeof closedAt === "string" ? closedAt.slice(0, 10) : "", status,
     };
   });
 }
@@ -134,8 +142,7 @@ export function venueComparisonCsv(venues) {
   const decimal = value => value === null ? "" : String(value).replace(".", ",");
   const lines = venues.map(venue => [
     invoiceCsvText(venue.name), decimal(venue.cost), decimal(venue.menuPrice), decimal(venue.foodCost), decimal(venue.margin),
-    venue.flavors, venue.counted, venue.lastClosed,
-    venue.demo ? "Параметры примера" : venue.preliminary ? "Предварительная цена грамма" : "Текущий расчёт",
+    venue.flavors, venue.counted, venue.lastClosed, venue.status,
   ].join(";"));
   return "\uFEFF" + [header, ...lines].join("\n");
 }

@@ -32,7 +32,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "36 · 29 ноября 2026";
+const APP_VERSION = "37 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -704,9 +704,9 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
       <Section title="Сравнение заведений">
         {overview.map(venue => <article key={venue.id} className="row block venue-summary">
           <h3>{venue.name}</h3>
-          {(venue.demo || venue.preliminary) && <p className="venue-summary-note">{venue.demo ? "Параметры примера" : "Предварительная цена грамма"}</p>}
+          {venue.status !== "Текущий расчёт" && <p className="venue-summary-note">{venue.status}</p>}
           <dl>
-            <div><dt>Себестоимость чаши</dt><dd>{f(venue.cost, 1)} ₽</dd></div>
+            <div><dt>Себестоимость чаши</dt><dd>{venue.cost === null ? "—" : `${f(venue.cost, 1)} ₽`}</dd></div>
             <div><dt>Цена в меню</dt><dd>{venue.menuPrice === null ? "—" : `${f(venue.menuPrice)} ₽`}</dd></div>
             <div><dt>Food cost</dt><dd>{venue.foodCost === null ? "—" : `${f(venue.foodCost, 1)}%`}</dd></div>
           </dl>
@@ -1560,7 +1560,10 @@ export default function FoodCost() {
           <a href={pendingReportsHref} download="foodcost-очередь.csv">Скачать очередь CSV</a>
           <small>Неподтверждённых отчётов на устройстве: {d.queue.length}.</small>
         </>}
-      </div> : storageStatus === "too-large" ? <button type="button" onClick={exportBackup}>Скачать копию расчётов</button>
+      </div> : ["too-large", "failed"].includes(storageStatus) ? <div className="storage-actions">
+        <button type="button" onClick={exportBackup}>Скачать копию расчётов</button>
+        {storageStatus === "failed" && store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
+      </div>
         : store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
     </div>
   );
