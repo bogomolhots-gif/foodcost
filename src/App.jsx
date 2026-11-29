@@ -32,7 +32,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "38 · 29 ноября 2026";
+const APP_VERSION = "39 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -1374,10 +1374,10 @@ export default function FoodCost() {
     const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
     const lines = [...(d.history || [])].reverse().map((h) => [
       new Date(h.closedAt).toLocaleDateString("ru-RU"), dec(h.days, 0),
-      dec(h.total, 1), dec(h.tobacco, 1), dec(h.coal, 1), dec(h.bowls, 2), dec(h.supplies, 2),
-      dec(h.price, 0), dec(h.fc, 1), dec(h.margin, 1), dec(h.avgGram, 2),
-      dec(h.gramsPerBowl, 0), dec(h.factGrams, 1),
-      dec(h.usedG, 0), dec(h.usedRub, 0), dec(h.stockG, 0), dec(h.stockRub, 0),
+      dec(h.total), dec(h.tobacco), dec(h.coal), dec(h.bowls), dec(h.supplies),
+      dec(h.price), dec(h.fc), dec(h.margin), dec(h.avgGram),
+      dec(h.gramsPerBowl), dec(h.factGrams),
+      dec(h.usedG), dec(h.usedRub), dec(h.stockG), dec(h.stockRub),
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
   }, [d.history]);

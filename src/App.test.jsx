@@ -1038,8 +1038,10 @@ describe("отчёт", () => {
     expect(row).toBe("Sebero;Sebero;1000;8000;0;400;600;8,00;4800;20");
   });
 
-  it("история выгружается отдельным CSV", async () => {
-    seedReady();
+  it("история выгружается отдельным CSV с сохранёнными копейками и дробными весами", async () => {
+    seed({ days: "30", manualGram: "7,89", gramsPerBowl: "23,25", coalPrice: "8,13", price: "987,65", factHookahs: "40",
+      arrivals: [{ id: "receipt", name: "Sebero", brand: "Sebero", grams: "1000", price: "7879,65" }],
+      inv: { Sebero: { start: "0", end: "399,75" } } });
     await boot();
     fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
     fireEvent.click(await screen.findByRole("button", { name: "Закрыть период и начать новый" }));
@@ -1049,6 +1051,11 @@ describe("отчёт", () => {
     const csv = decodeURIComponent(link.getAttribute("href").replace("data:text/csv;charset=utf-8,", ""));
     expect(csv.replace("﻿", "").split("\n")).toHaveLength(2);
     expect(csv).toContain("Себестоимость ₽");
+    const row = csv.split("\n")[1].split(";");
+    expect(row.slice(2, 8)).toEqual(["248,85", "183,44", "56,91", "7,50", "1,00", "987,65"]);
+    expect(row[11]).toBe("23,25");
+    expect(row[13]).toBe("600,25");
+    expect(row[15]).toBe("399,75");
   });
 
   it("отправка отчёта уходит одним POST и не тащит список ароматов", async () => {
