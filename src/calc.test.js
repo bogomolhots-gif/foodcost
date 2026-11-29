@@ -437,6 +437,16 @@ const finiteEverywhere = (obj, label) => {
 };
 
 describe("пустое и нулевое", () => {
+  it("в автоматическом режиме до первой цены остатка использует ручную цену", () => {
+    const { c } = both({ gramSource: "auto", manualGram: "7,5" });
+    expect(c.avgGram).toBe(7.5);
+    expect(c.autoPriceFallback).toBe(true);
+    expect(c.total).toBe(244.5);
+    const freeStock = both({ gramSource: "auto", inv: { Лайм: { start: "100" } }, prices: { Лайм: "0" } }).c;
+    expect(freeStock.avgGram).toBe(0);
+    expect(freeStock.autoPriceFallback).toBe(false);
+  });
+
   it("совсем пустой объект не даёт NaN и Infinity", () => {
     const shelf = computeShelf({});
     const c = computeCost({}, shelf);

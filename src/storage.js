@@ -35,6 +35,10 @@ function chunkKeys({ revision, count }) {
   return Array.from({ length: count }, (_, index) => `${MANIFEST_KEY}_${revision}_${index}`);
 }
 
+const validRef = (ref) => /^[a-z0-9_]{1,64}$/.test(ref?.revision || "") &&
+  Number.isInteger(ref.count) && ref.count >= 1 && ref.count <= MAX_CHUNKS;
+const sameRef = (left, right) => !!left && !!right && left.revision === right.revision && left.count === right.count;
+
 function split(raw) {
   const chunks = [];
   for (let start = 0; start < raw.length;) {
@@ -77,10 +81,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     const raw = await cloudCall(cloud, "getItem", MANIFEST_KEY);
     if (!raw) return null;
     const ref = parse(raw);
-    if (!/^[a-z0-9_]{1,64}$/.test(ref?.revision || "") ||
-        !Number.isInteger(ref.count) || ref.count < 1 || ref.count > MAX_CHUNKS) {
-      throw new Error("Invalid CloudStorage manifest");
-    }
+    if (!validRef(ref)) throw new Error("Invalid CloudStorage manifest");
     return ref;
   }
 
@@ -132,9 +133,11 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
         data = await readSnapshot(ref);
       }
       const base = ref?.revision ?? null;
+      const ownCommit = !useCloud && sameRef(local?.pendingCommit?.ref, ref);
+      if (ownCommit) removeSnapshot(local.pendingCommit.previous);
       if (local?.dirty && !useCloud && JSON.stringify(local.data) !== JSON.stringify(data)) {
-        if (local.base !== base && (local.known || base)) return accept(local, "conflict");
-        return accept({ ...local, base, known: true }, "pending");
+        if (!ownCommit && local.base !== base && (local.known || base)) return accept(local, "conflict");
+        return accept({ ...local, base, known: true, pendingCommit: ownCommit ? null : local.pendingCommit }, "pending");
       }
       if (data) return accept({ data, base, known: true, dirty: false }, "cloud");
       if (local && !useCloud) return accept({ ...local, base, known: true, dirty: true }, "pending");
@@ -146,7 +149,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   }
 
   function saveLocal(data) {
-    draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud };
+    draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud, pendingCommit: draft?.pendingCommit };
     deviceSaved = persist(draft);
     status = deviceSaved ? (cloud ? "pending" : "device") : "failed";
     return status;
@@ -156,14 +159,32 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     if (keys.length && cloud.removeItems) void cloudCall(cloud, "removeItems", keys).catch(() => {});
   }
 
+  function removeSnapshot(ref) {
+    if (validRef(ref)) remove(chunkKeys(ref));
+  }
+
+  function committed({ ref, previous }, dirty) {
+    removeSnapshot(previous);
+    draft = { ...draft, base: ref.revision, known: true, dirty, pendingCommit: null };
+    deviceSaved = persist(draft);
+    return (status = dirty ? (deviceSaved ? "pending" : "failed") : "cloud");
+  }
+
   async function syncCurrent() {
     if (!cloud || !draft?.dirty) return status;
-    const record = draft;
+    let record = draft;
     let staged = [];
-    let committing = false;
+    let pendingCommit;
     try {
       const before = await manifest();
       const base = before?.revision ?? null;
+      if (sameRef(record.pendingCommit?.ref, before)) {
+        const synced = await readSnapshot(before);
+        const changed = JSON.stringify(draft.data) !== JSON.stringify(synced);
+        committed(record.pendingCommit, changed);
+        if (!changed) return status;
+        record = draft;
+      }
       if (record.base !== base && (record.known || base)) return (status = "conflict");
 
       const raw = JSON.stringify(record.data);
@@ -185,14 +206,18 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
         remove(staged);
         return (status = "conflict");
       }
-      committing = true;
-      await set(MANIFEST_KEY, JSON.stringify(ref));
-      if (before) remove(chunkKeys(before));
-      draft = { ...draft, base: revision, known: true, dirty: draft !== record };
+      pendingCommit = { ref, previous: before };
+      draft = { ...draft, pendingCommit };
       deviceSaved = persist(draft);
-      return (status = draft.dirty ? (deviceSaved ? "pending" : "failed") : "cloud");
+      await set(MANIFEST_KEY, JSON.stringify(ref));
+      return committed(pendingCommit, draft.data !== record.data);
     } catch {
-      if (!committing) remove(staged);
+      if (!pendingCommit) remove(staged);
+      else {
+        // A missing acknowledgement does not establish that publication failed.
+        const observed = await manifest().catch(() => null);
+        if (sameRef(pendingCommit.ref, observed)) return committed(pendingCommit, draft.data !== record.data);
+      }
       return (status = deviceSaved ? "pending" : "failed");
     }
   }

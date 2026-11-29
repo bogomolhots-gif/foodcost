@@ -34,7 +34,8 @@ function telegram(values = new Map(), { userId = 42, fail = () => false } = {}) 
           return;
         }
         values.set(key, value);
-        done(null, true);
+        if (fail("acknowledge", key)) done("RESPONSE_LOST", false);
+        else done(null, true);
       },
       removeItems(keys, done) { keys.forEach(key => values.delete(key)); done(null, true); },
     },
@@ -120,5 +121,50 @@ describe("сохранение склада", () => {
     await first;
     expect(await latest).toBe("cloud");
     expect((await createStationStorage(app, device()).load()).data.price).toBe("1900");
+  });
+
+  it("узнаёт успешно опубликованную копию при потере ответа Telegram", async () => {
+    const cloud = new Map();
+    let lose = false;
+    const app = telegram(cloud, { fail: (action, key) => lose && action === "acknowledge" && key === "foodcost_station_v4" });
+    const store = createStationStorage(app, device());
+    await store.load();
+    store.saveLocal(station("1200", 160));
+    expect(await store.sync()).toBe("cloud");
+    const old = JSON.parse(cloud.get("foodcost_station_v4")).revision;
+    lose = true;
+    store.saveLocal(station("1600", 160));
+    expect(await store.sync()).toBe("cloud");
+    expect([...cloud.keys()].some(key => key.includes(old))).toBe(false);
+    expect((await createStationStorage(telegram(cloud), device()).load()).data.price).toBe("1600");
+  });
+
+  it("после перезапуска продолжает свой отложенный черновик поверх уже принятой копии", async () => {
+    const cloud = new Map();
+    const local = device();
+    let lost = false;
+    let readBlocked = false;
+    const app = telegram(cloud, { fail: (action, key) => {
+      if (lost && action === "acknowledge" && key === "foodcost_station_v4") {
+        readBlocked = true;
+        return true;
+      }
+      return action === "read" && readBlocked;
+    } });
+    const store = createStationStorage(app, local);
+    await store.load();
+    store.saveLocal(station("1200", 100));
+    expect(await store.sync()).toBe("cloud");
+    lost = true;
+    store.saveLocal(station("1600", 120));
+    expect(await store.sync()).toBe("pending");
+    store.saveLocal(station("1750", 125));
+
+    const restarted = createStationStorage(telegram(cloud), local);
+    expect(await restarted.load()).toMatchObject({ data: { price: "1750" }, status: "pending" });
+    expect(await restarted.sync()).toBe("cloud");
+    expect(await createStationStorage(telegram(cloud), device()).load()).toMatchObject({
+      data: { price: "1750" }, status: "cloud",
+    });
   });
 });

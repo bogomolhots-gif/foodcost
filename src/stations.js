@@ -94,7 +94,7 @@ export function venueComparison(state) {
       foodCost: cost.price > 0 ? r2(cost.fc) : null, margin: cost.price > 0 ? r2(cost.margin) : null,
       flavors: shelf.rows.length, counted: shelf.rows.filter(row => row.counted && !row.invalidCount).length,
       lastClosed: typeof closedAt === "string" ? closedAt.slice(0, 10) : "",
-      demo: !current.seenDemo, preliminary: current.gramSource === "auto" && shelf.openingPricesMissing > 0,
+      demo: !current.seenDemo, preliminary: cost.autoPriceFallback || (current.gramSource === "auto" && shelf.openingPricesMissing > 0),
     };
   });
 }
@@ -105,7 +105,7 @@ export function venueComparisonCsv(venues) {
   const lines = venues.map(venue => [
     invoiceCsvText(venue.name), decimal(venue.cost), decimal(venue.menuPrice), decimal(venue.foodCost), decimal(venue.margin),
     venue.flavors, venue.counted, venue.lastClosed,
-    venue.demo ? "Параметры примера" : venue.preliminary ? "Уточнить цену остатков" : "Текущий расчёт",
+    venue.demo ? "Параметры примера" : venue.preliminary ? "Предварительная цена грамма" : "Текущий расчёт",
   ].join(";"));
   return "\uFEFF" + [header, ...lines].join("\n");
 }

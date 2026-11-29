@@ -584,6 +584,15 @@ it("считает и восстанавливает черновик микса
 });
 
 describe("инвентаризация", () => {
+  it("показывает временную ручную цену до появления цены из приходов", async () => {
+    seed({ gramSource: "auto", manualGram: "7,5" });
+    const { container } = await boot();
+    expect(container.querySelector(".big")).toHaveTextContent("244,5");
+    expect(screen.getByText("Пока берём ручную цену 7,50 ₽/г. Она заменится после прихода или оценки остатка.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Перейти к приходу" }));
+    expect(screen.getByText("Внесите накладные")).toBeVisible();
+  });
+
   it("считает закупку по свежей цене, показывает целые пачки и переносит фасовку в новый период", async () => {
     seed({ purchaseDays: "42", inv: { Sebero: { start: "0", end: "400" } }, arrivals: [
       { id: "latest", name: "Sebero", grams: "100", price: "1200", packG: "50" },

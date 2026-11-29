@@ -27,7 +27,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "16 · 29 ноября 2026";
+const APP_VERSION = "17 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1" };
 
@@ -434,7 +434,7 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
         <Section title="Сравнение заведений">
           {overview.map(venue => <article key={venue.id} className="row block venue-summary">
             <h3>{venue.name}</h3>
-            {(venue.demo || venue.preliminary) && <p className="venue-summary-note">{venue.demo ? "Параметры примера" : "Цена остатков требует уточнения"}</p>}
+            {(venue.demo || venue.preliminary) && <p className="venue-summary-note">{venue.demo ? "Параметры примера" : "Предварительная цена грамма"}</p>}
             <dl>
               <div><dt>Себестоимость чаши</dt><dd>{f(venue.cost, 1)} ₽</dd></div>
               <div><dt>Цена в меню</dt><dd>{venue.menuPrice === null ? "—" : `${f(venue.menuPrice)} ₽`}</dd></div>
@@ -588,9 +588,7 @@ export default function FoodCost() {
   const shelf = useMemo(() => computeShelf(d), [d]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
   const autoPriceNote = shelf.pricedUsedG > 0 ? "Цена грамма по учтённой реализации на шаге 2."
-    : shelf.pricedAvailableG > 0 ? "Средняя цена грамма с учётом начального остатка и поставок."
-      : shelf.openingPricesMissing ? "Пока используется ручная цена грамма. Начальные цены можно внести в остатках."
-        : "Внесите поставки или впишите цену грамма вручную.";
+    : shelf.pricedAvailableG > 0 ? "Средняя цена грамма с учётом начального остатка и поставок." : undefined;
   const invoices = useMemo(() => {
     const totals = new Map();
     for (const row of d.arrivals) {
@@ -815,6 +813,7 @@ export default function FoodCost() {
       ``,
       `Себестоимость кальяна: ${f(c.total, 1)} ₽`,
       d.gramSource === "auto" && shelf.openingPricesMissing ? `Расчёт предварительный. Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : ``,
+      c.autoPriceFallback ? `До первой учтённой цены используется ручная цена грамма.` : ``,
       `  табак ${f(c.tobacco, 1)} · уголь ${f(c.coal, 1)} · чаши ${f(c.bowls, 2)} · расходники ${f(c.supplies, 2)}`,
       `Цена грамма: ${f(c.avgGram, 2)} ₽ · в чашу ${f(c.gramsPerBowl)} г`,
       c.price > 0 ? `Цена ${f(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${f(c.margin, 1)} ₽` : `Цена не задана`,
@@ -1481,11 +1480,16 @@ export default function FoodCost() {
                 <div className="row alert" role="status">Расчёт предварительный. Для {shelf.openingPricesMissing} позиций нужна цена начального остатка.</div>
                 <Tap onClick={() => go("inv")}>Уточнить цены остатков</Tap>
               </>}
+              {c.autoPriceFallback && shelf.openingPricesMissing === 0 && <>
+                <div className="row alert" role="status">Пока берём ручную цену {f(c.avgGram, 2)} ₽/г. Она заменится после прихода или оценки остатка.</div>
+                <Tap onClick={() => go("stock")}>Перейти к приходу</Tap>
+              </>}
               <Pick label="Цена грамма" value={d.gramSource} onChange={(v) => set({ gramSource: v })}
                 options={[["manual", "Вписываю сам"], ["auto", "Считать из таблицы"]]} />
               {d.gramSource === "manual"
                 ? <Field label="Сколько стоит грамм" unit="₽" value={d.manualGram} onChange={(v) => set({ manualGram: v })} />
-                : <Field label="Сколько стоит грамм" hint="посчитано автоматически" unit="₽" value={f(c.avgGram, 2)} readOnly />}
+                : <Field label="Сколько стоит грамм" hint={c.autoPriceFallback ? "временная ручная цена" : "посчитано автоматически"}
+                  unit="₽" value={f(c.avgGram, 2)} readOnly />}
               <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl} onChange={(v) => set({ gramsPerBowl: v })} />
               <Stat label="Табак на кальян" note={`${f(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`}
                 value={`${f(c.tobacco, 1)} ₽`} strong />

@@ -155,9 +155,10 @@ export function computeCost(d, shelf) {
   const hookahs = Math.max(n(d.hookahs), 1);
   const gramsPerBowl = n(d.gramsPerBowl);
 
-  const avgAuto = shelf.pricedUsedG > 0 ? shelf.avgSold : shelf.pricedAvailableG > 0 ? shelf.avgAvailable
-    : shelf.openingPricesMissing ? n(d.manualGram) : 0;
-  const avgGram = d.gramSource === "auto" ? avgAuto : n(d.manualGram);
+  const hasAutomaticPrice = shelf.pricedUsedG > 0 || shelf.pricedAvailableG > 0;
+  const autoPriceFallback = d.gramSource === "auto" && !hasAutomaticPrice;
+  const avgAuto = shelf.pricedUsedG > 0 ? shelf.avgSold : shelf.avgAvailable;
+  const avgGram = d.gramSource === "auto" && hasAutomaticPrice ? avgAuto : n(d.manualGram);
 
   const coalUnit = d.coalMode === "box"
     ? (n(d.boxCoals) > 0 ? n(d.boxPrice) / n(d.boxCoals) : 0)
@@ -189,7 +190,7 @@ export function computeCost(d, shelf) {
   const deltaG = factGrams > 0 ? factGrams - gramsPerBowl : 0;
 
   return {
-    hookahs, gramsPerBowl, avgGram, avgAuto, coalUnit, bowlUnit,
+    hookahs, gramsPerBowl, avgGram, avgAuto, autoPriceFallback, coalUnit, bowlUnit,
     bowlsPlanned, breakMonthly, bowlsMonthly, suppliesMonthly,
     tobacco, coal, bowls, supplies, total,
     price,
