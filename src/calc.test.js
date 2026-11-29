@@ -50,6 +50,25 @@ describe("значения по умолчанию", () => {
 /* ═══════════════════ 2. Цена грамма ═══════════════════ */
 
 describe("цена грамма", () => {
+  it("берёт цену прихода как оценку для неизвестной цены начального остатка", () => {
+    const inputs = { gramSource: "auto", inv: { Mint: { start: "200", end: "150" } },
+      arrivals: [{ name: "Mint", grams: "100", price: "1000" }] };
+    const estimate = both(inputs);
+    expect(estimate.shelf.rows[0].perG).toBe(10);
+    expect(estimate.shelf.openingPricesMissing).toBe(1);
+    expect(estimate.c.avgGram).toBe(10);
+    const exact = both({ ...inputs, prices: { Mint: "6" } });
+    expect(exact.c.avgGram).toBeCloseTo(22 / 3, 8);
+    expect(exact.shelf.openingPricesMissing).toBe(0);
+  });
+
+  it("показывает покрытие цены вместо бесплатного табака по строкам без цены", () => {
+    const { c, shelf } = both({ gramSource: "auto", manualGram: "9", inv: { Mint: { start: "200", end: "150" } } });
+    expect(shelf.usedG).toBe(50);
+    expect(shelf.pricedUsedG).toBe(0);
+    expect(c.avgGram).toBe(9);
+  });
+
   it("разделяет одинаковые названия разных брендов без распределения старого остатка наугад", () => {
     const { shelf } = both({
       arrivals: [

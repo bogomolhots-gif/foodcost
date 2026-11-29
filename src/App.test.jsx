@@ -559,6 +559,20 @@ const TWO_FLAVORS = {
 };
 
 describe("инвентаризация", () => {
+  it("позволяет уточнить цену начального остатка и получить точный расчёт", async () => {
+    seed({ gramSource: "auto", inv: { Mint: { start: "200", end: "150" } },
+      arrivals: [{ id: "a1", name: "Mint", grams: "100", price: "1000" }] });
+    const { container } = await boot();
+    await screen.findByText(/Расчёт предварительный/);
+    expect(container.querySelector(".big")).toHaveTextContent("304,5");
+    fireEvent.click(screen.getByRole("button", { name: "Уточнить цены остатков" }));
+    fireEvent.click(screen.getByRole("button", { name: "Цена на начало периода · Mint" }));
+    fireEvent.change(fieldByLabel("Цена начального остатка"), { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+    expect(screen.queryByText(/Расчёт предварительный/)).toBeNull();
+    expect(container.querySelector(".big")).toHaveTextContent("240,5");
+  });
+
   it("показывает полку частями и находит позиции за пределами первой страницы", async () => {
     seed({ arrivals: Array.from({ length: 1000 }, (_, i) => ({ id: String(i), name: `Аромат ${String(i).padStart(3, '0')}`,
       brand: "Тест", grams: "100", price: "800" })) });

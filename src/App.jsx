@@ -25,7 +25,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "9 · 29 ноября 2026";
+const APP_VERSION = "10 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 
 /* ── формат ────────────────────────────────────────────── */
@@ -414,6 +414,7 @@ export default function FoodCost() {
   const [metric, setMetric] = useState("total");
   const [shelfQuery, setShelfQuery] = useState("");
   const [shelfLimit, setShelfLimit] = useState(STOCK_PAGE_SIZE);
+  const [openingPriceKey, setOpeningPriceKey] = useState(null);
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
@@ -455,6 +456,10 @@ export default function FoodCost() {
 
   const shelf = useMemo(() => computeShelf(d), [d]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const autoPriceNote = shelf.pricedUsedG > 0 ? "Цена грамма по учтённой реализации на шаге 2."
+    : shelf.pricedAvailableG > 0 ? "Средняя цена грамма с учётом начального остатка и поставок."
+      : shelf.openingPricesMissing ? "Пока используется ручная цена грамма. Начальные цены можно внести в остатках."
+        : "Внесите поставки или впишите цену грамма вручную.";
   const invoices = useMemo(() => {
     const totals = new Map();
     for (const row of d.arrivals) {
@@ -530,11 +535,10 @@ export default function FoodCost() {
   const sessionG = sessionRows.reduce((t, a) => t + n(a.grams), 0);
   const sessionRub = sessionRows.reduce((t, a) => t + n(a.price), 0);
 
-  const setInv = (row, field, value) => setD((p) => {
-    const inv = { ...p.inv, [row.key]: { ...p.inv[row.inventoryKey], ...p.inv[row.key], [field]: value } };
-    const previousPrice = p.prices[row.inventoryKey];
-    const prices = row.key !== row.inventoryKey && previousPrice !== undefined && p.prices[row.key] === undefined
-      ? { ...p.prices, [row.key]: previousPrice } : { ...p.prices };
+  const updateInventory = (row, quantities, openingPrice) => setD((p) => {
+    const inv = { ...p.inv, [row.key]: { ...p.inv[row.inventoryKey], ...p.inv[row.key], ...quantities } };
+    const price = openingPrice ?? p.prices[row.key] ?? p.prices[row.inventoryKey];
+    const prices = { ...p.prices, ...(price === undefined ? {} : { [row.key]: price }) };
     if (row.key !== row.inventoryKey) {
       delete inv[row.inventoryKey];
       delete prices[row.inventoryKey];
@@ -545,10 +549,11 @@ export default function FoodCost() {
   const closePeriod = async () => {
     if (shelf.hasNegative) return;
     const missing = shelf.rows.filter(row => !row.counted).length;
-    const note = missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "";
+    const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
+      (shelf.openingPricesMissing ? ` Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : "");
     if (!(await ask("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся." + note))) return;
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
-    const prices = Object.fromEntries(shelf.rows.filter(r => r.perG > 0).map(r => [r.key, String(r.perG)]));
+    const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const snap = {
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
@@ -662,6 +667,7 @@ export default function FoodCost() {
       d.profile ? `${d.profile.venue} · ${d.profile.role} · ${d.profile.name}` : ``,
       ``,
       `Себестоимость кальяна: ${f(c.total, 1)} ₽`,
+      d.gramSource === "auto" && shelf.openingPricesMissing ? `Расчёт предварительный. Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : ``,
       `  табак ${f(c.tobacco, 1)} · уголь ${f(c.coal, 1)} · чаши ${f(c.bowls, 2)} · расходники ${f(c.supplies, 2)}`,
       `Цена грамма: ${f(c.avgGram, 2)} ₽ · в чашу ${f(c.gramsPerBowl)} г`,
       c.price > 0 ? `Цена ${f(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${f(c.margin, 1)} ₽` : `Цена не задана`,
@@ -684,8 +690,8 @@ export default function FoodCost() {
     const dec = (x, k = Number.isInteger(x) ? 0 : 2) => f(x, k).replace(/\s/g, "");
     const lines = shelf.rows.map((r) => [
       invoiceCsvText(r.name), invoiceCsvText(r.brand), dec(r.inG), dec(r.inRub), dec(r.startG),
-      r.counted ? dec(r.endG) : "", r.counted && !r.invalidCount ? dec(r.used) : "", dec(r.perG, 2),
-      r.counted && !r.invalidCount ? dec(r.usedRub) : "",
+      r.counted ? dec(r.endG) : "", r.counted && !r.invalidCount ? dec(r.used) : "", r.hasPrice ? dec(r.perG, 2) : "",
+      r.counted && !r.invalidCount && r.hasPrice ? dec(r.usedRub) : "",
       r.daysLeft === null ? "" : dec(r.daysLeft, 0),
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
@@ -1101,7 +1107,7 @@ export default function FoodCost() {
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.name}</b>
                         <small>{r.brand ? r.brand + " · " : ""}на полке {f(r.stockNow)} г</small></span>
-                      <span className="out two"><b>{f(r.perG, 2)} ₽/г</b>
+                      <span className="out two"><b>{r.hasPrice ? `${f(r.perG, 2)} ₽/г` : "Цена требуется"}</b>
                         <small>пришло {f(r.inG)} г</small></span>
                     </div>
                   ))}
@@ -1153,12 +1159,18 @@ export default function FoodCost() {
                     <span className="pair"><em>было</em><em>осталось</em></span></div>
                   {!inventoryRows.length && <div className="empty">По этому запросу ничего не найдено.</div>}
                   {inventoryRows.slice(0, shelfLimit).map((r) => (
-                    <div className="row" key={r.key}>
+                    <React.Fragment key={r.key}>
+                    <div className="row">
                       <span className="lb two"><b>{r.name}</b>
                         {r.label !== r.name && <small>{r.brand || "Бренд не указан"}</small>}
                         <small className={r.invalidCount ? "warn" : ""}>
                           {r.invalidCount ? "Проверьте вес" : r.counted ? `пришло ${f(r.inG)} г · ушло ${f(r.used)} г`
                             : `пришло ${f(r.inG)} г · впишите остаток`}</small>
+                        {r.startG > 0 && <button className="mini" aria-expanded={openingPriceKey === r.key}
+                          aria-label={`Цена на начало периода · ${r.label}`}
+                          onClick={() => setOpeningPriceKey(current => current === r.key ? null : r.key)}>
+                          {r.missingOpeningPrice ? "Указать цену остатка" : "Цена начального остатка"}
+                        </button>}
                         {r.inG === 0 && (
                           <button className="mini" onClick={() => setD((p) => {
                             const inv = { ...p.inv }, prices = { ...p.prices };
@@ -1170,12 +1182,16 @@ export default function FoodCost() {
                       <span className="pair">
                         <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: было`}
                           aria-invalid={r.startG < 0 || undefined} value={r.startValue}
-                          onChange={(e) => setInv(r, "start", e.target.value)} />
+                          onChange={(e) => updateInventory(r, { start: e.target.value })} />
                         <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: осталось`}
                           aria-invalid={r.invalidCount || undefined} value={r.endValue}
-                          onChange={(e) => setInv(r, "end", e.target.value)} />
+                          onChange={(e) => updateInventory(r, { end: e.target.value })} />
                       </span>
                     </div>
+                    {openingPriceKey === r.key && r.startG > 0 &&
+                      <Field label="Цена начального остатка" hint={r.label} unit="₽/г" value={r.openingPrice}
+                        onChange={value => updateInventory(r, {}, value)} />}
+                    </React.Fragment>
                   ))}
                   {inventoryRows.length > shelfLimit && <>
                     <Stat label="Показано позиций" value={`${f(shelfLimit)} из ${f(inventoryRows.length)}`} />
@@ -1206,9 +1222,10 @@ export default function FoodCost() {
                     </div>
                   ))}
                   <Stat label="Всего ушло табака" value={`${f(shelf.usedG)} г`} />
-                  <Stat label="В деньгах" value={`${f(shelf.usedRub)} ₽`} />
-                  <Stat label="Грамм по реализации" note="деньги ÷ граммы — эта цифра идёт в расчёт чаши"
-                    value={`${f(shelf.avgSold, 2)} ₽`} strong />
+                  <Stat label="В деньгах" note={shelf.pricedUsedG < shelf.usedG ? "Сумма по позициям с известной или оценочной ценой" : undefined}
+                    value={shelf.pricedUsedG > 0 ? `${f(shelf.usedRub)} ₽` : "—"} />
+                  <Stat label="Грамм по реализации" note="По учтённой стоимости и весу"
+                    value={shelf.pricedUsedG > 0 ? `${f(shelf.avgSold, 2)} ₽` : "—"} strong />
                 </Section>
 
                 <Section title="Сколько реально кладёте в чашу"
@@ -1275,10 +1292,12 @@ export default function FoodCost() {
 
             <Section title="Табак"
               footer={d.gramSource === "auto"
-                ? (shelf.usedG > 0 ? "Цена грамма по проверенной реализации на шаге 2."
-                  : shelf.rows.length > 0 ? "Средняя цена грамма с учётом начального остатка и поставок."
-                    : "Данных нет. Внесите поставки или впишите цену грамма вручную.")
+                ? autoPriceNote
                 : "Если не знаете цифру — внесите поставки на шаге 1 и переключите на «Считать из таблицы»."}>
+              {d.gramSource === "auto" && shelf.openingPricesMissing > 0 && <>
+                <div className="row alert" role="status">Расчёт предварительный. Для {shelf.openingPricesMissing} позиций нужна цена начального остатка.</div>
+                <Tap onClick={() => go("inv")}>Уточнить цены остатков</Tap>
+              </>}
               <Pick label="Цена грамма" value={d.gramSource} onChange={(v) => set({ gramSource: v })}
                 options={[["manual", "Вписываю сам"], ["auto", "Считать из таблицы"]]} />
               {d.gramSource === "manual"

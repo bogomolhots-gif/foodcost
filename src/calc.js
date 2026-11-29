@@ -63,10 +63,15 @@ export function computeShelf(d) {
 
   const rows = [...groups.values()].map((a) => {
     const iv = inventory[a.inventoryKey] || {};
-    const prevPrice = n((d.prices || {})[a.inventoryKey]);
+    const openingPrice = String((d.prices || {})[a.inventoryKey] ?? "");
+    const priceDecimal = openingPrice.replace(/\s/g, "").replace(",", ".");
+    const validPrice = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(priceDecimal) && Number.isFinite(Number(priceDecimal));
     const startG = n(iv.start);
     const endG = n(iv.end);
     const counted = filled(iv.end);
+    const missingOpeningPrice = startG > 0 && !validPrice;
+    const hasPrice = validPrice || a.g > 0;
+    const prevPrice = validPrice ? Number(priceDecimal) : a.g > 0 ? a.rub / a.g : 0;
 
     const baseG = startG + a.g;
     const baseRub = startG * prevPrice + a.rub;
@@ -83,6 +88,7 @@ export function computeShelf(d) {
       label: ambiguous ? `${a.name} · ${a.brand || "Бренд не указан"}` : a.name,
       inG: a.g, inRub: a.rub, startG, endG, counted, invalidCount,
       startValue: iv.start ?? "", endValue: iv.end ?? "", baseG, baseRub,
+      openingPrice, missingOpeningPrice, hasPrice,
       perG, used, usedRub: used * perG,
       stockNow, stockRub: stockNow * perG,
       perDay,
@@ -96,9 +102,10 @@ export function computeShelf(d) {
   const countedRows = rows.filter((r) => r.counted && !r.invalidCount);
   const usedG = countedRows.reduce((s, r) => s + r.used, 0);
   const usedRub = countedRows.reduce((s, r) => s + r.usedRub, 0);
+  const pricedUsedG = countedRows.filter(row => row.hasPrice).reduce((sum, row) => sum + row.used, 0);
   const inG = rows.reduce((s, r) => s + r.inG, 0);
   const inRub = rows.reduce((s, r) => s + r.inRub, 0);
-  const availableG = rows.reduce((s, r) => s + r.baseG, 0);
+  const availableG = rows.filter(row => row.hasPrice).reduce((sum, row) => sum + row.baseG, 0);
   const availableRub = rows.reduce((s, r) => s + r.baseRub, 0);
 
   return {
@@ -109,7 +116,9 @@ export function computeShelf(d) {
     stockG: rows.reduce((s, r) => s + r.stockNow, 0),
     stockRub: rows.reduce((s, r) => s + r.stockRub, 0),
     usedG, usedRub,
-    avgSold: usedG > 0 ? usedRub / usedG : 0,
+    pricedUsedG, pricedAvailableG: availableG,
+    openingPricesMissing: rows.filter(row => row.missingOpeningPrice).length,
+    avgSold: pricedUsedG > 0 ? usedRub / pricedUsedG : 0,
     avgStock: inG > 0 ? inRub / inG : 0,
     avgAvailable: availableG > 0 ? availableRub / availableG : 0,
     purchaseDays,
@@ -122,7 +131,8 @@ export function computeCost(d, shelf) {
   const hookahs = Math.max(n(d.hookahs), 1);
   const gramsPerBowl = n(d.gramsPerBowl);
 
-  const avgAuto = shelf.usedG > 0 ? shelf.avgSold : shelf.avgAvailable;
+  const avgAuto = shelf.pricedUsedG > 0 ? shelf.avgSold : shelf.pricedAvailableG > 0 ? shelf.avgAvailable
+    : shelf.openingPricesMissing ? n(d.manualGram) : 0;
   const avgGram = d.gramSource === "auto" ? avgAuto : n(d.manualGram);
 
   const coalUnit = d.coalMode === "box"
