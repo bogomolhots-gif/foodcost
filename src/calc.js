@@ -215,7 +215,10 @@ export function computeCost(d, shelf) {
 }
 
 export function computeMixQuote(parts, shelf, cost) {
-  const products = new Map(shelf.rows.map((item) => [item.key, item]));
+  return priceRecipe(parts, new Map(shelf.rows.map(item => [item.key, item])), cost);
+}
+
+export function priceRecipe(parts, products, cost) {
   const lines = parts.map((part) => {
     const product = products.get(part.key);
     const weight = nonnegativeDecimal(part.grams);
@@ -250,7 +253,7 @@ export const DEFAULTS = {
     { id: "s2", name: "Ершики", cost: "1000" },
   ],
   price: "900", targetFoodCost: "30",
-  mixQuote: [],
+  mixQuote: [], menuRecipes: [],
   seenDemo: false,
   history: [],            // закрытые периоды, свежие сверху
   periodUndo: null,        // данные последнего закрытия до начала нового учёта

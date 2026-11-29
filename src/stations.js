@@ -1,6 +1,7 @@
 import { computeCost, computeShelf, DEFAULTS, r2 } from "./calc.js";
 import { invoiceCsvText } from "./invoice.js";
 import { collectSupplierPrices } from "./supplier-prices.js";
+import { readMenuRecipes } from "./menu.js";
 
 export const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs"];
 
@@ -55,6 +56,7 @@ function readVenueData(raw) {
     } : null;
   data.mixQuote = rowsOf(data.mixQuote) ? data.mixQuote.filter(part => typeof part.key === "string" &&
     typeof part.label === "string" && typeof part.grams === "string") : [];
+  data.menuRecipes = readMenuRecipes(data.menuRecipes);
   return data;
 }
 

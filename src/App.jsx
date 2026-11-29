@@ -7,6 +7,7 @@ import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, resto
 import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { readMixRecipe } from "./recipe-paste.js";
+import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -28,7 +29,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "25 · 29 ноября 2026";
+const APP_VERSION = "26 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -397,12 +398,77 @@ function mixFlavorLabel(row) {
   return row.brand ? `${row.brand} · ${row.name}` : row.name;
 }
 
-function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
+function MenuFields({ initial = {}, usedNames, onSave, onClose, submit }) {
+  const [name, setName] = useState(initial.name ?? "");
+  const [price, setPrice] = useState(initial.price ?? "");
+  const duplicate = usedNames.has(menuNameKey(name));
+  const roundedPrice = r2(nonnegativeDecimal(price));
+  const valid = !!menuNameKey(name) && !duplicate && (!price.trim() || (Number.isFinite(roundedPrice) && roundedPrice > 0));
+  return <form onSubmit={event => { event.preventDefault(); if (valid) onSave({ name, price }); }}>
+    <Text label="Название чаши" value={name} maxLength={60} placeholder="Например, Тёплый вечер" onChange={setName} />
+    <Field label="Цена продажи" unit="₽" value={price} placeholder="Необязательно" onChange={setPrice} />
+    {duplicate && <div className="row alert" role="status">Чаша с таким названием уже есть</div>}
+    <button type="submit" className="row tap" disabled={!valid}>{submit}</button>
+    <Tap tone="sub" onClick={onClose}>Отменить</Tap>
+  </form>;
+}
+
+function RecipeMenu({ entries, shelf, cost, onChange, onRemove }) {
+  const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [editing, setEditing] = useState(false);
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(SUMMARY_PAGE_SIZE);
+  const priced = useMemo(() => open ? computeMenuRecipes(entries, shelf, cost) : [], [entries, shelf, cost, open]);
+  const chosen = priced.find(row => row.id === selected);
+  const search = menuNameKey(query);
+  const matching = search ? priced.filter(row => menuNameKey(row.name).includes(search)) : priced;
+  const select = id => { setSelected(id); setEditing(false); };
+  return <Section>
+    <Tap onClick={() => { setOpen(value => !value); select(null); }}>
+      {open ? "Свернуть меню" : `Меню чаш · ${entries.length}`}
+    </Tap>
+    {open && (chosen ? <>
+      <div className="row recipe-menu-title"><strong>{chosen.name}</strong></div>
+      {chosen.lines.map(line => <Stat key={line.key} label={line.label} value={`${weight(line.weight)} г`}
+        note={line.missing ? "Позиции нет на полке" : line.price === null ? "Нужна цена остатка" : undefined} />)}
+      <Stat label="Себестоимость чаши" note="Табак, уголь, чаши и расходники" strong
+        value={chosen.cost === null ? "Цена нужна" : `${f(chosen.cost, 2)} ₽`} />
+      {chosen.menuPrice !== null && <Stat label="Цена продажи" value={`${f(chosen.menuPrice, 2)} ₽`} />}
+      {chosen.remaining !== null && <Stat label="Остаётся после себестоимости" value={`${f(chosen.remaining, 2)} ₽`}
+        tone={chosen.remaining < 0 ? "warn" : undefined} />}
+      {chosen.foodCost !== null && <Stat label="Food cost" value={`${f(chosen.foodCost, 1)}%`} />}
+      {chosen.targetPrice !== null && <Stat label={`Цена при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(chosen.targetPrice)} ₽`} />}
+      {editing ? <MenuFields initial={chosen} submit="Сохранить изменения"
+        usedNames={new Set(entries.filter(row => row.id !== chosen.id).map(row => menuNameKey(row.name)))}
+        onSave={fields => { if (onChange(fields, chosen.id)) setEditing(false); }} onClose={() => setEditing(false)} />
+        : <Tap onClick={() => setEditing(true)}>Изменить название и цену</Tap>}
+      <Tap tone="red" onClick={() => onRemove(chosen)}>Убрать из меню</Tap>
+      <Tap tone="sub" onClick={() => select(null)}>Вернуться к списку чаш</Tap>
+    </> : <>
+      {entries.length > SUMMARY_PAGE_SIZE && <Text label="Найти чашу" value={query} placeholder="Название"
+        onChange={value => { setQuery(value); setLimit(SUMMARY_PAGE_SIZE); }} />}
+      {matching.slice(0, limit).map(row => <button type="button" key={row.id} className="row tap quote-choice"
+        aria-label={`Открыть чашу ${row.name}`} onClick={() => select(row.id)}>
+        <span className="lb two"><strong>{row.name}</strong><small>{weight(row.grams)} г</small></span>
+        <span className="out">{row.cost === null ? "Цена нужна" : `${f(row.cost, 2)} ₽`}</span>
+      </button>)}
+      {!matching.length && <div className="empty">С таким названием чаш нет</div>}
+      {matching.length > limit && <Tap onClick={() => setLimit(current => current + SUMMARY_PAGE_SIZE)}>
+        Ещё чаши · {Math.min(matching.length - limit, SUMMARY_PAGE_SIZE)}
+      </Tap>}
+    </>)}
+  </Section>;
+}
+
+function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onArrival }) {
   const [expanded, setExpanded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasted, setPasted] = useState("");
+  const [addingToMenu, setAddingToMenu] = useState(false);
+  const [menuNotice, setMenuNotice] = useState("");
   if (!expanded) return <Section><Tap onClick={() => setExpanded(true)}>Себестоимость микса</Tap></Section>;
 
   const quote = computeMixQuote(draft, shelf, cost);
@@ -483,7 +549,15 @@ function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
         {quote.foodCost !== null && <Stat label={`Food cost при цене ${f(cost.price)} ₽`} value={`${f(quote.foodCost, 1)} %`} />}
         {quote.targetPrice !== null && <Stat label={`Цена в меню при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(quote.targetPrice)} ₽`} />}
       </> : quote.lines.length > 0 && <div className="empty" role="status">Для расчёта укажите вес и цену каждого аромата.</div>}
-      <Tap tone="sub" onClick={() => { setPickerOpen(false); setSearch(""); closePaste(); setExpanded(false); }}>Свернуть расчёт микса</Tap>
+      {quote.lines.length > 0 && quote.lines.every(line => line.weight > 0) && (addingToMenu ?
+        <MenuFields initial={{ price: cost.price > 0 ? String(cost.price) : "" }} submit="Сохранить чашу"
+          usedNames={new Set(menu.map(row => menuNameKey(row.name)))} onClose={() => setAddingToMenu(false)}
+          onSave={fields => { if (onMenuAdd(fields)) { setAddingToMenu(false); setMenuNotice("Чаша сохранена в меню"); } }} />
+        : <Tap onClick={() => { setMenuNotice(""); setAddingToMenu(true); }}>Сохранить чашу в меню</Tap>)}
+      {menuNotice && <div className="row" role="status">{menuNotice}</div>}
+      <Tap tone="sub" onClick={() => { setPickerOpen(false); setSearch(""); closePaste(); setAddingToMenu(false); setMenuNotice(""); setExpanded(false); }}>
+        Свернуть расчёт микса
+      </Tap>
     </Section>
   );
 }
@@ -736,6 +810,24 @@ export default function FoodCost() {
   const supplierPrices = useMemo(() => collectSupplierPrices(d.supplierPrices, d.arrivals, d.invoices),
     [d.supplierPrices, d.arrivals, d.invoices]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
+  const saveMenuRecipe = (fields, id) => {
+    const previous = id ? menu.find(row => row.id === id) : null;
+    const entry = menuRecipe({ ...fields, id: id ?? uniqueId(), parts: previous?.parts ?? d.mixQuote });
+    if (!entry || (id && !previous) || menu.some(row => row.id !== id && menuNameKey(row.name) === menuNameKey(entry.name))) return false;
+    setD(current => {
+      if (current.venueId !== d.venueId) return current;
+      const rows = readMenuRecipes(current.menuRecipes);
+      if (rows.some(row => row.id !== id && menuNameKey(row.name) === menuNameKey(entry.name))) return current;
+      return { ...current, menuRecipes: id ? rows.map(row => row.id === id ? entry : row) : [entry, ...rows] };
+    });
+    return true;
+  };
+  const removeMenuRecipe = async (entry) => {
+    if (!(await ask(`Убрать чашу «${entry.name}» из меню?`))) return;
+    setD(current => current.venueId === d.venueId
+      ? { ...current, menuRecipes: readMenuRecipes(current.menuRecipes).filter(row => row.id !== entry.id) } : current);
+  };
   const autoPriceNote = shelf.pricedUsedG > 0 ? "Цена грамма по учтённой реализации на шаге 2."
     : shelf.pricedAvailableG > 0 ? "Средняя цена грамма с учётом начального остатка и поставок." : undefined;
   const invoices = useMemo(() => {
@@ -1787,8 +1879,10 @@ export default function FoodCost() {
                 value={`${f(c.tobacco, 1)} ₽`} strong />
             </Section>
 
-            <MixQuote draft={d.mixQuote} shelf={shelf} cost={c} onChange={mixQuote => set({ mixQuote })}
-              onStock={() => go("inv")} onArrival={() => go("stock")} />
+            <MixQuote key={d.venueId} draft={d.mixQuote} shelf={shelf} cost={c} onChange={mixQuote => set({ mixQuote })}
+              menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
+            {menu.length > 0 && <RecipeMenu key={d.venueId} entries={menu} shelf={shelf} cost={c}
+              onChange={saveMenuRecipe} onRemove={removeMenuRecipe} />}
 
             <Section title="Уголь">
               <Pick label="Знаю цену" value={d.coalMode} onChange={(v) => set({ coalMode: v })}
@@ -2295,7 +2389,8 @@ const CSS = `
 .quote-paste textarea { display:block; width:100%; min-height:96px; margin-top:8px; padding:10px;
   border:0; border-radius:10px; background:var(--fill); resize:vertical; }
 .quote-choice { justify-content:space-between; overflow-wrap:anywhere; }
-.quote-choice span { flex:none; }
+.quote-choice > span:not(.lb) { flex:none; }
+.recipe-menu-title, .quote-choice .lb { overflow-wrap:anywhere; }
 .empty { padding:20px 16px; text-align:center; font-size:15px; color:var(--sec); line-height:1.5; }
 
 .bar { display:block; padding:11px 16px; }
