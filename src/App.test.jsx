@@ -226,7 +226,7 @@ describe("импорт накладной .xlsx", () => {
 
     const selName = fieldByLabel("Название");
     const selQty = fieldByLabel("Вес или количество");
-    const selSum = fieldByLabel("Сумма по строке");
+    const selSum = fieldByLabel("Сумма или цена");
     expect(selName.options[selName.selectedIndex].text).toBe("Наименование товара");
     expect(selQty.options[selQty.selectedIndex].text).toBe("Кол-во, шт");
 
@@ -234,7 +234,7 @@ describe("импорт накладной .xlsx", () => {
     expect(selSum.options[selSum.selectedIndex].text).toBe("Сумма, ₽");
   });
 
-  it("по умолчанию сумма накладной сходится с итогом — 13 200 ₽", async () => {
+  it("по умолчанию учитывает вес пачек из названий и итог накладной", async () => {
     seed();
     const { container } = await boot();
     fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
@@ -242,7 +242,7 @@ describe("импорт накладной .xlsx", () => {
     await screen.findByText("Что в каких колонках");
     fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
     await screen.findByText(/Нашлось позиций: 8/);
-    expect(previewTotals(container).rub).toBe(13200);
+    expect(previewTotals(container)).toMatchObject({ rub: 13200, grams: 5100 });
   });
 
   it("если руками выбрать «Сумма, ₽» — получается 13 200 ₽", async () => {
@@ -252,7 +252,7 @@ describe("импорт накладной .xlsx", () => {
     upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
     await screen.findByText("Что в каких колонках");
 
-    const selSum = fieldByLabel("Сумма по строке");
+    const selSum = fieldByLabel("Сумма или цена");
     const opt = [...selSum.options].find((o) => o.text === "Сумма, ₽");
     fireEvent.change(selSum, { target: { value: opt.value } });
 
@@ -267,7 +267,7 @@ describe("импорт накладной .xlsx", () => {
     fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
     upload(container, ".xlsx,.xls,.csv", fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));
     await screen.findByText("Что в каких колонках");
-    const selSum = fieldByLabel("Сумма по строке");
+    const selSum = fieldByLabel("Сумма или цена");
     fireEvent.change(selSum, { target: { value: [...selSum.options].find((o) => o.text === "Сумма, ₽").value } });
     fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
     await screen.findByText(/Нашлось позиций: 8/);
@@ -288,20 +288,14 @@ describe("импорт накладной .xlsx", () => {
     expect(screen.getByText(/Нужен \.xlsx, \.xls или \.csv/)).toBeTruthy();
   });
 
-  /* Фиксируем фактическое поведение: SheetJS разбирает произвольные байты
-     как CSV из одной ячейки, поэтому ошибка вылезает не сразу, а на шаге
-     «Показать, что получилось». Белого экрана нет, но текст ошибки уводит
-     не туда — про колонки, хотя дело в файле. */
-  it("случайный мусор доезжает до экрана колонок и падает только на втором шаге", async () => {
+  it("показывает ошибку файла до выбора колонок, если в нём нет таблицы", async () => {
     seed();
     const { container } = await boot();
     fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
     upload(container, ".xlsx,.xls,.csv", new File([new Uint8Array([1, 2, 3, 4])], "junk.xlsx", { type: "application/octet-stream" }));
 
-    await screen.findByText("Что в каких колонках");
-    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
     await screen.findByText("Не вышло");
-    expect(screen.getByText(/не нашлось строк с названием, весом и суммой/)).toBeTruthy();
+    expect(screen.getByText(/Нужен \.xlsx, \.xls или \.csv/)).toBeTruthy();
   });
 });
 
@@ -358,7 +352,7 @@ describe("импорт накладной .pdf", () => {
     expect(previewTotals(container).rub).toBe(13200);
   }, 30000);
 
-  it("в PDF «Вес или количество» встаёт на колонку «№», а не на «Кол-во»", async () => {
+  it("в PDF количество берётся из колонки пачек и даёт тот же вес", async () => {
     await withPdfJs();
     seed();
     const { container } = await boot();
@@ -366,7 +360,10 @@ describe("импорт накладной .pdf", () => {
     upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
     await screen.findByText("Что в каких колонках", {}, { timeout: 15000 });
     const selQty = fieldByLabel("Вес или количество");
-    expect(selQty.options[selQty.selectedIndex].text).toBe("№");
+    expect(selQty.options[selQty.selectedIndex].text).toMatch(/Кол-во/);
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText(/Нашлось позиций: 8/);
+    expect(previewTotals(container).grams).toBe(5100);
   }, 30000);
 
   it("PDF без текстового слоя объясняет, что это скан", async () => {

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, computeShelf, computeCost, DEFAULTS } from "./calc.js";
 import { createStationStorage } from "./storage.js";
+import { decodeInvoiceCsv, inferInvoiceColumns, invoicePriceMode, invoiceUnit, previewInvoice } from "./invoice.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -24,7 +25,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "6 · 29 ноября 2026";
+const APP_VERSION = "7 · 29 ноября 2026";
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -86,20 +87,25 @@ function isItemRow(r) {
 
 async function pdfToGrid(file) {
   const lib = await loadPdfJs();
-  const doc = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const doc = await lib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
   const lines = [];
-  for (let p = 1; p <= doc.numPages; p++) {
-    const page = await doc.getPage(p);
-    const tc = await page.getTextContent();
-    const byLine = new Map();
-    tc.items.forEach((it) => {
-      if (!String(it.str).trim()) return;
-      const y = Math.round(it.transform[5]);
-      const arr = byLine.get(y) || [];
-      arr.push({ x: it.transform[4], w: it.width || 0, s: it.str });
-      byLine.set(y, arr);
-    });
-    [...byLine.entries()].sort((a, b) => b[0] - a[0]).forEach(([, items]) => lines.push(splitCells(items)));
+  try {
+    if (doc.numPages > 50) throw new Error("pages");
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p);
+      const tc = await page.getTextContent();
+      const byLine = new Map();
+      tc.items.forEach((it) => {
+        if (!String(it.str).trim()) return;
+        const y = Math.round(it.transform[5]);
+        const arr = byLine.get(y) || [];
+        arr.push({ x: it.transform[4], w: it.width || 0, s: it.str });
+        byLine.set(y, arr);
+      });
+      [...byLine.entries()].sort((a, b) => b[0] - a[0]).forEach(([, items]) => lines.push(splitCells(items)));
+    }
+  } finally {
+    await doc.destroy?.();
   }
 
   const items = lines.filter(isItemRow);
@@ -115,15 +121,7 @@ async function pdfToGrid(file) {
     ? pad(head).map((h, k) => String(h).trim() || `Колонка ${k + 1}`)
     : Array.from({ length: width }, (_, k) => `Колонка ${k + 1}`);
 
-  const first = pad(items[0]);
-  const numCols = first.map((c, k) => (isNum(c) ? k : -1)).filter((k) => k >= 0);
-  return {
-    headers,
-    grid: [headers, ...items.map(pad)],
-    colName: String(first.findIndex((c) => !isNum(c) && letters(c) >= 3)),
-    colQty: String(numCols[0] ?? 1),
-    colSum: String(numCols[numCols.length - 1] ?? width - 1),
-  };
+  return { headers, grid: [headers, ...items.map(pad)] };
 }
 
 /* ── Telegram ──────────────────────────────────────────── */
@@ -530,73 +528,53 @@ export default function FoodCost() {
     go("rep");
   };
 
-  /* ── импорт накладной: Excel / CSV ── */
-  /* Слова идут по убыванию уверенности: «Сумма, ₽» должна побеждать «Цена, ₽»,
-     даже если колонка цены стоит в таблице раньше. */
-  const guess = (headers, words) => {
-    for (const w of words) {
-      const i = headers.findIndex((h) => String(h).toLowerCase().includes(w));
-      if (i >= 0) return String(i);
-    }
-    return "0";
+  const openInvoice = (file, message) => {
+    if (!file) return false;
+    setImp(file.size <= 15_000_000 ? { stage: "loading", msg: message }
+      : { stage: "error", msg: "Максимальный размер файла 15 МБ. Разделите накладную на части." });
+    return file.size <= 15_000_000;
   };
 
+  /* ── импорт накладной: Excel / CSV ── */
   const onExcel = async (file) => {
-    if (!file) return;
-    setImp({ stage: "loading", msg: "Читаю файл…" });
+    if (!openInvoice(file, "Читаю файл…")) return;
     try {
       const [buf, XLSX] = await Promise.all([file.arrayBuffer(), import("xlsx")]);
-      const wb = XLSX.read(buf, { type: "array" });
+      const wb = /\.csv$/i.test(file.name)
+        ? XLSX.read(decodeInvoiceCsv(buf), { type: "string", raw: true })
+        : XLSX.read(buf, { type: "array" });
       const ws = wb.Sheets[wb.SheetNames[0]];
       const grid = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false, defval: "" });
       if (!grid.length) throw new Error("пусто");
-      // строка заголовков — первая, где больше двух непустых ячеек
-      let hi = grid.findIndex((r) => r.filter((x) => String(x).trim()).length >= 3);
-      if (hi < 0) hi = 0;
-      const headers = grid[hi].map((h, i) => String(h).trim() || `Колонка ${i + 1}`);
-      setImp({
-        stage: "map", grid, headerRow: hi, headers,
-        colName: guess(headers, ["наимен", "товар", "аромат", "позиц", "продук"]),
-        colQty: guess(headers, ["вес", "масса", "кол", "количест", "объем", "объём"]),
-        colSum: guess(headers, ["сумма", "итого", "стоим", "цена"]),
-        unit: "g", packG: "250",
+      const recognized = grid.findIndex(row => {
+        const { colName, colQty, colSum } = inferInvoiceColumns(row);
+        return !!(colName && colQty && colSum);
       });
+      const width = grid.reduce((largest, row) => Math.max(largest, row.length), 0);
+      if (width < 3) throw new Error("short table");
+      const headers = recognized >= 0 ? grid[recognized].map((h, i) => String(h).trim() || `Колонка ${i + 1}`)
+        : Array.from({ length: width }, (_, index) => `Колонка ${index + 1}`);
+      setImp({ stage: "map", grid, headerRow: recognized, headers,
+        ...inferInvoiceColumns(headers, grid.slice(recognized + 1, recognized + 26)) });
     } catch (e) {
       setImp({ stage: "error", msg: "Не смог прочитать файл. Нужен .xlsx, .xls или .csv с таблицей." });
     }
   };
 
-  const buildItems = (st) => {
-    const out = [];
-    for (let i = st.headerRow + 1; i < st.grid.length; i++) {
-      const r = st.grid[i] || [];
-      const name = String(r[+st.colName] ?? "").trim();
-      const qty = n(r[+st.colQty]);
-      const sum = n(r[+st.colSum]);
-      const grams = st.unit === "g" ? qty : qty * n(st.packG);
-      if (name && grams > 0 && sum > 0) out.push({ id: uid(), name, brand: "", grams: String(r2(grams)), price: String(r2(sum)) });
-      if (out.length > 300) break;
-    }
-    return out;
-  };
-
   /* ── импорт накладной: PDF ── */
   const onPdf = async (file) => {
-    if (!file) return;
-    setImp({ stage: "loading", msg: "Читаю PDF…" });
+    if (!openInvoice(file, "Читаю PDF…")) return;
     try {
       const g = await pdfToGrid(file);
-      setImp({
-        stage: "map", grid: g.grid, headers: g.headers, headerRow: 0,
-        colName: g.colName, colQty: g.colQty, colSum: g.colSum,
-        unit: "g", packG: "250",
-      });
+      setImp({ stage: "map", grid: g.grid, headers: g.headers, headerRow: 0,
+        ...inferInvoiceColumns(g.headers, g.grid.slice(1, 26)) });
     } catch (e) {
       setImp({
         stage: "error",
         msg: e.message === "cdn"
           ? "Не загрузился модуль чтения PDF — проверьте интернет или загрузите Excel."
-          : "В этом PDF нет текста — похоже, это скан или фотография. Попросите накладную в Excel либо выгрузите её из учётной системы.",
+          : e.message === "pages" ? "В PDF может быть до 50 страниц. Разделите документ на части."
+            : "В этом PDF нет текста — похоже, это скан или фотография. Попросите накладную в Excel либо выгрузите её из учётной системы.",
       });
     }
   };
@@ -915,22 +893,33 @@ export default function FoodCost() {
 
             {imp?.stage === "map" && (
               <Section title="Что в каких колонках"
-                footer="Приложение угадало — проверьте и поправьте. Если вес указан прямо в названии, он попадёт в одно из числовых полей.">
-                <Pick label="Название" value={imp.colName} onChange={(v) => setImp({ ...imp, colName: v })}
-                  options={imp.headers.map((h, i) => [String(i), h])} />
-                <Pick label="Вес или количество" value={imp.colQty} onChange={(v) => setImp({ ...imp, colQty: v })}
-                  options={imp.headers.map((h, i) => [String(i), h])} />
-                <Pick label="Сумма по строке" value={imp.colSum} onChange={(v) => setImp({ ...imp, colSum: v })}
-                  options={imp.headers.map((h, i) => [String(i), h])} />
+                footer="Сверьте колонки с накладной. Для пачек берём вес из названия товара или поля ниже.">
+                <Pick label="Название" value={imp.colName} onChange={(v) => setImp({ ...imp, colName: v, error: null })}
+                  options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
+                <Pick label="Бренд" value={imp.colBrand} onChange={(v) => setImp({ ...imp, colBrand: v, error: null })}
+                  options={[["", "Отдельной колонки нет"], ...imp.headers.map((h, i) => [String(i), h])]} />
+                <Pick label="Вес или количество" value={imp.colQty}
+                  onChange={(v) => setImp({ ...imp, colQty: v, unit: invoiceUnit(imp.headers[v]), error: null })}
+                  options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
+                <Pick label="Сумма или цена" value={imp.colSum}
+                  onChange={(v) => setImp({ ...imp, colSum: v, priceMode: invoicePriceMode(imp.headers[v]), error: null })}
+                  options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
+                <Pick label="Как указана цена" value={imp.priceMode} onChange={(v) => setImp({ ...imp, priceMode: v })}
+                  options={[["total", "Сумма за строку"], ["unit", "Цена за единицу количества"]]} />
                 <Pick label="В этой колонке" value={imp.unit} onChange={(v) => setImp({ ...imp, unit: v })}
-                  options={[["g", "Граммы"], ["pcs", "Штуки — пачки"]]} />
+                  options={[["g", "Граммы"], ["kg", "Килограммы"], ["pcs", "Количество пачек"]]} />
                 {imp.unit === "pcs" && (
-                  <Field label="Вес одной пачки" unit="г" value={imp.packG}
+                  <Field label="Вес одной пачки" hint="если его нет в названии" unit="г" value={imp.packG}
                     onChange={(v) => setImp({ ...imp, packG: v })} />
                 )}
+                {imp.error && <div className="row alert" role="status">{imp.error}</div>}
                 <Tap onClick={() => {
-                  const items = buildItems(imp);
-                  setImp(items.length ? { stage: "preview", items } : { stage: "error", msg: "В таблице не нашлось строк с названием, весом и суммой одновременно. Проверьте выбор колонок." });
+                  const result = previewInvoice(imp, uid);
+                  if (result.error || !result.items?.length) {
+                    setImp({ ...imp, error: result.error || "Для добавления нужны название, положительный вес и сумма. Проверьте колонки и вес пачек." });
+                    return;
+                  }
+                  setImp({ stage: "preview", ...result, mapping: imp });
                 }}>Показать, что получилось</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
               </Section>
@@ -938,7 +927,12 @@ export default function FoodCost() {
 
             {imp?.stage === "preview" && (
               <Section title={`Нашлось позиций: ${imp.items.length}`}
-                footer="Проверьте цену грамма — если что-то выглядит странно, отмените и поправьте колонки.">
+                footer="Сверьте общий вес и сумму с накладной перед добавлением.">
+                <Stat label="Всего к приходу" value={`${f(imp.items.reduce((sum, row) => sum + n(row.grams), 0), 2)} г · ${f(imp.items.reduce((sum, row) => sum + n(row.price), 0), 2)} ₽`} strong />
+                {imp.skipped > 0 && <div className="row alert" role="status">
+                  {`Пропущено строк: ${imp.skipped}.`}
+                  {imp.missingPackWeight > 0 && ` Для ${imp.missingPackWeight} строк укажите вес пачки.`}
+                </div>}
                 {imp.items.slice(0, 40).map((x) => (
                   <div className="row" key={x.id}>
                     <span className="lb two"><b>{x.name}</b>
@@ -947,6 +941,7 @@ export default function FoodCost() {
                   </div>
                 ))}
                 {imp.items.length > 40 && <div className="empty">…и ещё {imp.items.length - 40}</div>}
+                <Tap onClick={() => setImp(imp.mapping)}>Изменить колонки</Tap>
                 <Tap onClick={() => commitImport(imp.items)}>Добавить всё в приход</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
               </Section>
