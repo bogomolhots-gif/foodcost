@@ -1,0 +1,55 @@
+import { expect, it } from "vitest";
+import { computeShelf, DEFAULTS } from "./calc.js";
+import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
+
+const state = {
+  ...DEFAULTS,
+  arrivals: [
+    { name: "Груша", brand: "Север", grams: "100", price: "800" },
+    { name: "Груша", brand: "Юг", grams: "100", price: "1000" },
+    { name: "Мята", brand: "Север", grams: "200", price: "2000" },
+    { name: "Лимон", brand: "Север", grams: "200", price: "2000" },
+  ],
+  inv: { Мята: { start: "25", end: "40" } }, prices: { Мята: "6" },
+};
+
+it("распознаёт точные бренды, нулевой остаток, граммы и пропускает неоднозначные строки", () => {
+  const shelf = computeShelf(state);
+  const result = previewMeasurements([
+    ["Замер за пятницу"], ["Аромат", "Бренд", "Остаток, кг"],
+    ["груша", "север", "0"], ["Груша", "", "0,01"], ["Мята", "Север", "0,0475"],
+    ["Лимон", "Север", "0,1"], ["Лимон", "Север", "0,12"],
+    ["Груша", "Юг", "0,2"], ["Дыня", "Север", "0,05"], ["Запас без замера", "", ""],
+  ], shelf.rows);
+  expect(result.changes.map(({ row, quantities }) => [row.label, quantities.end])).toEqual([["Груша · Север", "0"], ["Мята", "47.5"]]);
+  expect(result.problems.map(problem => [problem.line, problem.reason])).toEqual([
+    [4, "brand"], [6, "duplicate"], [7, "duplicate"], [8, "exceeds"], [9, "unknown"],
+  ]);
+  const next = updateMeasurements(state, result.changes);
+  const mint = computeShelf(next).rows.find(row => row.name === "Мята");
+  expect(mint).toMatchObject({ startG: 25, endG: 47.5, openingPrice: "6" });
+  expect(next.inv.Мята).toBeUndefined();
+  expect(state.inv.Мята.end).toBe("40");
+});
+
+it("сравнивает план с текущим складом и оставляет пустые строки без изменений", () => {
+  const items = computeShelf(state).rows;
+  const plan = previewMeasurements([["Вкус", "Осталось г"], ["Мята", "40,0"], ["Лимон", ""], ["Груша", "10"]], items);
+  expect(plan.changes).toEqual([]);
+  expect(plan.unchanged).toBe(1);
+  expect(plan.problems).toMatchObject([{ line: 4, reason: "brand" }]);
+  expect(previewMeasurements([["Дата", "Сумма"], ["Мята", 6]], items).error).toMatch(/Аромат.*Осталось/);
+  const csv = stockMeasurementCsv([{ name: '=Название; с "кавычками"', brand: "Север", endValue: "0" }]);
+  expect(csv).toContain(`"'=Название; с ""кавычками""";Север;0`);
+});
+
+it("готовит 1000 независимых замеров из одной таблицы", () => {
+  const names = Array.from({ length: 1000 }, (_, i) => ({ name: `Лайм ${i}`, brand: "Север", grams: "250", price: "2000" }));
+  const station = { ...DEFAULTS, arrivals: names, prices: {} };
+  const grid = [["Аромат", "Бренд", "Осталось г"], ...names.map(item => [item.name, item.brand, 100])];
+  const plan = previewMeasurements(grid, computeShelf(station).rows);
+  expect(plan.changes).toHaveLength(1000);
+  const after = computeShelf(updateMeasurements(station, plan.changes));
+  expect(after.stockG).toBe(100_000);
+  expect(after.usedG).toBe(150_000);
+});

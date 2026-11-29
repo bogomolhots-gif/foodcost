@@ -4,7 +4,8 @@ import { n, r2, computeShelf, computeCost, computeMixQuote, DEFAULTS } from "./c
 import { createStationStorage } from "./storage.js";
 import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
-import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice } from "./invoice.js";
+import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
+import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -25,8 +26,10 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "18 · 29 ноября 2026";
+const APP_VERSION = "19 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
+const SUMMARY_PAGE_SIZE = 20;
+const MAX_IMPORT_BYTES = 15_000_000;
 const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1" };
 
 /* ── формат ────────────────────────────────────────────── */
@@ -436,6 +439,45 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
   </div>;
 }
 
+const measurementIssue = {
+  brand: "Укажите бренд для одноимённых ароматов.",
+  duplicate: "Оставьте один замер на аромат и бренд.",
+  exceeds: "Проверьте вес и учтённые поставки.",
+  unknown: "Сначала добавьте аромат с этим брендом в полку.",
+  weight: "Введите вес от нуля.",
+};
+
+function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
+  return <Section title="Импорт замеров" footer="Шаблон содержит названия и бренды из полки. Заполните столбец «Осталось г».">
+    <a className="row tap" download="foodcost-остатки.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent(csv)}>
+      Скачать шаблон остатков</a>
+    <label className="row tap">
+      <span>Загрузить замеры Excel или CSV</span>
+      <input className="hidden" type="file" accept=".xlsx,.xls,.csv" aria-label="Файл замеров"
+        onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void onFile(file); }} />
+    </label>
+    {state?.loading && <div className="row" role="status">Читаю таблицу замеров…</div>}
+    {(state?.error || plan?.error) && <div className="row alert" role="alert">{state?.error || plan.error}</div>}
+    {state?.applied > 0 && <div className="row" role="status">Записано замеров: {f(state.applied)}</div>}
+    {plan && !plan.error && <>
+      <Stat label="Будет обновлено" value={f(plan.changes.length)} strong />
+      {plan.unchanged > 0 && <Stat label="Совпало с полкой" value={f(plan.unchanged)} />}
+      {plan.changes.slice(0, 4).map(({ row, quantities }) => <Stat key={row.key} label={row.label}
+        note={row.counted ? `Текущий замер ${weight(row.endG)} г` : "Первый замер"}
+        value={`${weight(Number(quantities.end))} г`} />)}
+      {plan.problems.length > 0 && <div className="row block alert">
+        <b>Проверьте строки файла ({f(plan.problems.length)})</b>
+        <ul className="measurement-problems">
+          {plan.problems.slice(0, 6).map(problem => <li key={problem.line}>
+            {problem.line}. {problem.name}. {measurementIssue[problem.reason]}</li>)}
+        </ul>
+      </div>}
+      <Tap disabled={plan.changes.length === 0} onClick={onApply}>Применить замеры</Tap>
+      <Tap tone="sub" onClick={onCancel}>Отменить импорт замеров</Tap>
+    </>}
+  </Section>;
+}
+
 /* ── экран знакомства ──────────────────────────────────── */
 function Onboarding({ onDone, storageNotice }) {
   const [p, setP] = useState({
@@ -508,6 +550,7 @@ export default function FoodCost() {
   const savedState = useRef(null);
   const adminBusy = useRef(false);
   const invoiceRead = useRef(0);
+  const measurementRead = useRef(0);
   const committingInvoice = useRef(false);
   const [d, setStation] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
@@ -524,6 +567,9 @@ export default function FoodCost() {
   const [metric, setMetric] = useState("total");
   const [shelfQuery, setShelfQuery] = useState("");
   const [shelfLimit, setShelfLimit] = useState(STOCK_PAGE_SIZE);
+  const [usageLimit, setUsageLimit] = useState(SUMMARY_PAGE_SIZE);
+  const [purchaseLimit, setPurchaseLimit] = useState(SUMMARY_PAGE_SIZE);
+  const [measurements, setMeasurements] = useState(null);
   const [openingPriceKey, setOpeningPriceKey] = useState(null);
   const setD = (update) => setStation((current) => {
     const next = typeof update === "function" ? update(current) : update;
@@ -591,8 +637,12 @@ export default function FoodCost() {
   const duplicateInvoice = !!fingerprint && invoices.some(invoice => invoice.fingerprint === fingerprint);
   const purchase = useMemo(() => shelf.rows.filter(row => row.toOrder >= 0.01)
     .sort((a, b) => a.daysLeft - b.daysLeft), [shelf]);
+  const consumption = useMemo(() => shelf.rows.filter(row => row.used > 0 && !row.invalidCount), [shelf]);
   const query = shelfQuery.trim().toLocaleLowerCase("ru");
   const inventoryOrder = useMemo(() => [...shelf.rows].sort((a, b) => a.label.localeCompare(b.label, "ru")), [shelf.rows]);
+  const measurementCsv = useMemo(() => tab === "inv" ? stockMeasurementCsv(inventoryOrder) : "", [tab, inventoryOrder]);
+  const measurementPlan = useMemo(() => measurements?.grid ? previewMeasurements(measurements.grid, shelf.rows) : null,
+    [measurements, shelf.rows]);
   const inventoryRows = query ? inventoryOrder.filter((row) => row.label.toLocaleLowerCase("ru").includes(query) ||
     row.brand.toLocaleLowerCase("ru").includes(query)) : inventoryOrder;
   const prev = (d.history || [])[0] || null;
@@ -649,16 +699,8 @@ export default function FoodCost() {
   const sessionG = sessionRows.reduce((t, a) => t + n(a.grams), 0);
   const sessionRub = sessionRows.reduce((t, a) => t + n(a.price), 0);
 
-  const updateInventory = (row, quantities, openingPrice) => setD((p) => {
-    const inv = { ...p.inv, [row.key]: { ...p.inv[row.inventoryKey], ...p.inv[row.key], ...quantities } };
-    const price = openingPrice ?? p.prices[row.key] ?? p.prices[row.inventoryKey];
-    const prices = { ...p.prices, ...(price === undefined ? {} : { [row.key]: price }) };
-    if (row.key !== row.inventoryKey) {
-      delete inv[row.inventoryKey];
-      delete prices[row.inventoryKey];
-    }
-    return { ...p, inv, prices };
-  });
+  const updateInventory = (row, quantities, openingPrice) => setD(p => updateMeasurements(p, [{ row, quantities, openingPrice }]));
+  const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
   const closePeriod = async () => {
     if (shelf.hasNegative) return;
@@ -686,6 +728,7 @@ export default function FoodCost() {
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
         previousTail: p.history?.[23] ?? null },
     }) : p);
+    clearMeasurements();
     buzz("success");
     go("rep");
   };
@@ -699,6 +742,7 @@ export default function FoodCost() {
       if (closure.previousTail) history.push(closure.previousTail);
       return { ...current, ...closure.before, periodUndo: null, history };
     });
+    clearMeasurements();
     buzz("success");
     go("inv");
   };
@@ -706,9 +750,9 @@ export default function FoodCost() {
   const openInvoice = (file, message) => {
     if (!file) return 0;
     const request = ++invoiceRead.current;
-    setImp(file.size <= 15_000_000 ? { stage: "loading", msg: message }
+    setImp(file.size <= MAX_IMPORT_BYTES ? { stage: "loading", msg: message }
       : { stage: "error", msg: "Максимальный размер файла 15 МБ. Разделите накладную на части." });
-    return file.size <= 15_000_000 ? request : 0;
+    return file.size <= MAX_IMPORT_BYTES ? request : 0;
   };
 
   /* ── импорт накладной: Excel / CSV ── */
@@ -716,14 +760,9 @@ export default function FoodCost() {
     const request = openInvoice(file, "Читаю файл…");
     if (!request) return;
     try {
-      const [buf, XLSX] = await Promise.all([file.arrayBuffer(), import("xlsx")]);
-      const fingerprint = await invoiceFingerprint(buf);
+      const buf = await file.arrayBuffer();
+      const [fingerprint, grid] = await Promise.all([invoiceFingerprint(buf), readSpreadsheet(buf, file.name)]);
       if (request !== invoiceRead.current) return;
-      const wb = /\.csv$/i.test(file.name)
-        ? XLSX.read(decodeInvoiceCsv(buf), { type: "string", raw: true })
-        : XLSX.read(buf, { type: "array" });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const grid = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false, defval: "" });
       if (!grid.length) throw new Error("пусто");
       const recognized = grid.findIndex(row => {
         const { colName, colQty, colSum } = inferInvoiceColumns(row);
@@ -739,6 +778,29 @@ export default function FoodCost() {
       if (request !== invoiceRead.current) return;
       setImp({ stage: "error", msg: "Не смог прочитать файл. Нужен .xlsx, .xls или .csv с таблицей." });
     }
+  };
+
+  const readMeasurements = async (file) => {
+    if (!file) return;
+    const request = ++measurementRead.current;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setMeasurements({ error: "Для файла замеров доступно до 15 МБ. Разделите таблицу на части." });
+      return;
+    }
+    setMeasurements({ loading: true });
+    try {
+      const grid = await readSpreadsheet(await file.arrayBuffer(), file.name);
+      if (request === measurementRead.current) setMeasurements({ grid });
+    } catch {
+      if (request === measurementRead.current) setMeasurements({ error: "Загрузите замеры в формате .xlsx, .xls или .csv." });
+    }
+  };
+
+  const applyMeasurements = () => {
+    if (!measurementPlan?.changes.length) return;
+    setD(current => current.venueId === d.venueId ? updateMeasurements(current, measurementPlan.changes) : current);
+    setMeasurements({ applied: measurementPlan.changes.length });
+    buzz("success");
   };
 
   /* ── импорт накладной: PDF ── */
@@ -949,11 +1011,14 @@ export default function FoodCost() {
 
   const clearVenueView = () => {
     invoiceRead.current++;
+    clearMeasurements();
     setImp(null);
     setEntry(NEW_RECEIPT);
     setSession([]);
     setShelfQuery("");
     setShelfLimit(STOCK_PAGE_SIZE);
+    setUsageLimit(SUMMARY_PAGE_SIZE);
+    setPurchaseLimit(SUMMARY_PAGE_SIZE);
     setOpeningPriceKey(null);
     setSent("");
   };
@@ -1310,6 +1375,9 @@ export default function FoodCost() {
                 value={d.days} onChange={(v) => set({ days: v })} />
             </Section>
 
+            {shelf.rows.length > 0 && <MeasurementCard csv={measurementCsv} state={measurements} plan={measurementPlan}
+              onFile={readMeasurements} onApply={applyMeasurements} onCancel={clearMeasurements} />}
+
             <Section title="Остатки по ароматам" footer="Ушло = было + пришло − осталось.">
               {shelf.rows.length === 0 ? (
                 <div className="empty">Сначала внесите поставки на вкладке «1 Приход».</div>
@@ -1375,7 +1443,7 @@ export default function FoodCost() {
             {shelf.anyCounted && (
               <>
                 <Section title="Сколько выкурили">
-                  {shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).map((r) => (
+                  {consumption.slice(0, usageLimit).map((r) => (
                     <div className="row bar" key={r.key}>
                       <div className="bar-top"><span>{r.label}</span>
                         <span className="out">{f(r.used)} г · {f(r.usedRub)} ₽</span></div>
@@ -1383,6 +1451,9 @@ export default function FoodCost() {
                         <i style={{ width: `${shelf.usedG > 0 ? (r.used / shelf.usedG) * 100 : 0}%` }} /></div>
                     </div>
                   ))}
+                  {consumption.length > usageLimit && <Tap onClick={() => setUsageLimit(limit => limit + SUMMARY_PAGE_SIZE)}>
+                    Ещё {Math.min(SUMMARY_PAGE_SIZE, consumption.length - usageLimit)} ароматов по расходу
+                  </Tap>}
                   <Stat label="Всего ушло табака" value={`${f(shelf.usedG)} г`} />
                   <Stat label="В деньгах" note={shelf.pricedUsedG < shelf.usedG ? "Сумма по позициям с известной или оценочной ценой" : undefined}
                     value={shelf.pricedUsedG > 0 ? `${f(shelf.usedRub)} ₽` : "—"} />
@@ -1418,7 +1489,7 @@ export default function FoodCost() {
                     placeholder={String(shelf.purchaseDays)} onChange={(v) => set({ purchaseDays: v })} />
                   {purchase.some(row => row.latest?.packG) && <Pick label="Формат заказа" value={d.purchaseMode}
                     onChange={purchaseMode => set({ purchaseMode })} options={[["grams", "Нужный вес"], ["packs", "Целые пачки"]]} />}
-                  {purchase.map((r) => (
+                  {purchase.slice(0, purchaseLimit).map((r) => (
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.label}</b>
                         <small>осталось {f(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small>
@@ -1430,6 +1501,9 @@ export default function FoodCost() {
                           : `${f(r.orderPacks)} × ${weight(r.latest.packG)} г · ${weight(r.orderG)} г`}</small></span>
                     </div>
                   ))}
+                  {purchase.length > purchaseLimit && <Tap onClick={() => setPurchaseLimit(limit => limit + SUMMARY_PAGE_SIZE)}>
+                    Ещё {Math.min(SUMMARY_PAGE_SIZE, purchase.length - purchaseLimit)} позиций заказа
+                  </Tap>}
                   {purchase.length ? <>
                     <Stat label={shelf.purchaseQuoteMissing ? "Бюджет по известным ценам" : "Ориентир бюджета"}
                       note={shelf.purchaseQuoteMissing ? `Без цены у ${shelf.purchaseQuoteMissing} позиций` : undefined}
@@ -1858,6 +1932,8 @@ const CSS = `
 .venue-summary dt, .venue-summary .venue-summary-note { font-size:12px; color:var(--sec); line-height:1.3; }
 .venue-summary dd { margin:3px 0 0; font-weight:590; font-variant-numeric:tabular-nums; }
 .venue-summary .venue-summary-note { margin:7px 0 0; }
+.measurement-problems { padding-left:18px; margin:7px 0 0; font-size:14px; color:var(--sec); }
+.measurement-problems li { margin:5px 0; overflow-wrap:anywhere; }
 .hero .cap { font-size:13px; color:var(--sec); }
 .hero .big { font-size:44px; font-weight:700; letter-spacing:-.03em; line-height:1.06; margin:2px 0 5px;
   font-variant-numeric:tabular-nums; }

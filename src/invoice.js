@@ -25,6 +25,15 @@ export function decodeInvoiceCsv(buffer) {
   catch { return new TextDecoder("windows-1251").decode(bytes); }
 }
 
+export async function readSpreadsheet(buffer, name) {
+  const XLSX = await import("xlsx");
+  const workbook = /\.csv$/i.test(name)
+    ? XLSX.read(decodeInvoiceCsv(buffer), { type: "string", raw: true })
+    : XLSX.read(buffer, { type: "array" });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  return sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: false, defval: "" }) : [];
+}
+
 const plain = value => String(value ?? "").trim().toLowerCase().replace(/ё/g, "е");
 
 const isSummary = value => /^(?:итого|всего|ндс|в том числе ндс|доставка)(?:$|[:\s])/i.test(value);

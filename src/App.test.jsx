@@ -587,6 +587,24 @@ it("считает и восстанавливает черновик микса
 });
 
 describe("инвентаризация", () => {
+  it("проверяет замеры из CSV до записи и применяет только подходящие строки", async () => {
+    seed({ arrivals: [{ id: "a1", name: "Мята", brand: "Север", grams: "200", price: "1600" }] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    expect(screen.getByRole("link", { name: "Скачать шаблон остатков" })).toHaveAttribute("download", "foodcost-остатки.csv");
+    const raw = new TextEncoder().encode("Аромат;Бренд;Осталось г\nМята;Север;80,5\nЛимон;Север;10\n");
+    const file = new File([raw], "shelf.csv", { type: "text/csv" });
+    file.arrayBuffer = () => Promise.resolve(raw.buffer);
+    fireEvent.change(screen.getByLabelText("Файл замеров"), { target: { files: [file] } });
+    await screen.findByText("Будет обновлено");
+    expect(screen.getByLabelText("Мята: осталось")).toHaveValue("");
+    expect(screen.getByText(/Сначала добавьте аромат с этим брендом в полку/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Применить замеры" }));
+    expect(screen.getByLabelText("Мята: осталось")).toHaveValue("80.5");
+    expect(screen.getByText("Записано замеров: 1")).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("показывает временную ручную цену до появления цены из приходов", async () => {
     seed({ gramSource: "auto", manualGram: "7,5" });
     const { container } = await boot();
