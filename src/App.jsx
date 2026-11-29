@@ -6,6 +6,7 @@ import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS
   venueComparison, venueComparisonCsv } from "./stations.js";
 import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
+import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
@@ -29,7 +30,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "29 · 29 ноября 2026";
+const APP_VERSION = "30 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -639,6 +640,90 @@ const measurementIssue = {
   unknown: "Сначала добавьте аромат с этим брендом в полку.",
   weight: "Введите вес от нуля.",
 };
+
+const emptyOpeningStock = { name: "", brand: "", weight: "", price: "" };
+const openingProblem = {
+  name: "нет названия", duplicate: "строка повторяется", exists: "позиция уже на полке", weight: "проверьте вес", price: "проверьте цену",
+};
+
+function OpeningStock({ rows, apply }) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(emptyOpeningStock);
+  const [file, setFile] = useState(null);
+  const [message, setMessage] = useState("");
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; }, []);
+  const manual = useMemo(() => open ? previewOpeningStock(
+    [OPENING_HEADERS, [draft.name, draft.brand, draft.weight, draft.price]], rows) : null, [open, draft, rows]);
+  const importPlan = useMemo(() => open && file?.grid ? previewOpeningStock(file.grid, rows) : null, [open, file, rows]);
+  const update = patch => { setDraft(current => ({ ...current, ...patch })); setMessage(""); };
+
+  async function readOpening(file) {
+    if (!file) return;
+    const id = ++request.current;
+    setMessage("");
+    setFile(file.size > MAX_IMPORT_BYTES ? { error: "Размер файла должен быть в пределах 15 МБ." } : { loading: true });
+    if (file.size > MAX_IMPORT_BYTES) return;
+    try {
+      const grid = await readSpreadsheet(await file.arrayBuffer(), file.name);
+      if (id === request.current) setFile({ grid });
+    } catch {
+      if (id === request.current) setFile({ error: "Не удалось прочитать таблицу. Выберите Excel или CSV." });
+    }
+  }
+
+  function add(changes) {
+    if (!changes.length) return;
+    apply(changes);
+    setMessage(`Добавлено позиций: ${changes.length}`);
+  }
+
+  return <Section title="Начальные остатки">
+    <button type="button" className="row tap" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {open ? "Свернуть начальные остатки" : "Добавить начальные остатки"}
+    </button>
+    {open && <>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (!manual.changes?.length) return;
+        add(manual.changes);
+        setDraft(current => ({ ...emptyOpeningStock, brand: current.brand }));
+      }}>
+        <Text label="Аромат на полке" value={draft.name} onChange={name => update({ name })} placeholder="Например, Mint" />
+        <Text label="Бренд аромата" value={draft.brand} onChange={brand => update({ brand })} placeholder="Необязательно" />
+        <Field label="Вес на начало" unit="г" value={draft.weight} onChange={weight => update({ weight })} />
+        <Field label="Цена на начало" unit="₽/г" value={draft.price} onChange={price => update({ price })} placeholder="Необязательно" />
+        {draft.name.trim() && draft.weight.trim() && manual.problems[0] &&
+          <div className="row alert" role="status">{openingProblem[manual.problems[0].reason]}</div>}
+        <button type="submit" className="row tap" disabled={!manual.changes?.length}>Внести остаток</button>
+      </form>
+      <a className="row tap sub" download="foodcost-начальные-остатки.csv"
+        href={"data:text/csv;charset=utf-8," + encodeURIComponent(openingStockCsv)}>Скачать шаблон начальных остатков</a>
+      <label className="row tap">
+        <span>Загрузить начальные остатки Excel или CSV</span>
+        <input type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={event => {
+          void readOpening(event.target.files?.[0]); event.target.value = "";
+        }} />
+      </label>
+      {file?.loading && <div className="row" role="status">Читаю начальные остатки…</div>}
+      {(file?.error || importPlan?.error) && <div className="row alert" role="status">{file?.error || importPlan.error}</div>}
+      {importPlan?.changes && <>
+        <Stat label="Готово к добавлению" value={f(importPlan.changes.length)} />
+        {importPlan.problems.length > 0 && <div className="row block alert" role="status">
+          Строк для проверки: {f(importPlan.problems.length)}
+          <ul className="measurement-problems">{importPlan.problems.slice(0, 12).map(({ line, name, reason }) => (
+            <li key={line}>{line}. {name ? `${name} · ` : ""}{openingProblem[reason]}</li>
+          ))}</ul>
+        </div>}
+        <Tap disabled={!importPlan.changes.length} onClick={() => { add(importPlan.changes); setFile(null); }}>
+          Добавить начальные позиции
+        </Tap>
+      </>}
+      {file && <Tap tone="sub" onClick={() => { request.current++; setFile(null); }}>Отменить загрузку остатков</Tap>}
+    </>}
+    {message && <div className="row" role="status">{message}</div>}
+  </Section>;
+}
 
 function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
   return <Section title="Импорт замеров" footer="Шаблон содержит названия и бренды из полки. Заполните столбец «Осталось г».">
@@ -1655,7 +1740,10 @@ export default function FoodCost() {
             <Section title={`Полка · ${shelf.rows.length} ароматов`}
               footer={shelf.rows.length ? "После замера Food Cost рассчитает цену грамма по фактическому расходу." : null}>
               {shelf.rows.length === 0 ? (
-                <div className="empty">Пока пусто.<br />Загрузите накладную или впишите поставку.</div>
+                <>
+                  <div className="empty">Пока пусто.<br />Загрузите накладную или впишите поставку.</div>
+                  <Tap onClick={() => go("inv")}>Уже есть остатки на полке</Tap>
+                </>
               ) : (
                 <>
                   {shelf.rows.length > SUMMARY_PAGE_SIZE && <Text label="Найти на полке" placeholder="Аромат или бренд" value={arrivalShelfQuery}
@@ -1728,6 +1816,9 @@ export default function FoodCost() {
               text="Впишите по каждому аромату: сколько было в начале периода и сколько осталось сейчас. Разницу с учётом поставок приложение посчитает само."
               status={shelf.anyCounted ? `Пересчитано ароматов: ${shelf.rows.filter((r) => r.counted && !r.invalidCount).length} из ${shelf.rows.length}` : "Пересчёт ещё не начат"} />
 
+            <OpeningStock key={d.venueId} rows={shelf.rows} apply={changes =>
+              setD(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current)} />
+
             <Section title="Период">
               <Field label="Сколько дней прошло" hint="между двумя пересчётами" unit="дней"
                 value={d.days} onChange={(v) => set({ days: v })} />
@@ -1738,7 +1829,7 @@ export default function FoodCost() {
 
             <Section title="Остатки по ароматам" footer="Ушло = было + пришло − осталось.">
               {shelf.rows.length === 0 ? (
-                <div className="empty">Сначала внесите поставки на вкладке «1 Приход».</div>
+                <div className="empty">Добавьте начальные остатки или поставку на вкладке «1 Приход».</div>
               ) : (
                 <>
                   {shelf.rows.length > 8 && <Text label="Найти аромат или бренд" value={shelfQuery}

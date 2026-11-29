@@ -1,11 +1,11 @@
 import { nonnegativeDecimal, r2 } from "./calc.js";
 import { invoiceCsvText, invoiceUnit } from "./invoice.js";
 
-const labelKey = value => String(value ?? "").normalize("NFKC").trim().replace(/^'(?=[=+@-])/, "")
+export const inventoryLabelKey = value => String(value ?? "").normalize("NFKC").trim().replace(/^'(?=[=+@-])/, "")
   .toLocaleLowerCase("ru").replaceAll("ё", "е").replace(/\s+/g, " ");
 
 function scanHeader(cells) {
-  const headers = cells.map(cell => labelKey(cell).replace(/[.,()]/g, " ").replace(/\s+/g, " ").trim());
+  const headers = cells.map(cell => inventoryLabelKey(cell).replace(/[.,()]/g, " ").replace(/\s+/g, " ").trim());
   const flavor = headers.findIndex(header => /^(аромат|вкус|товар|наименование|название)$/u.test(header));
   const brand = headers.findIndex(header => /^(бренд|марка|производитель)$/u.test(header));
   const amount = headers.findIndex(header => /^(?:(?:фактический )?остаток|осталось|факт|вес остатка)(?: (?:г|гр|грамм(?:ы|ов)?|кг|g|kg))?$/u.test(header));
@@ -24,7 +24,7 @@ export function previewMeasurements(grid, inventory) {
   const scale = unit === "kg" ? 1000 : 1;
   const byName = new Map();
   for (const row of inventory) {
-    const key = labelKey(row.name);
+    const key = inventoryLabelKey(row.name);
     const matches = byName.get(key) ?? [];
     matches.push(row);
     byName.set(key, matches);
@@ -37,8 +37,8 @@ export function previewMeasurements(grid, inventory) {
     const name = String(cells[flavor] ?? "").trim();
     const raw = cells[amount];
     if (!name || String(raw ?? "").trim() === "") continue;
-    const savedBrand = labelKey(cells[brand]);
-    const candidates = (byName.get(labelKey(name)) ?? []).filter(row => !savedBrand || labelKey(row.brand) === savedBrand);
+    const savedBrand = inventoryLabelKey(cells[brand]);
+    const candidates = (byName.get(inventoryLabelKey(name)) ?? []).filter(row => !savedBrand || inventoryLabelKey(row.brand) === savedBrand);
     const line = index + 1;
     if (candidates.length !== 1) {
       problems.push({ line, name, reason: candidates.length > 1 ? "brand" : "unknown" });
