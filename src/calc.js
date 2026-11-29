@@ -18,6 +18,18 @@ export function nonnegativeDecimal(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+export function validPurchaseDate(date) {
+  if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(date)) return false;
+  const value = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(value.getTime()) && value.toISOString().slice(0, 10) === date;
+}
+
+// Undated legacy entries keep their existing last-entered order.
+function newestPurchase(current, comparison) {
+  if (!current || (current.date && comparison?.date && comparison.date > current.date)) return comparison;
+  return current;
+}
+
 const menuPriceFor = (total, percent) => percent && total > 0 ? Math.ceil(total / (percent / 100)) : null;
 
 const FLAVOR_KEY_PREFIX = "flavor:";
@@ -47,6 +59,7 @@ function flavorFromKey(key) {
 export function computeShelf(d) {
   const groups = new Map();
   const arrivalsByName = new Map();
+  const invoices = new Map((d.invoices || []).map(invoice => [invoice.id, invoice]));
   const inventory = d.inv || {};
   (d.arrivals || []).forEach((a) => {
     const { name, brand, key } = receiptFlavor(a);
@@ -55,8 +68,13 @@ export function computeShelf(d) {
     const rubles = nonnegativeDecimal(a.price);
     cur.g += grams;
     cur.rub += n(a.price);
-    if (!cur.latest && grams > 0 && rubles !== null && Number.isFinite(rubles / grams)) {
-      cur.latest = { pricePerG: rubles / grams, packG: nonnegativeDecimal(a.packG) || null };
+    if (grams > 0 && rubles !== null && Number.isFinite(rubles / grams)) {
+      const source = invoices.get(a.invoiceId) ?? a;
+      const enteredDate = source.purchaseDate || String(source.importedAt ?? "").slice(0, 10);
+      const date = validPurchaseDate(enteredDate) ? enteredDate : null;
+      const supplier = typeof source.supplier === "string" ? source.supplier : "";
+      cur.latest = newestPurchase(cur.latest, { pricePerG: rubles / grams, packG: nonnegativeDecimal(a.packG) || null,
+        ...(date && { date }), ...(supplier && { supplier }) });
     }
     groups.set(key, cur);
     const matches = arrivalsByName.get(name) ?? new Set();
@@ -101,8 +119,12 @@ export function computeShelf(d) {
     const ambiguous = nameCounts.get(a.name) > 1;
     const previousTerms = d.purchaseTerms?.[a.key] ?? d.purchaseTerms?.[a.inventoryKey];
     const previousPrice = nonnegativeDecimal(previousTerms?.pricePerG);
-    const latest = a.latest ?? (previousPrice === null ? null
-      : { pricePerG: previousPrice, packG: nonnegativeDecimal(previousTerms.packG) || null });
+    const carried = previousPrice === null ? null : {
+      pricePerG: previousPrice, packG: nonnegativeDecimal(previousTerms.packG) || null,
+      ...(validPurchaseDate(previousTerms.date) && { date: previousTerms.date }),
+      ...(typeof previousTerms.supplier === "string" && previousTerms.supplier && { supplier: previousTerms.supplier }),
+    };
+    const latest = newestPurchase(a.latest, carried);
     const toOrder = Math.max(perDay * purchaseDays - stockNow, 0);
     const orderPacks = d.purchaseMode === "packs" && latest?.packG && toOrder >= 0.01
       ? Math.ceil(r2(toOrder) / latest.packG - 1e-10) : null;

@@ -8,7 +8,7 @@ import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMo
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { readMixRecipe } from "./recipe-paste.js";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
-import { collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
+import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -29,7 +29,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "27 · 29 ноября 2026";
+const APP_VERSION = "28 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -208,16 +208,15 @@ const Text = ({ label, hint, value, onChange, placeholder, maxLength }) => (
   </label>
 );
 
-function purchaseSource({ supplier: name, purchaseDate }) {
-  const supplier = supplierName(name);
-  return supplier ? { supplier, purchaseDate: purchaseDate || dateForPurchaseForm() } : { supplier: "", purchaseDate: "" };
+function purchaseSource({ supplier: name, purchaseDate }, dateByDefault = true) {
+  return { supplier: supplierName(name), purchaseDate: purchaseDate || (dateByDefault ? dateForPurchaseForm() : "") };
 }
 
 function PurchaseSource({ value, onChange }) {
   return <>
     <Text label="Поставщик" value={value.supplier ?? ""} placeholder="Необязательно" maxLength={80}
       onChange={supplier => onChange({ supplier })} />
-    {supplierName(value.supplier) && <label className="row purchase-source-date">
+    {(supplierName(value.supplier) || value.purchaseDate) && <label className="row purchase-source-date">
       <span className="lb">Дата закупки{!value.purchaseDate && <small>По умолчанию сегодня</small>}</span>
       <input type="date" aria-label="Дата закупки" value={value.purchaseDate ?? ""}
         onChange={event => onChange({ purchaseDate: event.target.value })} />
@@ -807,8 +806,8 @@ export default function FoodCost() {
   }, []);
 
   const { arrivals, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays } = d;
-  const shelf = useMemo(() => computeShelf({ arrivals, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays }),
-    [arrivals, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays]);
+  const shelf = useMemo(() => computeShelf({ arrivals, invoices: d.invoices, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays }),
+    [arrivals, d.invoices, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays]);
   const supplierPrices = useMemo(() => collectSupplierPrices(d.supplierPrices, d.arrivals, d.invoices),
     [d.supplierPrices, d.arrivals, d.invoices]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
@@ -870,6 +869,8 @@ export default function FoodCost() {
   const duplicateInvoice = !!fingerprint && invoices.some(invoice => invoice.fingerprint === fingerprint);
   const purchase = useMemo(() => shelf.rows.filter(row => row.toOrder >= 0.01)
     .sort((a, b) => a.daysLeft - b.daysLeft), [shelf]);
+  const purchaseCsv = useMemo(() => tab === "inv" ? purchasePlanCsv(purchase, shelf.purchaseDays) : "",
+    [tab, purchase, shelf.purchaseDays]);
   const consumption = useMemo(() => shelf.rows.filter(row => row.used > 0 && !row.invalidCount), [shelf]);
   const query = shelfQuery.trim().toLocaleLowerCase("ru");
   const inventoryOrder = useMemo(() => [...shelf.rows].sort((a, b) => a.label.localeCompare(b.label, "ru")), [shelf.rows]);
@@ -940,7 +941,7 @@ export default function FoodCost() {
   const saveReceipt = () => {
     if (!receiptDraft || !canSaveReceipt) return;
     const correctedAt = new Date().toISOString();
-    const source = purchaseSource(receiptDraft);
+    const source = purchaseSource(receiptDraft, !!supplierName(receiptDraft.supplier));
     const { id, invoiceId } = receiptDraft;
     setD(p => p.venueId === d.venueId ? ({ ...p,
       arrivals: p.arrivals.map(row => row.id === id ? {
@@ -1827,7 +1828,7 @@ export default function FoodCost() {
                 </Section>
 
                 <Section title="Что заказать"
-                  footer="По расходу за период и последней внесённой цене каждого аромата. Если поставки ещё нет, берётся цена остатка.">
+                  footer="Закупка рассчитана по расходу и цене самой свежей поставки. Для поставок без даты учитывается порядок внесения.">
                   <Field label="Запас на" unit="дней" value={d.purchaseDays}
                     placeholder={String(shelf.purchaseDays)} onChange={(v) => set({ purchaseDays: v })} />
                   {purchase.some(row => row.latest?.packG) && <Pick label="Формат заказа" value={d.purchaseMode}
@@ -1855,6 +1856,9 @@ export default function FoodCost() {
                       .map(row => `${mixFlavorLabel(row)} — ${row.orderPacks === null ? `${weight(row.orderG)} г`
                         : `${f(row.orderPacks)} × ${weight(row.latest.packG)} г (${weight(row.orderG)} г)`}`).join("\n")}`,
                     "purchase")}>{copied === "purchase" ? "Список скопирован" : "Скопировать список закупки"}</Tap>
+                    <a className="row tap" download="foodcost-закупка.csv"
+                      href={"data:text/csv;charset=utf-8," + encodeURIComponent(purchaseCsv)}>
+                      Скачать закупку CSV</a>
                   </> : <div className="empty">{shelf.usedG > 0 ? `Полки хватает на ${f(shelf.purchaseDays)} дн.`
                     : "Внесите фактические остатки, чтобы рассчитать заказ."}</div>}
                 </Section>

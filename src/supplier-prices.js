@@ -1,4 +1,5 @@
-import { nonnegativeDecimal, r2, receiptFlavor } from './calc.js';
+import { nonnegativeDecimal, r2, receiptFlavor, validPurchaseDate } from './calc.js';
+import { invoiceCsvText } from './invoice.js';
 
 export const supplierName = value => String(value ?? '').trim().replace(/\s+/gu, ' ').slice(0, 80);
 
@@ -6,12 +7,6 @@ export function dateForPurchaseForm(date = new Date()) {
   if (Number.isNaN(date.getTime())) return "";
   const pad = value => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function validPurchaseDate(date) {
-  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(date)) return false;
-  const value = new Date(`${date}T00:00:00Z`);
-  return !Number.isNaN(value.getTime()) && value.toISOString().slice(0, 10) === date;
 }
 
 function priceRow(flavor, supplier, date, grams, rubles, packG) {
@@ -60,4 +55,13 @@ export function supplierOrderEstimate(offer, wantedG) {
   const packs = Math.ceil(r2(wantedG) / offer.packG - 1e-10);
   const grams = packs * offer.packG;
   return { packs, grams, rubles: r2(grams * offer.rubles / offer.grams) };
+}
+
+export function purchasePlanCsv(rows, days) {
+  const header = 'Аромат;Бренд;Осталось г;Расход в день г;Запас на дней;Нужно г;Заказать г;Пачек;Фасовка г;Сумма ₽;Поставщик;Дата цены';
+  const number = value => Number.isFinite(value) ? String(r2(value)).replace('.', ',') : '';
+  const body = rows.map(row => [invoiceCsvText(row.name), invoiceCsvText(row.brand), number(row.stockNow), number(row.perDay),
+    number(days), number(row.toOrder), number(row.orderG), number(row.orderPacks), number(row.latest?.packG),
+    number(row.orderRub), invoiceCsvText(row.latest?.supplier), row.latest?.date ?? ''].join(';'));
+  return "\uFEFF" + [header, ...body].join('\n');
 }

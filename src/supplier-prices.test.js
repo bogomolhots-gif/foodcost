@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { receiptFlavor } from './calc.js';
-import { collectSupplierPrices, dateForPurchaseForm, supplierOrderEstimate } from './supplier-prices.js';
+import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierOrderEstimate } from './supplier-prices.js';
 
 const receipt = (patch) => ({ id: 'one', name: 'Mint', brand: 'B1', grams: '200', price: '2000', packG: '100', ...patch });
 const stored = (patch) => ({ key: receiptFlavor(receipt()).key, name: 'Mint', brand: 'B1', supplier: 'Склад Север',
@@ -46,4 +46,18 @@ describe('цены поставщиков', () => {
   it('использует календарную дату устройства', () => {
     expect(dateForPurchaseForm(new Date(2026, 10, 29, 0, 10))).toBe('2026-11-29');
   });
+});
+
+
+it('выгружает нужный вес, целые пачки, конечную сумму и дату цены', () => {
+  const csv = purchasePlanCsv([
+    {name:'Mint',brand:'Sebero',stockNow:150,perDay:10,toOrder:200,orderG:200,orderPacks:2,orderRub:1800,
+      latest:{packG:100,supplier:'Склад; Восток', date:'2026-11-25'}},
+    {name:'Лайм',brand:'',stockNow:0,perDay:2.5,toOrder:87.5,orderG:87.5,orderPacks:null,orderRub:null},
+  ],35);
+  expect(csv.startsWith('\uFEFFАромат;Бренд')).toBe(true);
+  expect(csv.split('\n').slice(1)).toEqual([
+    'Mint;Sebero;150;10;35;200;200;2;100;1800;"Склад; Восток";2026-11-25',
+    'Лайм;;0;2,5;35;87,5;87,5;;;;;',
+  ]);
 });

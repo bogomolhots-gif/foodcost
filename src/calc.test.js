@@ -331,6 +331,25 @@ describe("прогноз закупки", () => {
     expect(packed.purchaseRub).toBe(5400);
   });
 
+  it("для закупки сравнивает даты накладных, включая внесённые задним числом", () => {
+    const station = { days: "30", purchaseDays: "35", purchaseMode: "packs", inv: { Mint: { end: "150" } },
+      arrivals: [
+        { id: "entered-late", name: "Mint", brand: "Sebero", grams: "100", price: "600", packG: "100",
+          purchaseDate: "2026-11-14", supplier: "Склад Восток" },
+        { id: "from-invoice", invoiceId: "later", name: "Mint", brand: "Sebero", grams: "100", price: "900", packG: "100" },
+        { id: "earlier", name: "Mint", brand: "Sebero", grams: "250", price: "2000", packG: "250",
+          purchaseDate: "2026-11-19", supplier: "Склад Север" },
+      ], invoices: [{ id: "later", purchaseDate: "2026-11-25", supplier: "Склад Восток" }] };
+    const { shelf } = both(station);
+    const mint = row(shelf, "Mint");
+    expect(mint).toMatchObject({ latest: { pricePerG: 9, packG: 100, date: "2026-11-25", supplier: "Склад Восток" },
+      toOrder: 200, orderPacks: 2, orderRub: 1800 });
+    expect(mint.perG).toBeCloseTo(3500 / 450, 6);
+    const reopened = both({ ...station, arrivals: station.arrivals.slice(0, 1), invoices: [],
+      inv: { Mint: { start: "450", end: "150" } }, purchaseTerms: { [mint.key]: mint.latest }, prices: { Mint: "8" } }).shelf;
+    expect(row(reopened, "Mint").latest).toEqual(mint.latest);
+  });
+
   it("держит последнюю цену и фасовку после закрытия и отмечает отсутствие цены у других позиций", () => {
     const { shelf } = both({ purchaseMode: "packs", inv: {
       Sebero: { start: "400", end: "100" }, Лайм: { start: "100", end: "20" },
