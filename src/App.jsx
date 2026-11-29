@@ -10,6 +10,7 @@ import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock 
 import { readMixRecipe } from "./recipe-paste.js";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { compareCostPeriods } from "./cost-changes.js";
+import { queuedReportsCsv } from "./queued-reports.js";
 import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -31,7 +32,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "33 · 29 ноября 2026";
+const APP_VERSION = "34 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -252,11 +253,11 @@ function PurchaseSource({ value, onChange }) {
   </>;
 }
 
-const Pick = ({ label, hint, value, onChange, options }) => (
+const Pick = ({ label, hint, value, onChange, options, disabled }) => (
   <label className="row">
     <span className="lb">{label}{hint && <small>{hint}</small>}</span>
     <span className="val sel">
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
+      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
         {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
       </select>
     </span>
@@ -274,6 +275,28 @@ const Tap = ({ children, onClick, tone, disabled }) => (
   <button type="button" className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
     <span>{children}</span></button>
 );
+
+function ReportQueue({ entries, currentVenue, downloading, busy, onRetry }) {
+  const [position, setPosition] = useState(0);
+  const index = Math.min(position, entries.length - 1);
+  const selected = entries[index];
+  const labels = entries.map((entry, i) => {
+    const moment = new Date(entry.ts);
+    const date = Number.isNaN(moment.getTime()) ? "" : moment.toLocaleString("ru-RU", {
+      day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+    const cost = Number.isFinite(entry.total) ? `${f(entry.total, 1)} ₽` : "";
+    return [String(i), [entry.venue || "Заведение", date, cost].filter(Boolean).join(" · ")];
+  });
+  return <>
+    <Stat label="Ждут отправки" value={String(entries.length)}
+      note={entries.length === 1 && selected.venue && selected.venue !== currentVenue ? selected.venue : undefined} />
+    {entries.length > 1 && <Pick label="Выбрать отчёт" options={labels} value={String(index)}
+      onChange={value => setPosition(Number(value))} disabled={busy} />}
+    <Tap onClick={() => onRetry(selected)} disabled={busy}>Повторить из очереди</Tap>
+    {downloading && <a className="row tap" href={downloading} download="foodcost-очередь.csv">Скачать очередь CSV</a>}
+  </>;
+}
 
 function InventoryInputNotice({ onEdit }) {
   return <Section>
@@ -1305,6 +1328,9 @@ export default function FoodCost() {
     return "\uFEFF" + [head, ...lines].join("\n");
   }, [shelf]);
 
+  const pendingReportsHref = useMemo(() => d.queue?.length
+    ? "data:text/csv;charset=utf-8," + encodeURIComponent(queuedReportsCsv(d.queue)) : "", [d.queue]);
+
   const historyCsv = useMemo(() => {
     const head = "Дата;Дней;Себестоимость ₽;Табак ₽;Уголь ₽;Чаши ₽;Расходники ₽;Цена ₽;Food cost %;Маржа ₽;Цена грамма ₽;Норма г;Факт закладка г;Реализация г;Реализация ₽;Остаток г;Остаток ₽";
     const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
@@ -1491,7 +1517,10 @@ export default function FoodCost() {
       {storageStatus === "conflict" ? <div className="storage-actions">
         <button type="button" onClick={exportBackup}>Скачать свои расчёты</button>
         <button type="button" onClick={() => reloadStation(true)}>Открыть копию Telegram</button>
-        {d.queue?.length > 0 && <small>Неподтверждённых отчётов на устройстве: {d.queue.length}. Они доступны в разделе «Отчёт».</small>}
+        {pendingReportsHref && <>
+          <a href={pendingReportsHref} download="foodcost-очередь.csv">Скачать очередь CSV</a>
+          <small>Неподтверждённых отчётов на устройстве: {d.queue.length}.</small>
+        </>}
       </div> : store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
     </div>
   );
@@ -2210,12 +2239,8 @@ export default function FoodCost() {
               {sent === "ok" && <div className="row" role="status">Отправлено ✓</div>}
               {sent === "unconfirmed" && <div className="row alert" role="status">Отправка не подтверждена. Отчёт в очереди.</div>}
               {sent === "full" && <div className="row alert" role="status">Очередь заполнена. Скопируйте текущий отчёт или отправьте один из сохранённых.</div>}
-              {(d.queue || []).length > 0 && <>
-                <Stat label="Ждут отправки" value={String(d.queue.length)}
-                  note={d.queue[0].venue && d.queue[0].venue !== d.profile.venue ? `Первый отчёт · ${d.queue[0].venue}` : undefined} />
-                <Tap onClick={() => sendReport(d.queue[0])} disabled={sent === "wait" || deleting}>
-                  Повторить из очереди</Tap>
-              </>}
+              {d.queue?.length > 0 && <ReportQueue key={d.venueId} entries={d.queue} currentVenue={d.profile.venue}
+                busy={sent === "wait" || deleting} onRetry={sendReport} downloading={storageStatus !== "conflict" && pendingReportsHref} />}
             </Section>
 
             <section className="sect" aria-label="Динамика по периодам">
@@ -2390,8 +2415,9 @@ const CSS = `
 .storage-notice span { flex:1 1 205px; }
 .storage-actions { display:flex; flex-wrap:wrap; gap:0 14px; }
 .storage-actions small { flex:0 0 100%; }
-.storage-notice button { min-height:44px; border:0; padding:0; background:transparent; color:var(--blue);
+.storage-notice button, .storage-actions a { min-height:44px; border:0; padding:0; background:transparent; color:var(--blue);
   font:inherit; font-weight:600; text-align:left; cursor:pointer; }
+.storage-actions a { display:inline-flex; align-items:center; text-decoration:none; }
 .invoice-name { min-width:0; overflow-wrap:anywhere; }
 .hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 
@@ -2521,7 +2547,7 @@ const CSS = `
 .val em { font-style:normal; font-size:15px; color:var(--sec); white-space:nowrap; }
 .val.sel { gap:3px; }
 .val.sel:after { content:"⌄"; font-size:14px; color:var(--sec); line-height:1; margin-top:-5px; }
-.val select { background:none; border:0; outline:none; color:var(--blue); font-size:17px;
+.val select { min-width:0; max-width:100%; background:none; border:0; outline:none; color:var(--blue); font-size:17px;
   text-align:right; text-align-last:right; appearance:none; -webkit-appearance:none; cursor:pointer; }
 .num { font-variant-numeric:tabular-nums; }
 .out { font-size:17px; color:var(--sec); text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }

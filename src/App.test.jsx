@@ -1096,6 +1096,21 @@ describe("отчёт", () => {
     expect(screen.queryByText("Ждут отправки")).toBeNull();
   });
 
+  it("повторяет выбранный отчёт другой площадки с исходным ID", async () => {
+    const first = { type: "report", requestId: "r_first", venue: "Nebo Lounge", ts: "2026-11-28T15:00Z", total: 300 };
+    const second = { ...first, requestId: "r_second", venue: "Набережная", total: 365.5 };
+    seed({ seenDemo: true, queue: [first, second] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    const selector = screen.getByRole("combobox", { name: /Выбрать отчёт/ });
+    fireEvent.change(selector, { target: { value: "1" } });
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Повторить из очереди" }));
+    await screen.findByText("Отправлено ✓");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(second);
+    expect(JSON.parse(localStorage.getItem(KEY)).queue).toEqual([first]);
+  });
+
   it("сохраняет идентификатор отчёта до запроса и повторно использует его после потери ответа", async () => {
     let persisted;
     fetchMock.mockImplementationOnce((_url, { body }) => {
