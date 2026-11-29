@@ -38,7 +38,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "41 · 30 ноября 2026";
+const APP_VERSION = "42 · 30 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -972,8 +972,7 @@ export default function FoodCost() {
   const backupRead = useRef(0);
   const committingInvoice = useRef(false);
   const [d, setStation] = useState(DEFAULTS);
-  const [launch] = useState(() => guideLaunch(window.location, tg));
-  const [tab, setTab] = useState(launch.destination?.tab ?? "cost");
+  const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
   const [storageStatus, setStorageStatus] = useState("device");
   const [backupMessage, setBackupMessage] = useState("");
@@ -985,7 +984,7 @@ export default function FoodCost() {
   const profileButton = useRef(null);
   const helpButton = useRef(null);
   const [guideSession, setGuideSession] = useState(null);
-  const [guideTarget, setGuideTarget] = useState(launch.destination);
+  const [guideTarget, setGuideTarget] = useState(null);
   const [imp, setImp] = useState(null);         // состояние импорта накладной
   const [sent, setSent] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -1049,6 +1048,19 @@ export default function FoodCost() {
   };
 
   useEffect(() => {
+    const followFragment = () => {
+      const { destination } = guideLaunch(window.location, tg);
+      if (!destination) return;
+      setTab(destination.tab);
+      setGuideSession(current => current?.visible ? { ...current, visible: false } : current);
+      setSheet(null);
+      setGuideTarget({ ...destination });
+    };
+    window.addEventListener("hashchange", followFragment);
+    return () => window.removeEventListener("hashchange", followFragment);
+  }, []);
+
+  useEffect(() => {
     if (sheet || !sheetOpener.current) return;
     const focus = sheetOpener.current.isConnected ? sheetOpener.current : profileButton.current;
     sheetOpener.current = null;
@@ -1079,6 +1091,11 @@ export default function FoodCost() {
       const next = { ...DEFAULTS, ...loaded.data };
       savedState.current = next;
       setD(next);
+      const launch = guideLaunch(window.location, tg);
+      if (launch.destination) {
+        setTab(launch.destination.tab);
+        setGuideTarget(launch.destination);
+      }
       const key = guidePreferenceKey(next.profile);
       const progress = readGuideProgress(key);
       if (progress) {
@@ -1091,7 +1108,7 @@ export default function FoodCost() {
       setReady(true);
     })();
     return () => { active = false; };
-  }, [launch, store]);
+  }, [store]);
 
   useEffect(() => {
     if (!ready || d === savedState.current) return;
@@ -1717,11 +1734,13 @@ export default function FoodCost() {
 
   if (!ready) return <div className="ios" data-theme={theme}><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
   if (!d.profile?.consent) return <Onboarding theme={theme} storageNotice={storageNotice} onDone={(p) => {
+    const launch = guideLaunch(window.location, tg);
     const profile = { ...p, consent: true };
     set({ profile });
     updateGuide({ status: "offered", step: 0 }, !launch.direct, guidePreferenceKey(profile));
     go(launch.destination?.tab ?? "stock");
-    if (!launch.direct) setGuideTarget({ id: GUIDE_TITLE });
+    if (launch.destination) setGuideTarget(launch.destination);
+    else if (!launch.direct) setGuideTarget({ id: GUIDE_TITLE });
   }} />;
 
   const TABS = [["stock", "1 Приход"], ["inv", "2 Остатки"], ["cost", "3 Расчёт"], ["rep", "4 Отчёт"]];

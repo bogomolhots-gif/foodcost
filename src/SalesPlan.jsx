@@ -52,6 +52,7 @@ function RewardControls({ reward, valid }) {
   else if (pending) status = "Текущая попытка ждёт подтверждения. Можно проверить её статус.";
   else if (retryAt > Date.now()) status = `Повторный просмотр будет доступен после ${moscowTime.format(retryAt)} по Москве.`;
   else if (info?.status === "confirmed") status = "Срок доступа закончился. Проверьте доступность нового просмотра.";
+  else if (info?.status === "expired" && canWatch) status = "Можно начать новый просмотр.";
   else if (info?.status === "expired" || info?.status === "pending") status = "Срок попытки истёк. Проверьте доступность нового просмотра.";
   else if (!canWatch && info) status = "Реклама сейчас недоступна. Попробуйте позже.";
 

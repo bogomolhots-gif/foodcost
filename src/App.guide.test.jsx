@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import App from "./App.jsx";
 import { DEFAULTS } from "./calc.js";
@@ -169,6 +169,7 @@ it("оставляет существующему профилю обычный 
 it.each([
   ["/#foodcost-report", "4 Отчёт", "Текст для управляющего"],
   ["/#foodcost-mix", "3 Расчёт", "Себестоимость микса"],
+  ["/#foodcost-sales-plan", "3 Расчёт", "План продаж"],
 ])("при открытии %s сразу показывает целевой раздел", async (path, tab, section) => {
   await register();
   click("Начать знакомство", within(guide()));
@@ -179,6 +180,17 @@ it.each([
   expect(screen.getByRole("region", { name: section })).toHaveFocus();
   expect(screen.queryByRole("region", { name: "Знакомство с Food Cost" })).toBeNull();
   expect(help()).toBeEnabled();
+});
+
+it("возвращает к плану продаж по ссылке в открытом приложении", async () => {
+  await register();
+  click("Начать знакомство", within(guide()));
+  activeTab("1 Приход");
+  window.location.hash = "foodcost-sales-plan";
+  await waitFor(() => activeTab("3 Расчёт"));
+  expect(screen.getByRole("region", { name: "План продаж" })).toHaveFocus();
+  expect(screen.queryByRole("region", { name: "Знакомство с Food Cost" })).toBeNull();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it("оставляет первый экран доступным при запуске Telegram с параметром", async () => {

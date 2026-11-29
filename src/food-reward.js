@@ -1,21 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { openAdsgram } from "./adsgram.js";
+import { loadAdsgram } from "./adsgram.js";
 import { hasTelegramLaunch } from "./telegram-surface.js";
 
 const apiOrigin = "https://tbf-api-karen-djin.waw0.amvera.tech";
 const statuses = new Set(["unavailable", "ready", "pending", "confirmed", "expired"]);
 const adBlockId = /^[1-9]\d*$/u;
+const validAttemptId = /^[A-Za-z0-9_-]{32}$/u;
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const future = value => Date.parse(value) > Date.now();
 const hasAd = info => info?.available === true && typeof info.blockId === "string" && adBlockId.test(info.blockId);
-const currentAttempt = (info, attemptId) => info.status === "pending" && info.attemptId === attemptId && future(info.expiresAt);
+const currentAttempt = (info, attemptId) => info?.status === "pending" && info.attemptId === attemptId && future(info.expiresAt);
+const canReserve = info => hasAd(info) && (info.status === "ready" ||
+  (info.status === "expired" && (!info.retryAt || Date.parse(info.retryAt) <= Date.now())));
 
 function foodLaunchData(telegram) {
   if (!hasTelegramLaunch(telegram)) return null;
   const raw = telegram.initData;
   try {
     const user = JSON.parse(new URLSearchParams(raw).get("user"));
-    if (Number.isSafeInteger(user?.id) && user.id > 0) return raw;
+    if (Number.isSafeInteger(user?.id) && user.id > 0) return { raw, userId: user.id };
   } catch { /* A food session needs a signed Telegram user. */ }
   return null;
 }
@@ -39,8 +42,8 @@ async function request(initData, path, method = "GET", attemptId) {
 }
 
 export function recordFoodActivity(telegram) {
-  const initData = foodLaunchData(telegram);
-  if (initData) void request(initData, "activity", "POST").catch(() => {});
+  const launch = foodLaunchData(telegram);
+  if (launch) void request(launch.raw, "activity", "POST").catch(() => {});
 }
 
 function randomAttempt() {
@@ -48,8 +51,28 @@ function randomAttempt() {
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_");
 }
 
+function readCompletion(key) {
+  if (!key) return null;
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(key));
+    if (typeof saved?.attemptId === "string" && validAttemptId.test(saved.attemptId) &&
+      typeof saved.expiresAt === "string") return saved;
+  } catch { /* A recovered completion is optional. */ }
+  return null;
+}
+
+function writeCompletion(key, completion) {
+  if (!key) return;
+  try {
+    if (completion) window.localStorage.setItem(key, JSON.stringify(completion));
+    else window.localStorage.removeItem(key);
+  } catch { /* The current WebView can still retry. */ }
+}
+
 export function useFoodReward(telegram) {
-  const initData = foodLaunchData(telegram);
+  const launch = foodLaunchData(telegram);
+  const initData = launch?.raw;
+  const completionKey = launch ? `foodcost:reward:finish:v1:${launch.userId}` : null;
   const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -68,7 +91,10 @@ export function useFoodReward(telegram) {
   useEffect(() => {
     const remaining = deadline - Date.now();
     if (!(remaining > 0)) return;
-    const timer = setTimeout(() => refreshClock(value => value + 1), remaining + 1);
+    const timer = setTimeout(() => {
+      refreshClock(value => value + 1);
+      setNotice("");
+    }, remaining + 1);
     return () => clearTimeout(timer);
   }, [deadline]);
 
@@ -94,14 +120,25 @@ export function useFoodReward(telegram) {
     }
   }
 
-  async function reportCompletion(attemptId) {
-    let confirmation;
+  async function sendReceipt(action, attemptId) {
     try {
-      confirmation = await readStatus("finish", attemptId);
+      return await readStatus(action, attemptId);
     } catch {
       await pause(350);
-      if (!alive.current) return;
-      confirmation = await readStatus("finish", attemptId);
+      return alive.current ? readStatus(action, attemptId) : null;
+    }
+  }
+
+  function clearCompletion(attemptId) {
+    const memo = completedView.current;
+    if (memo?.key === completionKey && memo.receipt.attemptId === attemptId) completedView.current = null;
+    if (readCompletion(completionKey)?.attemptId === attemptId) writeCompletion(completionKey, null);
+  }
+
+  async function reportCompletion(attemptId) {
+    let confirmation = await sendReceipt("finish", attemptId);
+    if (confirmation?.browserDone === true || confirmation?.status === "confirmed" || confirmation?.status === "expired") {
+      clearCompletion(attemptId);
     }
     for (const wait of [450, 1100, 2000]) {
       if (!currentAttempt(confirmation, attemptId)) return;
@@ -117,23 +154,36 @@ export function useFoodReward(telegram) {
   function refresh() {
     return run(async () => {
       const latest = await readStatus();
-      const attemptId = completedView.current;
-      if (attemptId && currentAttempt(latest, attemptId) && !latest.browserDone) await reportCompletion(attemptId);
+      if (!alive.current) return;
+      const memo = completedView.current;
+      const receipt = memo?.key === completionKey ? memo.receipt : readCompletion(completionKey);
+      if (!receipt) return;
+      if (future(receipt.expiresAt) && currentAttempt(latest, receipt.attemptId) && latest.browserDone === false) {
+        await reportCompletion(receipt.attemptId);
+      } else if (latest.status !== "unavailable" || !future(receipt.expiresAt)) {
+        clearCompletion(receipt.attemptId);
+      }
     });
   }
 
   function watch() {
-    if (info?.status !== "ready" || !hasAd(info)) return;
+    if (!canReserve(info)) return;
     return run(async () => {
+      // Keep the reservation window available if the SDK script cannot load.
+      let sdk;
+      try { sdk = await loadAdsgram(); }
+      catch {
+        if (alive.current) setNotice("Реклама сейчас недоступна.");
+        return;
+      }
+      if (!alive.current) return;
       const attemptId = randomAttempt();
-      const reserved = await readStatus("start", attemptId);
+      const reserved = await sendReceipt("start", attemptId);
       if (!currentAttempt(reserved, attemptId) || !hasAd(reserved) || reserved.browserDone !== false || !alive.current) return;
 
       let result;
       try {
-        const controller = await openAdsgram(reserved.blockId);
-        if (!alive.current || !future(reserved.expiresAt)) return;
-        result = await controller.show();
+        result = await sdk.init({ blockId: reserved.blockId }).show();
       } catch (failure) {
         if (alive.current) setNotice(failure?.error === false ? "Просмотр прерван." : "Реклама сейчас недоступна.");
         return;
@@ -143,12 +193,15 @@ export function useFoodReward(telegram) {
         setNotice(result?.error ? "Реклама сейчас недоступна." : "Просмотр прерван.");
         return;
       }
-      completedView.current = attemptId;
+      // Keep only enough to redeliver the browser signal after a restart.
+      const receipt = { attemptId, expiresAt: reserved.expiresAt };
+      completedView.current = { key: completionKey, receipt };
+      writeCompletion(completionKey, receipt);
       await reportCompletion(attemptId);
     });
   }
 
   const unlocked = info?.status === "confirmed" && future(info.passUntil);
-  const canWatch = info?.status === "ready" && hasAd(info);
+  const canWatch = canReserve(info);
   return { signed: !!initData, info, busy, notice, unlocked, canWatch, refresh, watch };
 }

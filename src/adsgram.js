@@ -6,7 +6,7 @@ export function interstitialBlockId(value) {
   return digits ? "int-" + digits : null;
 }
 
-function loadAdsgram() {
+export function loadAdsgram() {
   if (typeof window.Adsgram?.init === "function") return Promise.resolve(window.Adsgram);
   if (loadingSdk) return loadingSdk;
   loadingSdk = new Promise((resolve, reject) => {

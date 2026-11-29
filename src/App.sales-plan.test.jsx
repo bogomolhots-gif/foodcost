@@ -141,6 +141,113 @@ it("при наличии другой незавершённой попытки
   expect(requests("/food/adsgram/finish")).toHaveLength(0);
 });
 
+it("после тихого периода разрешает новую попытку при ответе expired без retryAt", async () => {
+  await boot();
+  const previous = { ...pending("a".repeat(32)), status: "expired", expiresAt: new Date(Date.now() - 1000).toISOString() };
+  status = () => ({ ...previous, retryAt: new Date(Date.now() + 90_000).toISOString() });
+  const show = vi.fn(async () => ({ done: false, error: false }));
+  window.Adsgram = { init: () => ({ show }) };
+  openPlan();
+  await plan().findByText(/Повторный просмотр будет доступен после/);
+  expect(plan().queryByRole("button", { name: "Посмотреть рекламу и открыть" })).toBeNull();
+  status = () => ({ ...previous, retryAt: null });
+  click("Проверить доступность");
+  fireEvent.click(await plan().findByRole("button", { name: "Посмотреть рекламу и открыть" }, { timeout: 700 }));
+  await waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+  expect(requests("/food/adsgram/finish")).toHaveLength(0);
+});
+
+it("при недоступном скрипте AdsGram позволяет повторить загрузку без брони незапущенного показа", async () => {
+  await boot();
+  openPlan();
+  fireEvent.click(await plan().findByRole("button", { name: "Посмотреть рекламу и открыть" }));
+  await waitFor(() => expect(document.querySelector(sdk)).not.toBeNull());
+  fireEvent.error(document.querySelector(sdk));
+  expect(await plan().findByText("Реклама сейчас недоступна.")).toBeVisible();
+  expect(document.querySelector(sdk)).toBeNull();
+  expect(requests("/food/adsgram/start")).toHaveLength(0);
+
+  const show = vi.fn(async () => ({ done: false, error: false }));
+  window.Adsgram = { init: () => ({ show }) };
+  click("Посмотреть рекламу и открыть");
+  await waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+  expect(requests("/food/adsgram/start")).toHaveLength(1);
+});
+
+it("при потере ответа бронирования повторяет тот же ID и показывает только один ролик", async () => {
+  await boot();
+  const startIds = [];
+  start = attemptId => {
+    startIds.push(attemptId);
+    if (startIds.length === 1) throw new Error("Резерв создан, ответ потерян");
+    return pending(startIds[0]);
+  };
+  const show = vi.fn(async () => ({ done: false, error: false }));
+  window.Adsgram = { init: () => ({ show }) };
+  openPlan();
+  fireEvent.click(await plan().findByRole("button", { name: "Посмотреть рекламу и открыть" }));
+  await waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+  expect(startIds).toHaveLength(2);
+  expect(startIds[0]).toBe(startIds[1]);
+  expect(requests("/food/adsgram/finish")).toHaveLength(0);
+});
+
+it("после перезагрузки досылает завершение той же попытки и ждёт второго сигнала", async () => {
+  const storageKey = await boot();
+  const savedStation = localStorage.getItem(storageKey);
+  let attempt;
+  let browserDone = false;
+  let providerDone = false;
+  let online = false;
+  const state = () => ({ ...pending(attempt, browserDone), ...(browserDone && providerDone && {
+    status: "confirmed", passUntil: new Date(Date.now() + 90_000).toISOString(),
+  }) });
+  start = id => { attempt = id; return state(); };
+  finish = id => {
+    expect(id).toBe(attempt);
+    if (!online) throw new Error("Передача завершения прервана");
+    browserDone = true;
+    return state();
+  };
+  const show = vi.fn(async () => ({ done: true, error: false }));
+  window.Adsgram = { init: () => ({ show }) };
+  openPlan();
+  fireEvent.click(await plan().findByRole("button", { name: "Посмотреть рекламу и открыть" }));
+  await plan().findByText(/Не удалось проверить доступ/);
+  expect(browserDone).toBe(false);
+  expect(requests("/food/adsgram/finish")).toHaveLength(2);
+
+  cleanup();
+  online = true;
+  status = state;
+  await boot();
+  openPlan();
+  await waitFor(() => expect(browserDone).toBe(true));
+  expect(plan().queryByLabelText("Кальянов за смену")).not.toBeInTheDocument();
+  providerDone = true;
+  expect(await plan().findByLabelText("Кальянов за смену")).toBeVisible();
+  expect(requests("/food/adsgram/start")).toHaveLength(1);
+  expect(show).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem(storageKey)).toBe(savedStation);
+});
+
+it.each([
+  ["чужого аккаунта", 606061, "b", 60_000],
+  ["иной попытки", 606060, "c", 60_000],
+  ["истёкшей записи", 606060, "b", -1000],
+])("не досылает завершение для %s", async (_title, owner, token, remaining) => {
+  status = () => pending("b".repeat(32));
+  localStorage.setItem(`foodcost:reward:finish:v1:${owner}`, JSON.stringify({
+    attemptId: token.repeat(32), expiresAt: new Date(Date.now() + remaining).toISOString(),
+  }));
+  await boot();
+  openPlan();
+  const check = await plan().findByRole("button", { name: "Проверить подтверждение" });
+  await waitFor(() => expect(check).toBeEnabled());
+  expect(requests("/food/adsgram/finish")).toHaveLength(0);
+  expect(plan().queryByLabelText("Кальянов за смену")).not.toBeInTheDocument();
+});
+
 it.each([
   [{ done: false, error: false, state: "destroy" }, /Просмотр прерван/],
   [{ done: false, error: true, state: "load" }, /Реклама сейчас недоступна/],
@@ -171,4 +278,14 @@ it("принимает действующий пропуск с выключен
   await plan().findByText(/Срок доступа закончился/);
   expect(plan().queryByLabelText("Кальянов за смену")).not.toBeInTheDocument();
   expect(document.querySelector(sdk)).toBeNull();
+});
+
+it("закрывает план с истёкшим московским пропуском без перезагрузки", async () => {
+  status = () => ({ ...pending("b".repeat(32), true), status: "confirmed", passUntil: new Date(Date.now() + 230).toISOString() });
+  await boot();
+  openPlan();
+  expect(await plan().findByLabelText("Кальянов за смену")).toBeVisible();
+  expect(await plan().findByText(/Срок доступа закончился/)).toBeVisible();
+  expect(plan().queryByLabelText("Кальянов за смену")).not.toBeInTheDocument();
+  expect(requests("/food/adsgram/start")).toHaveLength(0);
 });
