@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, computeShelf, computeCost, computeMixQuote, DEFAULTS } from "./calc.js";
 import { createStationStorage } from "./storage.js";
-import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue } from "./stations.js";
+import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
+  venueComparison, venueComparisonCsv } from "./stations.js";
 import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice } from "./invoice.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -26,7 +27,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "15 · 29 ноября 2026";
+const APP_VERSION = "16 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1" };
 
@@ -393,11 +394,15 @@ function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
   );
 }
 
-function VenueSheet({ current, others, onOpen, onCreate, onClose, busy }) {
+function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
   const [adding, setAdding] = useState(false);
+  const [comparing, setComparing] = useState(false);
   const [name, setName] = useState("");
   const title = useRef(null);
   useEffect(() => { title.current?.focus(); }, []);
+  const current = station.profile.venue;
+  const others = station.venueArchives;
+  const overview = useMemo(() => comparing ? venueComparison(station) : [], [comparing, station]);
   const cleanName = name.trim();
   const duplicate = [current, ...others.map(venue => venue.name)].some(label =>
     String(label ?? "").trim().toLocaleLowerCase("ru") === cleanName.toLocaleLowerCase("ru"));
@@ -411,6 +416,8 @@ function VenueSheet({ current, others, onOpen, onCreate, onClose, busy }) {
         {others.map(venue => <button key={venue.id} type="button" className="row tap venue-option" disabled={busy}
           aria-label={`Открыть ${venue.name}`} onClick={() => onOpen(venue.id)}>{venue.name}<span aria-hidden="true">›</span></button>)}
         {!adding && <Tap onClick={() => setAdding(true)} disabled={busy}>Добавить заведение</Tap>}
+        {others.length > 0 && <Tap onClick={() => setComparing(value => !value)}>
+          {comparing ? "Свернуть сравнение" : "Сравнить заведения"}</Tap>}
       </Section>
       {adding && <form onSubmit={event => { event.preventDefault(); if (cleanName && !duplicate && !busy) onCreate(cleanName); }}>
         <Section title="Новое заведение">
@@ -423,6 +430,23 @@ function VenueSheet({ current, others, onOpen, onCreate, onClose, busy }) {
           <Tap tone="sub" onClick={() => setAdding(false)}>Отменить</Tap>
         </Section>
       </form>}
+      {comparing && <div role="region" aria-label="Сравнение заведений">
+        <Section title="Сравнение заведений">
+          {overview.map(venue => <article key={venue.id} className="row block venue-summary">
+            <h3>{venue.name}</h3>
+            {(venue.demo || venue.preliminary) && <p className="venue-summary-note">{venue.demo ? "Параметры примера" : "Цена остатков требует уточнения"}</p>}
+            <dl>
+              <div><dt>Себестоимость чаши</dt><dd>{f(venue.cost, 1)} ₽</dd></div>
+              <div><dt>Цена в меню</dt><dd>{venue.menuPrice === null ? "—" : `${f(venue.menuPrice)} ₽`}</dd></div>
+              <div><dt>Food cost</dt><dd>{venue.foodCost === null ? "—" : `${f(venue.foodCost, 1)}%`}</dd></div>
+            </dl>
+            <p className="venue-summary-note">Полка {f(venue.flavors)} · замерено {f(venue.counted)}
+              {venue.lastClosed && ` · период закрыт ${shortDate(venue.lastClosed + "T12:00:00")}`}</p>
+          </article>)}
+          <a className="row tap" download="foodcost-заведения.csv"
+            href={"data:text/csv;charset=utf-8," + encodeURIComponent(venueComparisonCsv(overview))}>Скачать сравнение CSV</a>
+        </Section>
+      </div>}
     </div>
   </div>;
 }
@@ -1749,7 +1773,7 @@ export default function FoodCost() {
           </div>
         </div>
       )}
-      {sheet === "venues" && <VenueSheet current={d.profile.venue} others={d.venueArchives}
+      {sheet === "venues" && <VenueSheet station={d}
         busy={deleting || sent === "wait"} onOpen={openVenue}
         onCreate={name => openVenue(`venue_${uniqueId()}`, name)} onClose={() => setSheet(null)} />}
     </div>
@@ -1838,6 +1862,11 @@ const CSS = `
 .venue-option { justify-content:space-between; overflow-wrap:anywhere; }
 .venue-input { display:grid; }
 .venue-input input { min-height:44px; width:100%; min-width:0; padding:9px 10px; border:0; border-radius:10px; background:var(--fill); }
+.venue-summary h3 { margin:0 0 8px; font-size:16px; overflow-wrap:anywhere; }
+.venue-summary dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,72px),1fr)); gap:8px; margin:0; }
+.venue-summary dt, .venue-summary .venue-summary-note { font-size:12px; color:var(--sec); line-height:1.3; }
+.venue-summary dd { margin:3px 0 0; font-weight:590; font-variant-numeric:tabular-nums; }
+.venue-summary .venue-summary-note { margin:7px 0 0; }
 .hero .cap { font-size:13px; color:var(--sec); }
 .hero .big { font-size:44px; font-weight:700; letter-spacing:-.03em; line-height:1.06; margin:2px 0 5px;
   font-variant-numeric:tabular-nums; }

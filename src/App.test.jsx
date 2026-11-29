@@ -1019,6 +1019,20 @@ describe("профиль", () => {
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ venue: "Набережная", price: 1250, flavors: 0 });
   }, 15_000);
 
+  it("показывает себестоимость обоих заведений и скачивает сравнение без профиля", async () => {
+    seed({ seenDemo: true, price: "1500", venueArchives: [{ id: "test", name: "Набережная", data: { ...DEFAULTS, manualGram: "5", price: "1200" } }] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Сменить заведение" }));
+    const places = screen.getByRole("dialog", { name: "Заведения" });
+    fireEvent.click(within(places).getByRole("button", { name: "Сравнить заведения" }));
+    const comparison = within(places).getByRole("region", { name: "Сравнение заведений" });
+    expect(within(comparison).getByText("256,5 ₽")).toBeVisible();
+    expect(within(comparison).getByText("184,5 ₽")).toBeVisible();
+    const link = within(comparison).getByRole("link", { name: "Скачать сравнение CSV" });
+    expect(decodeURIComponent(link.getAttribute("href"))).toContain("Набережная;184,5;1200");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("открывается, правится и правки видны в отчёте", async () => {
     seed();
     await boot();

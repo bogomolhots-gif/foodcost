@@ -1,4 +1,5 @@
-import { DEFAULTS } from "./calc.js";
+import { computeCost, computeShelf, DEFAULTS, r2 } from "./calc.js";
+import { invoiceCsvText } from "./invoice.js";
 
 export const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "days", "factHookahs"];
 
@@ -79,4 +80,32 @@ export function restoreCalculations(current, { data, venues }) {
     queue: current.queue, venueId: venues?.active.id ?? current.venueId,
     venueArchives: venues?.others ?? current.venueArchives,
   };
+}
+
+export function venueComparison(state) {
+  const venues = [{ id: state.venueId, name: state.profile.venue || "Заведение", data: state }, ...state.venueArchives];
+  return venues.map(({ id, name, data }) => {
+    const current = { ...DEFAULTS, ...data };
+    const shelf = computeShelf(current);
+    const cost = computeCost(current, shelf);
+    const closedAt = current.history[0]?.closedAt;
+    return {
+      id, name, cost: r2(cost.total), menuPrice: cost.price > 0 ? cost.price : null,
+      foodCost: cost.price > 0 ? r2(cost.fc) : null, margin: cost.price > 0 ? r2(cost.margin) : null,
+      flavors: shelf.rows.length, counted: shelf.rows.filter(row => row.counted && !row.invalidCount).length,
+      lastClosed: typeof closedAt === "string" ? closedAt.slice(0, 10) : "",
+      demo: !current.seenDemo, preliminary: current.gramSource === "auto" && shelf.openingPricesMissing > 0,
+    };
+  });
+}
+
+export function venueComparisonCsv(venues) {
+  const header = "Заведение;Себестоимость чаши ₽;Цена в меню ₽;Food cost %;Остаётся после себестоимости ₽;Ароматов;Замерено;Последний закрытый период;Состояние расчёта";
+  const decimal = value => value === null ? "" : String(value).replace(".", ",");
+  const lines = venues.map(venue => [
+    invoiceCsvText(venue.name), decimal(venue.cost), decimal(venue.menuPrice), decimal(venue.foodCost), decimal(venue.margin),
+    venue.flavors, venue.counted, venue.lastClosed,
+    venue.demo ? "Параметры примера" : venue.preliminary ? "Уточнить цену остатков" : "Текущий расчёт",
+  ].join(";"));
+  return "\uFEFF" + [header, ...lines].join("\n");
 }

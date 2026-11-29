@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { DEFAULTS } from "./calc.js";
-import { exportCalculations, readCalculations, restoreCalculations, switchVenue } from "./stations.js";
+import { exportCalculations, readCalculations, restoreCalculations, switchVenue, venueComparison, venueComparisonCsv } from "./stations.js";
 
 const primary = {
   ...DEFAULTS, profile: { venue: "Основной зал", name: "Мастер", phone: "+70000000000", consent: true },
@@ -40,4 +40,15 @@ it("отклоняет повреждённое дерево заведений 
   expect(readCalculations(backup).venues.others[0].data.profile).toBeUndefined();
   backup.venues.others.push(backup.venues.others[0]);
   expect(() => readCalculations(backup)).toThrow();
+});
+
+it("сравнивает расходы по площадкам и выгружает только показатели без контактов", () => {
+  const state = { ...switchVenue(primary, "venue_2", "=Набережная"), price: "0", manualGram: "5" };
+  const summary = venueComparison(state);
+  expect(summary[0]).toMatchObject({ name: "=Набережная", cost: 184.5, menuPrice: null, foodCost: null, flavors: 0 });
+  expect(summary[1]).toMatchObject({ name: "Основной зал", cost: 280.5, menuPrice: 1500, foodCost: 18.7, flavors: 1 });
+  const csv = venueComparisonCsv(summary);
+  expect(csv).toContain("'=Набережная;184,5;;");
+  expect(csv).toContain("Основной зал;280,5;1500;18,7");
+  expect(csv).not.toMatch(/\+7000|Мастер|report-1/u);
 });
