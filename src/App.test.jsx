@@ -524,6 +524,31 @@ const TWO_FLAVORS = {
 };
 
 describe("инвентаризация", () => {
+  it("закрывает остатки одноимённых товаров отдельно и проверяет ошибочный замер", async () => {
+    seed({
+      arrivals: [
+        { id: "n", name: "Mint", brand: "Север", grams: "100", price: "900" },
+        { id: "s", name: "Mint", brand: "Юг", grams: "100", price: "1400" },
+        ...Array.from({ length: 8 }, (_, i) => ({ id: `x${i}`, name: `Тест ${i}`, brand: "Запад", grams: "40", price: "220" })),
+      ],
+    });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.change(screen.getByLabelText("Найти аромат или бренд"), { target: { value: "mint" } });
+    expect(screen.queryByLabelText("Тест 0: осталось")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Mint · Север: осталось"), { target: { value: "101" } });
+    fireEvent.change(screen.getByLabelText("Mint · Юг: осталось"), { target: { value: "20" } });
+    const close = screen.getByRole("button", { name: "Закрыть период и начать новый" });
+    expect(close).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Mint · Север: осталось"), { target: { value: "60" } });
+    expect(close).toBeEnabled();
+    fireEvent.click(close);
+    await screen.findByText("Закрытые периоды · 1");
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    expect(screen.getByLabelText("Mint · Север: было")).toHaveValue("60");
+    expect(screen.getByLabelText("Mint · Юг: было")).toHaveValue("20");
+  });
+
   it("считает «ушло» как было + пришло − осталось", async () => {
     seed(TWO_FLAVORS);
     await boot();

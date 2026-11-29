@@ -11,40 +11,77 @@ export const n = (v) => {
 export const filled = (v) => v !== undefined && v !== null && String(v).trim() !== "";
 export const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
 
+const FLAVOR_KEY_PREFIX = "flavor:";
+const flavorKey = (name, brand) => brand ? FLAVOR_KEY_PREFIX + JSON.stringify([name, brand]) : name;
+
+function flavorFromKey(key) {
+  if (!key.startsWith(FLAVOR_KEY_PREFIX)) return null;
+  try {
+    const parts = JSON.parse(key.slice(FLAVOR_KEY_PREFIX.length));
+    if (Array.isArray(parts) && parts.length === 2 && parts.every(value => typeof value === "string" && value)) {
+      const [name, brand] = parts;
+      return { name, brand };
+    }
+  } catch { /* старое название может содержать тот же префикс */ }
+  return null;
+}
+
 /* Полка: по каждому аромату — цена грамма, реализация, остаток, запас в днях.
    Цена грамма — скользящее среднее:
    (остаток на начало × прошлая цена + сумма приходов) / (остаток на начало + вес приходов) */
 export function computeShelf(d) {
-  const inMap = new Map();
+  const groups = new Map();
+  const arrivalsByName = new Map();
+  const inventory = d.inv || {};
   (d.arrivals || []).forEach((a) => {
     const name = String(a.name || "").trim() || "—";
-    const cur = inMap.get(name) || { g: 0, rub: 0, brand: "" };
+    const brand = String(a.brand || "").trim();
+    const key = flavorKey(name, brand);
+    const cur = groups.get(key) || { key, name, brand, g: 0, rub: 0, inventoryKey: key };
     cur.g += n(a.grams);
     cur.rub += n(a.price);
-    if (a.brand) cur.brand = a.brand;
-    inMap.set(name, cur);
+    groups.set(key, cur);
+    const matches = arrivalsByName.get(name) ?? new Set();
+    matches.add(key);
+    arrivalsByName.set(name, matches);
   });
 
-  const names = new Set([...inMap.keys(), ...Object.keys(d.inv || {})]);
-  const days = Math.max(n(d.days), 1);
+  for (const inventoryKey of Object.keys(inventory)) {
+    const product = flavorFromKey(inventoryKey);
+    const matches = arrivalsByName.get(inventoryKey);
+    const only = matches?.size === 1 ? matches.values().next().value : null;
+    const key = !product && only && !Object.prototype.hasOwnProperty.call(inventory, only) ? only : inventoryKey;
+    const group = groups.get(key) ?? { key, name: product?.name ?? inventoryKey,
+      brand: product?.brand ?? "", g: 0, rub: 0 };
+    groups.set(key, { ...group, inventoryKey });
+  }
 
-  const rows = [...names].map((name) => {
-    const a = inMap.get(name) || { g: 0, rub: 0, brand: "" };
-    const iv = (d.inv || {})[name] || {};
-    const prevPrice = n((d.prices || {})[name]);
+  const days = Math.max(n(d.days), 1);
+  const nameCounts = new Map();
+  for (const row of groups.values()) nameCounts.set(row.name, (nameCounts.get(row.name) ?? 0) + 1);
+
+  const rows = [...groups.values()].map((a) => {
+    const iv = inventory[a.inventoryKey] || {};
+    const prevPrice = n((d.prices || {})[a.inventoryKey]);
     const startG = n(iv.start);
     const endG = n(iv.end);
     const counted = filled(iv.end);
 
     const baseG = startG + a.g;
-    const perG = baseG > 0 ? (startG * prevPrice + a.rub) / baseG : prevPrice;
+    const baseRub = startG * prevPrice + a.rub;
+    const perG = baseG > 0 ? baseRub / baseG : prevPrice;
 
     const used = counted ? startG + a.g - endG : 0;
-    const stockNow = counted ? endG : startG + a.g;
-    const perDay = counted && used > 0 ? used / days : 0;
+    const invalidCount = startG < 0 || (counted && (endG < 0 || used < 0));
+    const stockNow = counted && !invalidCount ? endG : Math.max(0, baseG);
+    const perDay = counted && !invalidCount && used > 0 ? used / days : 0;
+    const ambiguous = nameCounts.get(a.name) > 1;
 
     return {
-      name, brand: a.brand, inG: a.g, inRub: a.rub, startG, endG, counted,
+      key: a.key, inventoryKey: a.inventoryKey, name: a.name, brand: a.brand,
+      label: ambiguous ? `${a.name} · ${a.brand || "Бренд не указан"}` : a.name,
+      inG: a.g, inRub: a.rub, startG, endG, counted, invalidCount,
+      startValue: iv.start ?? "", endValue: iv.end ?? "", baseG, baseRub,
       perG, used, usedRub: used * perG,
       stockNow, stockRub: stockNow * perG,
       perDay,
@@ -55,22 +92,25 @@ export function computeShelf(d) {
 
   rows.sort((x, y) => (y.used - x.used) || (y.inG - x.inG) || x.name.localeCompare(y.name));
 
-  const countedRows = rows.filter((r) => r.counted);
+  const countedRows = rows.filter((r) => r.counted && !r.invalidCount);
   const usedG = countedRows.reduce((s, r) => s + r.used, 0);
   const usedRub = countedRows.reduce((s, r) => s + r.usedRub, 0);
   const inG = rows.reduce((s, r) => s + r.inG, 0);
   const inRub = rows.reduce((s, r) => s + r.inRub, 0);
+  const availableG = rows.reduce((s, r) => s + r.baseG, 0);
+  const availableRub = rows.reduce((s, r) => s + r.baseRub, 0);
 
   return {
     rows,
     anyCounted: countedRows.length > 0,
-    hasNegative: rows.some((r) => r.counted && r.used < 0),
+    hasNegative: rows.some((r) => r.invalidCount),
     inG, inRub,
     stockG: rows.reduce((s, r) => s + r.stockNow, 0),
     stockRub: rows.reduce((s, r) => s + r.stockRub, 0),
     usedG, usedRub,
     avgSold: usedG > 0 ? usedRub / usedG : 0,
     avgStock: inG > 0 ? inRub / inG : 0,
+    avgAvailable: availableG > 0 ? availableRub / availableG : 0,
   };
 }
 
@@ -79,7 +119,7 @@ export function computeCost(d, shelf) {
   const hookahs = Math.max(n(d.hookahs), 1);
   const gramsPerBowl = n(d.gramsPerBowl);
 
-  const avgAuto = shelf.anyCounted ? shelf.avgSold : shelf.avgStock;
+  const avgAuto = shelf.usedG > 0 ? shelf.avgSold : shelf.avgAvailable;
   const avgGram = d.gramSource === "auto" ? avgAuto : n(d.manualGram);
 
   const coalUnit = d.coalMode === "box"

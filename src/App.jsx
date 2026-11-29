@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as XLSX from "xlsx";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, computeShelf, computeCost, DEFAULTS } from "./calc.js";
 import { createStationStorage } from "./storage.js";
@@ -25,7 +24,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "3 · 29 ноября 2026";
+const APP_VERSION = "4 · 29 ноября 2026";
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -384,6 +383,7 @@ export default function FoodCost() {
   const [imp, setImp] = useState(null);         // состояние импорта накладной
   const [sent, setSent] = useState("");
   const [metric, setMetric] = useState("total");
+  const [shelfQuery, setShelfQuery] = useState("");
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
@@ -438,6 +438,9 @@ export default function FoodCost() {
 
   const shelf = useMemo(() => computeShelf(d), [d]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const query = shelfQuery.trim().toLocaleLowerCase("ru");
+  const inventoryRows = query ? shelf.rows.filter((row) => row.label.toLocaleLowerCase("ru").includes(query) ||
+    row.brand.toLocaleLowerCase("ru").includes(query)) : shelf.rows;
   const prev = (d.history || [])[0] || null;
   const dTotal = prev ? c.total - prev.total : 0;
 
@@ -493,16 +496,25 @@ export default function FoodCost() {
   const sessionG = sessionRows.reduce((t, a) => t + n(a.grams), 0);
   const sessionRub = sessionRows.reduce((t, a) => t + n(a.price), 0);
 
-  const setInv = (name, k, v) =>
-    setD((p) => ({ ...p, inv: { ...p.inv, [name]: { ...(p.inv[name] || {}), [k]: v } } }));
+  const setInv = (row, field, value) => setD((p) => {
+    const inv = { ...p.inv, [row.key]: { ...p.inv[row.inventoryKey], ...p.inv[row.key], [field]: value } };
+    const previousPrice = p.prices[row.inventoryKey];
+    const prices = row.key !== row.inventoryKey && previousPrice !== undefined && p.prices[row.key] === undefined
+      ? { ...p.prices, [row.key]: previousPrice } : { ...p.prices };
+    if (row.key !== row.inventoryKey) {
+      delete inv[row.inventoryKey];
+      delete prices[row.inventoryKey];
+    }
+    return { ...p, inv, prices };
+  });
 
   const closePeriod = async () => {
-    if (!(await ask("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся."))) return;
-    const inv = {}, prices = {};
-    shelf.rows.forEach((r) => {
-      inv[r.name] = { start: String(r2(r.stockNow)), end: "" };
-      if (r.perG > 0) prices[r.name] = String(r2(r.perG));
-    });
+    if (shelf.hasNegative) return;
+    const missing = shelf.rows.filter(row => !row.counted).length;
+    const note = missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "";
+    if (!(await ask("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся." + note))) return;
+    const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
+    const prices = Object.fromEntries(shelf.rows.filter(r => r.perG > 0).map(r => [r.key, String(r.perG)]));
     const snap = {
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
@@ -512,7 +524,7 @@ export default function FoodCost() {
       tobacco: r2(c.tobacco), coal: r2(c.coal), bowls: r2(c.bowls), supplies: r2(c.supplies),
       total: r2(c.total), price: c.price, fc: r2(c.fc), margin: r2(c.margin), hookahs: c.hookahs,
       top: shelf.rows.filter((r) => r.used > 0).slice(0, 5)
-        .map((r) => ({ name: r.name, used: r2(r.used), rub: r2(r.usedRub) })),
+        .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
     setD((p) => ({
       ...p, inv, prices, arrivals: [], factHookahs: "",
@@ -537,7 +549,7 @@ export default function FoodCost() {
     if (!file) return;
     setImp({ stage: "loading", msg: "Читаю файл…" });
     try {
-      const buf = await file.arrayBuffer();
+      const [buf, XLSX] = await Promise.all([file.arrayBuffer(), import("xlsx")]);
       const wb = XLSX.read(buf, { type: "array" });
       const ws = wb.Sheets[wb.SheetNames[0]];
       const grid = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false, defval: "" });
@@ -956,7 +968,7 @@ export default function FoodCost() {
                   onChange={(e) => setEntry({ ...entry, name: e.target.value })}
                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addLine(); } }} />
                 <datalist id="flavor-list">
-                  {shelf.rows.map((r) => <option key={r.name} value={r.name} />)}
+                  {[...new Set(shelf.rows.map(r => r.name))].map((name) => <option key={name} value={name} />)}
                 </datalist>
                 <input className="num packs" inputMode="decimal" value={entry.packs} aria-label="Пачек"
                   onChange={(e) => setEntry({ ...entry, packs: e.target.value })} />
@@ -992,7 +1004,7 @@ export default function FoodCost() {
               ) : (
                 <>
                   {shelf.rows.map((r) => (
-                    <div className="row" key={r.name}>
+                    <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.name}</b>
                         <small>{r.brand ? r.brand + " · " : ""}на полке {f(r.stockNow)} г</small></span>
                       <span className="out two"><b>{f(r.perG, 2)} ₽/г</b>
@@ -1029,7 +1041,7 @@ export default function FoodCost() {
           <>
             <Step num="2" title="Пересчитайте полку"
               text="Впишите по каждому аромату: сколько было в начале периода и сколько осталось сейчас. Разницу с учётом поставок приложение посчитает само."
-              status={shelf.anyCounted ? `Пересчитано ароматов: ${shelf.rows.filter((r) => r.counted).length} из ${shelf.rows.length}` : "Пересчёт ещё не начат"} />
+              status={shelf.anyCounted ? `Пересчитано ароматов: ${shelf.rows.filter((r) => r.counted && !r.invalidCount).length} из ${shelf.rows.length}` : "Пересчёт ещё не начат"} />
 
             <Section title="Период">
               <Field label="Сколько дней прошло" hint="между двумя пересчётами" unit="дней"
@@ -1041,29 +1053,33 @@ export default function FoodCost() {
                 <div className="empty">Сначала внесите поставки на вкладке «1 Приход».</div>
               ) : (
                 <>
+                  {shelf.rows.length > 8 && <Text label="Найти аромат или бренд" value={shelfQuery}
+                    onChange={setShelfQuery} placeholder="Название" />}
                   <div className="row heads"><span className="lb">Аромат</span>
                     <span className="pair"><em>было</em><em>осталось</em></span></div>
-                  {shelf.rows.map((r) => (
-                    <div className="row" key={r.name}>
+                  {!inventoryRows.length && <div className="empty">По этому запросу ничего не найдено.</div>}
+                  {inventoryRows.map((r) => (
+                    <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.name}</b>
-                        <small className={r.counted && r.used < 0 ? "warn" : ""}>
-                          {r.counted ? `пришло ${f(r.inG)} г · ушло ${f(r.used)} г`
+                        {r.label !== r.name && <small>{r.brand || "Бренд не указан"}</small>}
+                        <small className={r.invalidCount ? "warn" : ""}>
+                          {r.invalidCount ? "Проверьте вес" : r.counted ? `пришло ${f(r.inG)} г · ушло ${f(r.used)} г`
                             : `пришло ${f(r.inG)} г · впишите остаток`}</small>
                         {r.inG === 0 && (
                           <button className="mini" onClick={() => setD((p) => {
                             const inv = { ...p.inv }, prices = { ...p.prices };
-                            delete inv[r.name]; delete prices[r.name];
+                            delete inv[r.inventoryKey]; delete prices[r.inventoryKey];
                             return { ...p, inv, prices };
                           })}>убрать аромат</button>
                         )}
                       </span>
                       <span className="pair">
-                        <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.name}: было`}
-                          value={(d.inv[r.name] || {}).start ?? ""}
-                          onChange={(e) => setInv(r.name, "start", e.target.value)} />
-                        <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.name}: осталось`}
-                          value={(d.inv[r.name] || {}).end ?? ""}
-                          onChange={(e) => setInv(r.name, "end", e.target.value)} />
+                        <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: было`}
+                          aria-invalid={r.startG < 0 || undefined} value={r.startValue}
+                          onChange={(e) => setInv(r, "start", e.target.value)} />
+                        <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: осталось`}
+                          aria-invalid={r.invalidCount || undefined} value={r.endValue}
+                          onChange={(e) => setInv(r, "end", e.target.value)} />
                       </span>
                     </div>
                   ))}
@@ -1074,17 +1090,17 @@ export default function FoodCost() {
             {shelf.hasNegative && (
               <Section>
                 <div className="row alert"><span className="lb two"><b>Где-то ошибка в цифрах</b>
-                  <small>У аромата осталось больше, чем было плюс пришло. Так не бывает: либо забыли внести
-                    поставку, либо ошиблись при пересчёте. Пока не поправите — расчёт врёт.</small></span></div>
+                  <small>Проверьте отмеченные строки. Вес должен быть положительным или равным нулю.
+                    Конечный остаток не может превышать начальный вес и приходы.</small></span></div>
               </Section>
             )}
 
             {shelf.anyCounted && (
               <>
                 <Section title="Сколько выкурили">
-                  {shelf.rows.filter((r) => r.used > 0).map((r) => (
-                    <div className="row bar" key={r.name}>
-                      <div className="bar-top"><span>{r.name}</span>
+                  {shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).map((r) => (
+                    <div className="row bar" key={r.key}>
+                      <div className="bar-top"><span>{r.label}</span>
                         <span className="out">{f(r.used)} г · {f(r.usedRub)} ₽</span></div>
                       <div className="track">
                         <i style={{ width: `${shelf.usedG > 0 ? (r.used / shelf.usedG) * 100 : 0}%` }} /></div>
@@ -1121,8 +1137,8 @@ export default function FoodCost() {
                 <Section title="Что заказать"
                   footer="Считаем расход в день и добиваем полку до следующего такого же периода.">
                   {shelf.rows.filter((r) => r.perDay > 0).map((r) => (
-                    <div className="row" key={r.name}>
-                      <span className="lb two"><b>{r.name}</b>
+                    <div className="row" key={r.key}>
+                      <span className="lb two"><b>{r.label}</b>
                         <small>осталось {f(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small></span>
                       <span className="out two">
                         <b className={r.daysLeft !== null && r.daysLeft < 7 ? "warn" : ""}>
@@ -1134,7 +1150,7 @@ export default function FoodCost() {
                 </Section>
 
                 <Section footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
-                  <Tap onClick={closePeriod}>Закрыть период и начать новый</Tap>
+                  <Tap onClick={closePeriod} disabled={shelf.hasNegative}>Закрыть период и начать новый</Tap>
                 </Section>
               </>
             )}
@@ -1152,8 +1168,8 @@ export default function FoodCost() {
 
             <Section title="Табак"
               footer={d.gramSource === "auto"
-                ? (shelf.anyCounted ? "Берётся из шага 2: вес каждого аромата × его цена грамма."
-                  : shelf.rows.length > 0 ? "Пересчёт ещё не сделан — пока берётся средний по складу."
+                ? (shelf.usedG > 0 ? "Цена грамма по проверенной реализации на шаге 2."
+                  : shelf.rows.length > 0 ? "Средняя цена грамма с учётом начального остатка и поставок."
                     : "Данных нет. Внесите поставки или впишите цену грамма вручную.")
                 : "Если не знаете цифру — внесите поставки на шаге 1 и переключите на «Считать из таблицы»."}>
               <Pick label="Цена грамма" value={d.gramSource} onChange={(v) => set({ gramSource: v })}

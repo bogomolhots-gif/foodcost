@@ -42,6 +42,26 @@ describe("значения по умолчанию", () => {
 /* ═══════════════════ 2. Цена грамма ═══════════════════ */
 
 describe("цена грамма", () => {
+  it("разделяет одинаковые названия разных брендов без распределения старого остатка наугад", () => {
+    const { shelf } = both({
+      arrivals: [
+        { name: "Mint", brand: "Север", grams: "100", price: "900" },
+        { name: "Mint", brand: "Юг", grams: "100", price: "1400" },
+      ],
+      inv: { Mint: { start: "50" } }, prices: { Mint: "7" },
+    });
+    expect(shelf.rows).toHaveLength(3);
+    expect(shelf.rows.find(r => r.brand === "Север")).toMatchObject({ perG: 9, stockNow: 100 });
+    expect(shelf.rows.find(r => r.brand === "Юг")).toMatchObject({ perG: 14, stockNow: 100 });
+    expect(shelf.rows.find(r => r.brand === "")).toMatchObject({ perG: 7, stockNow: 50 });
+    expect(shelf.stockRub).toBe(2650);
+  });
+
+  it("использует цену оставшейся полки после закрытия периода без новых приходов", () => {
+    const { c } = both({ gramSource: "auto", prices: { Mint: "7.456789" }, inv: { Mint: { start: "50" } } });
+    expect(c.avgGram).toBeCloseTo(7.456789, 8);
+  });
+
   it("по двум приходам одного аромата — средневзвешенная, а не средняя арифметическая", () => {
     const { shelf } = both({
       arrivals: [
@@ -406,6 +426,17 @@ describe("пустое и нулевое", () => {
 /* ═══════════════════ 9. Ошибки в пересчёте ═══════════════════ */
 
 describe("отрицательный расход", () => {
+  it("исключает ошибочный замер из себестоимости и объёма реализации", () => {
+    const { shelf } = both({
+      arrivals: [{ name: "Mint", grams: "100", price: "1000" }, { name: "Melon", grams: "100", price: "1000" }],
+      inv: { Mint: { end: "500" }, Melon: { end: "50" } },
+    });
+    expect(shelf.hasNegative).toBe(true);
+    expect(shelf.usedG).toBe(50);
+    expect(shelf.usedRub).toBe(500);
+    expect(shelf.stockG).toBe(150);
+  });
+
   it("поднимает флаг hasNegative", () => {
     const shelf = computeShelf(state({
       inv: { Grape: { start: "0", end: "500" } },                          // осталось больше, чем было
