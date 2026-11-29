@@ -24,12 +24,12 @@ const PRIVACY_URL    = "https://bogomolhots-gif.github.io/foodcost/privacy.html"
 /* Разбор файлов идёт целиком на устройстве: Excel и CSV — через SheetJS,
    PDF — через pdf.js. Никаких внешних сервисов и нейросетей. */
 const TBF = {
-  bot: { url: "https://t.me/tbfapp_bot?startapp", handle: "@tbfapp_bot" },
-  channel: { url: "https://t.me/tabakbezfiltra", handle: "@tabakbezfiltra" },
+  bot: "https://t.me/tbfapp_bot?startapp",
+  channel: "https://t.me/tabakbezfiltra",
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "28 · 29 ноября 2026";
+const APP_VERSION = "29 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -126,6 +126,31 @@ async function pdfToGrid(buffer) {
 
 /* ── Telegram ──────────────────────────────────────────── */
 const tg = typeof window !== "undefined" ? window.Telegram?.WebApp : null;
+
+const systemColorScheme = "(prefers-color-scheme: dark)";
+
+function foodTheme(media) {
+  if (tg?.initData || (tg?.platform && tg.platform !== "unknown")) {
+    if (tg.colorScheme === "dark" || tg.colorScheme === "light") return tg.colorScheme;
+  }
+  return media?.matches ? "dark" : "light";
+}
+
+function useFoodTheme() {
+  const [theme, setTheme] = useState(() => foodTheme(window.matchMedia?.(systemColorScheme)));
+  useEffect(() => {
+    const media = window.matchMedia?.(systemColorScheme);
+    const refresh = () => setTheme(foodTheme(media));
+    tg?.onEvent?.("themeChanged", refresh);
+    media?.addEventListener?.("change", refresh);
+    refresh();
+    return () => {
+      tg?.offEvent?.("themeChanged", refresh);
+      media?.removeEventListener?.("change", refresh);
+    };
+  }, []);
+  return theme;
+}
 const openTg = (url) => {
   if (tg?.openTelegramLink) tg.openTelegramLink(url);
   else window.open(url, "_blank", "noopener");
@@ -349,29 +374,18 @@ function Chart({ points, digits, unit }) {
 
 /* ── реклама проектов TBF ──────────────────────────────── */
 const Promo = () => (
-  <section className="sect">
-    <h2 className="hd">Ещё от «Табак без фильтра»</h2>
-    <div className="card">
-      <button className="promo" onClick={() => openTg(TBF.bot.url)}>
-        <span className="promo-i mix"><b>TBF</b></span>
-        <span className="promo-b">
-          <b>ТБФ App</b>
-          <small>Миксолог и игра «Ключи от ночи»</small>
-          <em>{TBF.bot.handle}</em>
-        </span>
-        <span className="promo-go">Открыть</span>
-      </button>
-      <button className="promo" onClick={() => openTg(TBF.channel.url)}>
-        <span className="promo-i ch"><b>ТБФ</b></span>
-        <span className="promo-b">
-          <b>Табак без фильтра</b>
-          <small>Канал про табак без рекламных соплей: разборы, полка, деньги, кухня индустрии</small>
-          <em>{TBF.channel.handle}</em>
-        </span>
-        <span className="promo-go">Читать</span>
-      </button>
-    </div>
-  </section>
+  <Section title="Табак без фильтра">
+    <button type="button" className="promo" onClick={() => openTg(TBF.bot)}>
+      <span className="promo-i mix" aria-hidden="true"><b>TBF</b></span>
+      <span className="promo-b"><b>ТБФ App</b><small>Миксолог и «Ключи от ночи»</small></span>
+      <span className="promo-go" aria-hidden="true">›</span>
+    </button>
+    <button type="button" className="promo" onClick={() => openTg(TBF.channel)}>
+      <span className="promo-i ch" aria-hidden="true"><b>ТБФ</b></span>
+      <span className="promo-b"><b>Канал сообщества</b><small>Разборы табака и работа заведений</small></span>
+      <span className="promo-go" aria-hidden="true">›</span>
+    </button>
+  </Section>
 );
 
 function CostExample() {
@@ -658,7 +672,7 @@ function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
 }
 
 /* ── экран знакомства ──────────────────────────────────── */
-function Onboarding({ onDone, storageNotice }) {
+function Onboarding({ onDone, storageNotice, theme }) {
   const [p, setP] = useState({
     venue: "", role: "Кальянный мастер", name: "",
     phone: tg?.initDataUnsafe?.user?.phone_number || "", consent: false,
@@ -674,7 +688,7 @@ function Onboarding({ onDone, storageNotice }) {
   };
 
   return (
-    <div className="ios">
+    <div className="ios" data-theme={theme}>
       <style>{CSS}</style>
       <main className="page onb">
         <div className="onb-top">
@@ -725,6 +739,7 @@ function Onboarding({ onDone, storageNotice }) {
 
 /* ══════════════════════════════════════════════════════════ */
 export default function FoodCost() {
+  const theme = useFoodTheme();
   const store = useMemo(() => createStationStorage(tg), []);
   const savedState = useRef(null);
   const adminBusy = useRef(false);
@@ -1387,8 +1402,8 @@ export default function FoodCost() {
     go("cost"); setSheet(null);
   };
 
-  if (!ready) return <div className="ios"><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
-  if (!d.profile?.consent) return <Onboarding storageNotice={storageNotice} onDone={(p) => {
+  if (!ready) return <div className="ios" data-theme={theme}><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
+  if (!d.profile?.consent) return <Onboarding theme={theme} storageNotice={storageNotice} onDone={(p) => {
     set({ profile: { ...p, consent: true } }); go("stock");
   }} />;
 
@@ -1396,12 +1411,12 @@ export default function FoodCost() {
   const initials = (d.profile.name || "?").trim().slice(0, 1).toUpperCase();
 
   return (
-    <div className="ios">
+    <div className="ios" data-theme={theme}>
       <style>{CSS}</style>
 
       <header className="nav">
         <div className="nav-top">
-          <span className="nav-t">Себестоимость кальяна</span>
+          <span className="nav-t">Food Cost</span>
           <span className="nav-r">
             <span className={"nav-v" + (scrolled ? " on" : "")}>{f(c.total, 1)} ₽</span>
             <button className="ava" onClick={() => setSheet("profile")} aria-label="Профиль">{initials}</button>
@@ -1703,7 +1718,6 @@ export default function FoodCost() {
               </Section>
             )}
             <button className="cta go" onClick={() => go("inv")}>Далее: пересчитать полку</button>
-            <Promo />
           </>
         )}
 
@@ -1870,7 +1884,6 @@ export default function FoodCost() {
             )}
             {supplierPrices.length > 0 && <SupplierComparison key={d.venueId} prices={supplierPrices} shelfRows={shelf.rows} />}
             <button className="cta go" onClick={() => go("cost")}>Далее: проверить расчёт</button>
-            <Promo />
           </>
         )}
 
@@ -2025,7 +2038,6 @@ export default function FoodCost() {
               </>)}
             </Section>
             <button className="cta go" onClick={() => go("rep")}>Далее: собрать отчёт</button>
-            <Promo />
           </>
         )}
 
@@ -2211,22 +2223,21 @@ const CSS = `
   --label:#000000; --sec:rgba(60,60,67,.79); --ter:rgba(60,60,67,.42);
   --blue:#005CC5; --action-blue:#005CC5; --green:#34C759; --orange:#FF9500; --gray:#8E8E93;
   --ok-text:#1C6B34; --mid-text:#7A4300; --warn-text:#AE1F22;
-  --fill:rgba(118,118,128,.12); --segon:#FFFFFF; --navbg:rgba(242,242,247,.82);
+  --fill:rgba(118,118,128,.12); --segon:#FFFFFF;
   --shadow:0 1px 3px rgba(0,0,0,.08);
-  background:var(--bg); color:var(--label); min-height:100vh;
+  background:var(--bg); color:var(--label); color-scheme:light; min-height:100vh;
   font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Inter',system-ui,sans-serif;
   font-size:17px; line-height:1.29; letter-spacing:-.01em; -webkit-font-smoothing:antialiased;
   padding-bottom:36px;
 }
-@media (prefers-color-scheme:dark) {
-  .ios {
-    --bg:#000000; --group:#1C1C1E; --sep:rgba(84,84,88,.6);
-    --label:#FFFFFF; --sec:rgba(235,235,245,.76); --ter:rgba(235,235,245,.39);
-    --blue:#5AADFF; --green:#30D158; --orange:#FF9F0A; --gray:#8E8E93;
-    --ok-text:#58DB7E; --mid-text:#FFBD66; --warn-text:#FF8982;
-    --fill:rgba(118,118,128,.24); --segon:#636366; --navbg:rgba(0,0,0,.8);
-    --shadow:0 1px 3px rgba(0,0,0,.5);
-  }
+.ios[data-theme="dark"] {
+  color-scheme:dark;
+  --bg:#000000; --group:#1C1C1E; --sep:rgba(84,84,88,.6);
+  --label:#FFFFFF; --sec:rgba(235,235,245,.76); --ter:rgba(235,235,245,.39);
+  --blue:#5AADFF; --green:#30D158; --orange:#FF9F0A; --gray:#8E8E93;
+  --ok-text:#58DB7E; --mid-text:#FFBD66; --warn-text:#FF8982;
+  --fill:rgba(118,118,128,.24); --segon:#636366;
+  --shadow:0 1px 3px rgba(0,0,0,.5);
 }
 :where(.ios input, .ios button, .ios select, .ios textarea) { font:inherit; color:inherit; }
 .ios input::placeholder, .ios textarea::placeholder { color:var(--sec); opacity:1; }
@@ -2244,8 +2255,7 @@ const CSS = `
 .invoice-name { min-width:0; overflow-wrap:anywhere; }
 .hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 
-.nav { position:sticky; top:0; z-index:20; background:var(--navbg);
-  -webkit-backdrop-filter:saturate(180%) blur(20px); backdrop-filter:saturate(180%) blur(20px);
+.nav { position:sticky; top:0; z-index:20; background:var(--bg); box-shadow:var(--shadow);
   border-bottom:.5px solid var(--sep); padding:10px 16px; }
 .nav-top { display:flex; align-items:center; justify-content:space-between; gap:10px;
   max-width:620px; margin:0 auto 9px; }
@@ -2446,16 +2456,14 @@ const CSS = `
   border:0; text-align:left; cursor:pointer; position:relative; }
 .promo + .promo:before { content:""; position:absolute; left:16px; right:0; top:0; height:.5px; background:var(--sep); }
 .promo:active { background:var(--fill); }
-.promo-i { flex:0 0 auto; width:52px; height:52px; border-radius:13px; display:flex; align-items:center;
+.promo-i { flex:0 0 auto; width:40px; height:40px; border-radius:11px; display:flex; align-items:center;
   justify-content:center; color:#fff; font-size:13px; letter-spacing:.03em; }
 .promo-i.mix { background:linear-gradient(145deg,#0A84FF,#5E5CE6); }
 .promo-i.ch { background:linear-gradient(145deg,#1C1C1E,#4A4A4C); color:#C8A24A; }
 .promo-b { flex:1; min-width:0; }
 .promo-b b { display:block; font-size:16px; }
 .promo-b small { display:block; font-size:12.5px; color:var(--sec); line-height:1.32; margin:2px 0 3px; }
-.promo-b em { font-style:normal; font-size:12px; color:var(--sec); }
-.promo-go { flex:0 0 auto; background:var(--fill); color:var(--blue); font-size:14px; font-weight:590;
-  border-radius:20px; padding:6px 14px; }
+.promo-go { flex:0 0 auto; color:var(--blue); font-size:22px; font-weight:590; padding:0 3px; }
 
 /* профиль */
 .overlay { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:40; display:flex;

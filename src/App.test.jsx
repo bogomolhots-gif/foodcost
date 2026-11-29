@@ -62,7 +62,7 @@ const seed = (patch = {}) =>
 /* Приложение читает хранилище асинхронно — ждём, пока отрисуется главный экран */
 const boot = async () => {
   const r = render(<App />);
-  await screen.findByText("Себестоимость кальяна");
+  await screen.findByRole("button", { name: "Профиль" });
   return r;
 };
 
@@ -158,7 +158,7 @@ describe("онбординг", () => {
     fireEvent.click(screen.getByText(/Согласен передать заведение/));
     fireEvent.click(cta);
 
-    await screen.findByText("Себестоимость кальяна");
+    await screen.findByText("Food Cost", { exact: true });
     expect(screen.getByText("Один кальян обходится вам в")).toBeTruthy();
     expect(screen.getAllByText("256,5").length).toBeGreaterThan(0);
     // новый пользователь начинает с первого шага, а не с середины
