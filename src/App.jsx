@@ -11,6 +11,8 @@ import { readMixRecipe } from "./recipe-paste.js";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
+import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
+import { interstitialBlockId, openInterstitial } from "./adsgram.js";
 import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -32,7 +34,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "39 · 29 ноября 2026";
+const APP_VERSION = "40 · 30 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -153,8 +155,38 @@ function useFoodTheme() {
       media?.removeEventListener?.("change", refresh);
     };
   }, []);
+  useEffect(() => {
+    if (hasTelegramLaunch(tg) && tg.isVersionAtLeast?.("6.9")) {
+      tg.setHeaderColor?.(theme === "dark" ? "#000000" : "#F2F2F7");
+    }
+  }, [theme]);
   return theme;
 }
+
+function useFoodCostSupport() {
+  const id = hasTelegramLaunch(tg) && interstitialBlockId(import.meta.env.VITE_FOODCOST_ADSGRAM_INTERSTITIAL_BLOCK_ID);
+  const controller = useRef(null);
+  const showing = useRef(false);
+  const [status, setStatus] = useState("");
+
+  async function show() {
+    if (!id || showing.current) return;
+    showing.current = true;
+    setStatus("loading");
+    try {
+      controller.current ??= await openInterstitial(id);
+      await controller.current.show();
+      setStatus("");
+    } catch (result) {
+      setStatus(result?.error === false ? "" : "unavailable");
+    } finally {
+      showing.current = false;
+    }
+  }
+
+  return id ? { status, show } : null;
+}
+
 const openTg = (url) => {
   if (tg?.openTelegramLink) tg.openTelegramLink(url);
   else window.open(url, "_blank", "noopener");
@@ -432,7 +464,7 @@ function Chart({ points, digits, unit }) {
 }
 
 /* ── реклама проектов TBF ──────────────────────────────── */
-const Promo = () => (
+const Promo = ({ support }) => (
   <Section title="Табак без фильтра">
     <button type="button" className="promo" onClick={() => openTg(TBF.bot)}>
       <span className="promo-i mix" aria-hidden="true"><b>TBF</b></span>
@@ -444,6 +476,15 @@ const Promo = () => (
       <span className="promo-b"><b>Канал сообщества</b><small>Разборы табака и работа заведений</small></span>
       <span className="promo-go" aria-hidden="true">›</span>
     </button>
+    {support && <>
+      <button type="button" className="promo" onClick={support.show} disabled={support.status === "loading"}>
+        <span className="promo-b"><b>Поддержать Food Cost</b><small>
+          {support.status === "loading" ? "Загружаем рекламу…" : "Посмотреть рекламу"}
+        </small></span>
+        <span className="promo-go" aria-hidden="true">›</span>
+      </button>
+      {support.status === "unavailable" && <p className="row promo-status" role="status">Реклама сейчас недоступна.</p>}
+    </>}
   </Section>
 );
 
@@ -913,6 +954,8 @@ function Onboarding({ onDone, storageNotice, theme }) {
 /* ══════════════════════════════════════════════════════════ */
 export default function FoodCost() {
   const theme = useFoodTheme();
+  const support = useFoodCostSupport();
+  const surfaceOpened = useRef(false);
   const store = useMemo(() => createStationStorage(tg), []);
   const savedState = useRef(null);
   const adminBusy = useRef(false);
@@ -968,9 +1011,14 @@ export default function FoodCost() {
   }, [sheet]);
 
   useEffect(() => {
+    if (surfaceOpened.current) return;
+    surfaceOpened.current = true;
+    openTelegramSurface(tg);
+  }, []);
+
+  useEffect(() => {
     let active = true;
     (async () => {
-      try { tg?.ready?.(); tg?.expand?.(); } catch (e) { /* не в Telegram */ }
       const loaded = await store.load();
       if (!active) return;
       const next = { ...DEFAULTS, ...loaded.data };
@@ -2352,7 +2400,7 @@ export default function FoodCost() {
                 </div>
               </details>
             </Section>
-            <Promo />
+            <Promo support={sheet ? null : support} />
             <Section>
               <Tap tone="red" onClick={resetAll}>Очистить расчёты</Tap>
             </Section>
@@ -2404,7 +2452,7 @@ export default function FoodCost() {
               {deleting ? "Запрашиваем удаление…" : "Удалить профиль и данные"}</Tap>
             {accountMessage && <div className="row alert" role="status">{accountMessage}</div>}
           </Section>
-          <Promo />
+          <Promo support={support} />
           <p className="ft" style={{ textAlign: "center" }}>
             Food cost · станция — версия {APP_VERSION}
           </p>
@@ -2429,10 +2477,14 @@ const CSS = `
   --ok-text:#1C6B34; --mid-text:#7A4300; --warn-text:#AE1F22;
   --fill:rgba(118,118,128,.12); --segon:#FFFFFF;
   --shadow:0 1px 3px rgba(0,0,0,.08);
-  background:var(--bg); color:var(--label); color-scheme:light; min-height:100vh;
+  --food-safe-top:calc(max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) + var(--tg-content-safe-area-inset-top, 0px));
+  --food-safe-right:calc(max(env(safe-area-inset-right, 0px), var(--tg-safe-area-inset-right, 0px)) + var(--tg-content-safe-area-inset-right, 0px));
+  --food-safe-bottom:calc(max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px));
+  --food-safe-left:calc(max(env(safe-area-inset-left, 0px), var(--tg-safe-area-inset-left, 0px)) + var(--tg-content-safe-area-inset-left, 0px));
+  background:var(--bg); color:var(--label); color-scheme:light; box-sizing:border-box; min-height:100vh;
   font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Inter',system-ui,sans-serif;
   font-size:17px; line-height:1.29; letter-spacing:-.01em; -webkit-font-smoothing:antialiased;
-  padding-bottom:36px;
+  padding-bottom:calc(36px + var(--food-safe-bottom));
 }
 .ios[data-theme="dark"] {
   color-scheme:dark;
@@ -2448,7 +2500,8 @@ const CSS = `
 .ios b { font-weight:590; }
 .ios :focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
 .row:has(.hidden:focus-visible) { outline:2px solid var(--blue); outline-offset:-3px; }
-.boot { padding:60px 16px; text-align:center; color:var(--sec); font-size:15px; }
+.boot { padding:calc(60px + var(--food-safe-top)) calc(16px + var(--food-safe-right)) 60px calc(16px + var(--food-safe-left));
+  text-align:center; color:var(--sec); font-size:15px; }
 .storage-notice { margin:0 0 14px; padding:12px 14px; border-radius:12px; background:var(--fill);
   display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; color:var(--sec); font-size:14px; line-height:1.4; }
 .storage-notice span { flex:1 1 205px; }
@@ -2461,7 +2514,8 @@ const CSS = `
 .hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 
 .nav { position:sticky; top:0; z-index:20; background:var(--bg); box-shadow:var(--shadow);
-  border-bottom:.5px solid var(--sep); padding:10px 16px; }
+  border-bottom:.5px solid var(--sep);
+  padding:calc(10px + var(--food-safe-top)) calc(16px + var(--food-safe-right)) 10px calc(16px + var(--food-safe-left)); }
 .nav-top { display:flex; align-items:center; justify-content:space-between; gap:10px;
   max-width:620px; margin:0 auto 9px; }
 .nav-t { font-size:17px; font-weight:590; letter-spacing:-.02em; }
@@ -2477,8 +2531,8 @@ const CSS = `
   font-size:13px; font-weight:500; color:var(--label); cursor:pointer; transition:background .18s ease; }
 .segctl button[data-on="1"] { background:var(--segon); box-shadow:var(--shadow); font-weight:590; }
 
-.page { max-width:620px; margin:0 auto; padding:16px 16px 0; }
-.onb { padding-top:34px; }
+.page { max-width:620px; margin:0 auto; padding:16px calc(16px + var(--food-safe-right)) 0 calc(16px + var(--food-safe-left)); }
+.onb { padding-top:calc(34px + var(--food-safe-top)); }
 .onb-top { text-align:center; margin-bottom:26px; }
 .onb-badge { width:56px; height:56px; border-radius:14px; margin:0 auto 14px;
   background:linear-gradient(145deg,#1C1C1E,#3A3A3C); color:#E9E2D5; font-size:15px; font-weight:700;
@@ -2664,6 +2718,8 @@ const CSS = `
   border:0; text-align:left; cursor:pointer; position:relative; }
 .promo + .promo:before { content:""; position:absolute; left:16px; right:0; top:0; height:.5px; background:var(--sep); }
 .promo:active { background:var(--fill); }
+.promo:disabled { color:var(--sec); cursor:default; }
+.promo-status { margin:0; color:var(--sec); font-size:14px; }
 .promo-i { flex:0 0 auto; width:40px; height:40px; border-radius:11px; display:flex; align-items:center;
   justify-content:center; color:#fff; font-size:13px; letter-spacing:.03em; }
 .promo-i.mix { background:linear-gradient(145deg,#0A84FF,#5E5CE6); }
@@ -2675,9 +2731,10 @@ const CSS = `
 
 /* профиль */
 .overlay { position:fixed; inset:0; background:rgba(0,0,0,.4); z-index:40; display:flex;
-  align-items:flex-end; justify-content:center; }
-.sheet { background:var(--bg); width:100%; max-width:620px; max-height:88vh; max-height:88dvh; overflow-y:auto;
-  border-radius:14px 14px 0 0; padding:0 16px 24px; }
+  align-items:flex-end; justify-content:center;
+  padding:calc(12px + var(--food-safe-top)) var(--food-safe-right) 0 var(--food-safe-left); }
+.sheet { background:var(--bg); width:100%; max-width:620px; max-height:min(88vh, 100%); max-height:min(88dvh, 100%); overflow-y:auto;
+  border-radius:14px 14px 0 0; padding:0 16px calc(24px + var(--food-safe-bottom)); }
 .sheet-hd { position:sticky; top:0; background:var(--bg); display:flex; justify-content:space-between;
   align-items:center; padding:16px 0 12px; font-size:17px; }
 .sheet-x { min-height:44px; padding:6px 10px; background:none; border:0; color:var(--blue);

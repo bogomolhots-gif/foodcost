@@ -46,7 +46,7 @@ const PRIVACY_URL    = "";   // ссылка на политику — шаг 3
 
 Пока пусто: отчёты копятся в очереди на устройстве, ссылки на политику нет. Весь расчёт и импорт накладных работают.
 
-Внешних сервисов в проекте нет. Накладные разбираются прямо на устройстве: Excel и CSV — библиотекой SheetJS, PDF — pdf.js. Файлы никуда не отправляются.
+Накладные обрабатываются на устройстве. Excel и CSV читает SheetJS, PDF читает pdf.js.
 
 ### 3. Публикация на GitHub Pages
 
@@ -66,6 +66,8 @@ git push -u origin main
 ```
 
 В репозитории: **Settings → Pages → Source → GitHub Actions**. Workflow уже лежит в `.github/workflows/deploy.yml` — каждый пуш в `main` пересобирает и выкладывает.
+
+Для кнопки «Поддержать Food Cost» добавьте в переменные репозитория GitHub Actions `FOODCOST_ADSGRAM_INTERSTITIAL_BLOCK_ID` с ID блока Interstitial для @tbf_foodcost_bot. Допустимы точное числовое значение или скопированный из AdsGram ID с префиксом `int-`. Сборка передаёт его через `VITE_FOODCOST_ADSGRAM_INTERSTITIAL_BLOCK_ID`. Кнопка появляется в Telegram после сборки с этим значением, а SDK загружается по нажатию.
 
 Адреса получатся такие:
 
