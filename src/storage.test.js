@@ -87,6 +87,23 @@ describe("сохранение склада", () => {
     expect(await createStationStorage(otherApp, local).load()).toEqual({ data: null, status: "unavailable" });
   });
 
+  it("показывает лимит Telegram и открывает большой черновик с устройства после перезапуска", async () => {
+    const cloud = new Map([[LEGACY_KEY, JSON.stringify(station("950"))]]);
+    const local = device();
+    const store = createStationStorage(telegram(cloud), local);
+    await store.load();
+    const large = station("1650", 11000);
+    expect(JSON.stringify(large).length).toBeGreaterThan(896000);
+    store.saveLocal(large);
+    expect(await store.sync()).toBe("too-large");
+    expect((await createStationStorage(telegram(cloud), device()).load()).data.price).toBe("950");
+    const reopened = createStationStorage(telegram(cloud), local);
+    expect(await reopened.load()).toMatchObject({ data: { price: "1650" }, status: "too-large" });
+    reopened.saveLocal(station("1650", 100));
+    expect(await reopened.sync()).toBe("cloud");
+    expect((await createStationStorage(telegram(cloud), device()).load()).data.arrivals).toHaveLength(100);
+  });
+
   it("сохраняет доступ к последней полной копии при сбое записи частей", async () => {
     const cloud = new Map();
     let writing = 0;

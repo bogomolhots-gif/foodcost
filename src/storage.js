@@ -62,6 +62,13 @@ function split(raw) {
   return chunks;
 }
 
+function pendingStatus(data) {
+  const raw = JSON.stringify(data);
+  const exceeds = raw.length > MAX_CHUNKS * CHUNK_LENGTH ||
+    (raw.length > MAX_CHUNKS * (CHUNK_LENGTH - 1) && split(raw).length > MAX_CHUNKS);
+  return exceeds ? "too-large" : "pending";
+}
+
 export function createStationStorage(telegram, storage = globalThis.localStorage) {
   const userId = telegram?.initData ? telegram.initDataUnsafe?.user?.id : null;
   const signed = Number.isSafeInteger(userId) && userId > 0;
@@ -150,15 +157,15 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       const diverged = !useCloud && divergedFromOwnWrite(ref, lastWrite);
       if (!useCloud && (local?.dirty || diverged) && JSON.stringify(local.data) !== JSON.stringify(data)) {
         if (!ownCommit && local.base !== base && (local.known || base)) return accept({ ...local, dirty: true }, "conflict");
-        return accept({ ...local, base, known: true, lastWrite, pendingCommit: ownCommit ? null : local.pendingCommit }, "pending");
+        return accept({ ...local, base, known: true, lastWrite, pendingCommit: ownCommit ? null : local.pendingCommit }, pendingStatus(local.data));
       }
       if (data) return accept({ data, base, known: true, dirty: false,
         lastWrite: lastWrite?.revision === base ? lastWrite : undefined }, "cloud");
-      if (local && !useCloud) return accept({ ...local, base, known: true, dirty: true }, "pending");
+      if (local && !useCloud) return accept({ ...local, base, known: true, dirty: true }, pendingStatus(local.data));
       return accept({ data: null, base, known: true, dirty: false }, "cloud");
     } catch {
       if (useCloud) return { data: null, status: "unavailable" };
-      return accept(local, local ? (local.dirty ? "pending" : "cached") : "unavailable");
+      return accept(local, local ? (local.dirty ? pendingStatus(local.data) : "cached") : "unavailable");
     }
   }
 
@@ -182,7 +189,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     removeSnapshot(commit.previous);
     draft = { ...draft, base: commit.ref.revision, known: true, dirty, pendingCommit: null, lastWrite: lastWriteOf(commit) };
     deviceSaved = persist(draft);
-    return (status = dirty ? (deviceSaved ? "pending" : "failed") : "cloud");
+    return (status = dirty ? (deviceSaved ? pendingStatus(draft.data) : "failed") : "cloud");
   }
 
   function verifyCommit(commit, record, observed) {
@@ -192,7 +199,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     if (observed !== undefined && (observed?.revision ?? null) !== (commit.previous?.revision ?? null)) {
       return (status = "conflict");
     }
-    return (status = deviceSaved ? "pending" : "failed");
+    return (status = deviceSaved ? pendingStatus(draft.data) : "failed");
   }
 
   async function syncCurrent() {
@@ -214,7 +221,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
 
       const raw = JSON.stringify(record.data);
       const parts = split(raw);
-      if (parts.length > MAX_CHUNKS) return (status = deviceSaved ? "device" : "failed");
+      if (parts.length > MAX_CHUNKS) return (status = deviceSaved ? "too-large" : "failed");
       const revision = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}_` +
         Math.random().toString(36).slice(2);
       const ancestors = [base, ...(before?.ancestors ?? [])].slice(0, MAX_ANCESTORS);
@@ -243,7 +250,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
         return verifyCommit(pendingCommit, record, observed);
       }
       remove(staged);
-      return (status = deviceSaved ? "pending" : "failed");
+      return (status = deviceSaved ? pendingStatus(draft.data) : "failed");
     }
   }
 

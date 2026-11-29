@@ -32,7 +32,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "35 · 29 ноября 2026";
+const APP_VERSION = "36 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -1476,7 +1476,7 @@ export default function FoodCost() {
     setBackupMessage("");
     setBackupPreview(null);
     try {
-      if (file.size > 2_000_000) throw new Error("file size");
+      if (file.size > MAX_IMPORT_BYTES) throw new Error("file size");
       const restored = readCalculations(JSON.parse(await file.text()));
       if (request !== backupRead.current) return;
       const otherVenues = restored.venues?.others ?? [];
@@ -1544,12 +1544,13 @@ export default function FoodCost() {
     device: "Расчёты хранятся на этом устройстве",
     saving: "Сохраняем в Telegram…",
     pending: "Расчёты сохранены на устройстве. Копия в Telegram ждёт синхронизации.",
+    "too-large": "Расчёты сохранены на устройстве. Объём превышает лимит копии Telegram.",
     cached: "Открыта копия с устройства. Хранилище Telegram недоступно.",
     conflict: "Есть две версии расчётов. Ваши правки сохранены на этом устройстве.",
     unavailable: "Не удалось открыть копию из Telegram. Попробуйте снова.",
     failed: "Не удалось сохранить последние правки.",
   }[storageStatus];
-  const storageNotice = ["pending", "cached", "conflict", "unavailable", "failed"].includes(storageStatus) && (
+  const storageNotice = ["pending", "too-large", "cached", "conflict", "unavailable", "failed"].includes(storageStatus) && (
     <div className="storage-notice" role="status">
       <span>{storageLabel}</span>
       {storageStatus === "conflict" ? <div className="storage-actions">
@@ -1559,7 +1560,8 @@ export default function FoodCost() {
           <a href={pendingReportsHref} download="foodcost-очередь.csv">Скачать очередь CSV</a>
           <small>Неподтверждённых отчётов на устройстве: {d.queue.length}.</small>
         </>}
-      </div> : store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
+      </div> : storageStatus === "too-large" ? <button type="button" onClick={exportBackup}>Скачать копию расчётов</button>
+        : store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
     </div>
   );
 
