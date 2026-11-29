@@ -16,6 +16,7 @@ import { render, screen, fireEvent, within, waitFor, cleanup } from "@testing-li
 import "@testing-library/jest-dom/vitest";
 import fs from "node:fs";
 import path from "node:path";
+import { webcrypto } from "node:crypto";
 import App from "./App.jsx";
 import { DEFAULTS } from "./calc.js";
 
@@ -287,6 +288,32 @@ describe("импорт накладной .xlsx", () => {
     await screen.findByText("Полка · 8 ароматов");
     expect(screen.getByText("Поставки за период · 8")).toBeTruthy();
     expect(screen.getAllByText(/Darkside Base Grape 250 г/).length).toBeGreaterThan(0);
+  });
+
+  it("узнаёт повторно загруженный файл с другим именем и позволяет убрать всю накладную", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    const first = fileFrom(XLSX_FILE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    upload(container, ".xlsx,.xls,.csv", first);
+    await screen.findByText("Что в каких колонках");
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText("Нашлось позиций: 8");
+    fireEvent.click(screen.getByRole("button", { name: "Добавить всё в приход" }));
+    await screen.findByText("Накладные за период · 1");
+    const second = fileFrom(XLSX_FILE, first.type);
+    Object.defineProperty(second, "name", { value: "другое-имя.xlsx" });
+    upload(container, ".xlsx,.xls,.csv", second);
+    await screen.findByText("Что в каких колонках");
+    fireEvent.click(screen.getByRole("button", { name: "Показать, что получилось" }));
+    await screen.findByText("Накладная с таким содержимым уже есть в этом периоде.");
+    expect(screen.queryByRole("button", { name: "Добавить всё в приход" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Отменить", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Убрать накладную test-nakladnaya.xlsx" }));
+    await screen.findByText("Полка · 0 ароматов");
+    expect(screen.queryByText("Накладные за период · 1")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toEqual([]);
   });
 
   it("картинка вместо накладной даёт понятную ошибку", async () => {

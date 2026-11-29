@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, computeShelf, computeCost, DEFAULTS } from "./calc.js";
 import { createStationStorage } from "./storage.js";
-import { decodeInvoiceCsv, inferInvoiceColumns, invoicePriceMode, invoiceUnit, previewInvoice } from "./invoice.js";
+import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice } from "./invoice.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -25,7 +25,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "8 · 29 ноября 2026";
+const APP_VERSION = "9 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 
 /* ── формат ────────────────────────────────────────────── */
@@ -86,9 +86,9 @@ function isItemRow(r) {
   return true;
 }
 
-async function pdfToGrid(file) {
+async function pdfToGrid(buffer) {
   const lib = await loadPdfJs();
-  const doc = await lib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
+  const doc = await lib.getDocument({ data: buffer, isEvalSupported: false }).promise;
   const lines = [];
   try {
     if (doc.numPages > 50) throw new Error("pages");
@@ -397,6 +397,8 @@ export default function FoodCost() {
   const store = useMemo(() => createStationStorage(tg), []);
   const savedState = useRef(null);
   const adminBusy = useRef(false);
+  const invoiceRead = useRef(0);
+  const committingInvoice = useRef(false);
   const [d, setD] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
@@ -453,6 +455,21 @@ export default function FoodCost() {
 
   const shelf = useMemo(() => computeShelf(d), [d]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const invoices = useMemo(() => {
+    const totals = new Map();
+    for (const row of d.arrivals) {
+      if (!row.invoiceId) continue;
+      const entry = totals.get(row.invoiceId) ?? { rows: 0, grams: 0, rub: 0 };
+      entry.rows++;
+      entry.grams += n(row.grams);
+      entry.rub += n(row.price);
+      totals.set(row.invoiceId, entry);
+    }
+    return (d.invoices || []).filter(invoice => totals.has(invoice.id))
+      .map(invoice => ({ ...invoice, ...totals.get(invoice.id) }));
+  }, [d.arrivals, d.invoices]);
+  const fingerprint = imp?.mapping?.file?.fingerprint;
+  const duplicateInvoice = !!fingerprint && invoices.some(invoice => invoice.fingerprint === fingerprint);
   const purchase = useMemo(() => shelf.rows.filter(row => row.toOrder >= 0.01)
     .sort((a, b) => a.daysLeft - b.daysLeft), [shelf]);
   const query = shelfQuery.trim().toLocaleLowerCase("ru");
@@ -544,7 +561,7 @@ export default function FoodCost() {
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
     setD((p) => ({
-      ...p, inv, prices, arrivals: [], factHookahs: "",
+      ...p, inv, prices, arrivals: [], invoices: [], factHookahs: "",
       history: [snap, ...(p.history || [])].slice(0, 24),
     }));
     buzz("success");
@@ -552,17 +569,21 @@ export default function FoodCost() {
   };
 
   const openInvoice = (file, message) => {
-    if (!file) return false;
+    if (!file) return 0;
+    const request = ++invoiceRead.current;
     setImp(file.size <= 15_000_000 ? { stage: "loading", msg: message }
       : { stage: "error", msg: "Максимальный размер файла 15 МБ. Разделите накладную на части." });
-    return file.size <= 15_000_000;
+    return file.size <= 15_000_000 ? request : 0;
   };
 
   /* ── импорт накладной: Excel / CSV ── */
   const onExcel = async (file) => {
-    if (!openInvoice(file, "Читаю файл…")) return;
+    const request = openInvoice(file, "Читаю файл…");
+    if (!request) return;
     try {
       const [buf, XLSX] = await Promise.all([file.arrayBuffer(), import("xlsx")]);
+      const fingerprint = await invoiceFingerprint(buf);
+      if (request !== invoiceRead.current) return;
       const wb = /\.csv$/i.test(file.name)
         ? XLSX.read(decodeInvoiceCsv(buf), { type: "string", raw: true })
         : XLSX.read(buf, { type: "array" });
@@ -577,21 +598,28 @@ export default function FoodCost() {
       if (width < 3) throw new Error("short table");
       const headers = recognized >= 0 ? grid[recognized].map((h, i) => String(h).trim() || `Колонка ${i + 1}`)
         : Array.from({ length: width }, (_, index) => `Колонка ${index + 1}`);
-      setImp({ stage: "map", grid, headerRow: recognized, headers,
+      setImp({ stage: "map", grid, headerRow: recognized, headers, file: { name: file.name, fingerprint },
         ...inferInvoiceColumns(headers, grid.slice(recognized + 1, recognized + 26)) });
     } catch (e) {
+      if (request !== invoiceRead.current) return;
       setImp({ stage: "error", msg: "Не смог прочитать файл. Нужен .xlsx, .xls или .csv с таблицей." });
     }
   };
 
   /* ── импорт накладной: PDF ── */
   const onPdf = async (file) => {
-    if (!openInvoice(file, "Читаю PDF…")) return;
+    const request = openInvoice(file, "Читаю PDF…");
+    if (!request) return;
     try {
-      const g = await pdfToGrid(file);
+      const buffer = await file.arrayBuffer();
+      const fingerprint = await invoiceFingerprint(buffer);
+      const g = await pdfToGrid(buffer);
+      if (request !== invoiceRead.current) return;
       setImp({ stage: "map", grid: g.grid, headers: g.headers, headerRow: 0,
+        file: { name: file.name, fingerprint },
         ...inferInvoiceColumns(g.headers, g.grid.slice(1, 26)) });
     } catch (e) {
+      if (request !== invoiceRead.current) return;
       setImp({
         stage: "error",
         msg: e.message === "cdn"
@@ -602,21 +630,33 @@ export default function FoodCost() {
     }
   };
 
-  const commitImport = (items) => {
-    setD((p) => ({
-      ...p,
-      arrivals: [...items.map((x) => ({ ...x })), ...p.arrivals],
-      gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
-      seenDemo: true,
-    }));
-    buzz("light");
-    setImp(null);
+  const commitImport = async () => {
+    if (committingInvoice.current) return;
+    committingInvoice.current = true;
+    const staged = imp;
+    try {
+      if (duplicateInvoice && !(await ask("Этот файл уже внесён. Добавить его повторно отдельной накладной?"))) return;
+      const invoice = { id: uid(), ...staged.mapping.file, importedAt: new Date().toISOString() };
+      const items = staged.items.map(row => ({ ...row, invoiceId: invoice.id }));
+      setD(p => ({ ...p, arrivals: [...items, ...p.arrivals], invoices: [invoice, ...(p.invoices || [])],
+        gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource, seenDemo: true }));
+      buzz("light");
+      setImp(current => current === staged ? null : current);
+    } finally {
+      committingInvoice.current = false;
+    }
+  };
+
+  const removeInvoice = async (invoice) => {
+    if (!(await ask(`Убрать накладную и ${invoice.rows} позиций прихода?`))) return;
+    setD(p => ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
+      invoices: (p.invoices || []).filter(item => item.id !== invoice.id) }));
   };
 
   /* ── отчёт ── */
   const report = useMemo(() => {
-    const top = shelf.rows.filter((r) => r.used > 0).slice(0, 5)
-      .map((r, i) => `${i + 1}. ${r.name} — ${f(r.used)} г / ${f(r.usedRub)} ₽`).join("\n");
+    const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
+      .map((r, i) => `${i + 1}. ${r.label} — ${f(r.used)} г / ${f(r.usedRub)} ₽`).join("\n");
     return [
       `FOOD COST · период ${f(n(d.days))} дн.`,
       d.profile ? `${d.profile.venue} · ${d.profile.role} · ${d.profile.name}` : ``,
@@ -635,16 +675,17 @@ export default function FoodCost() {
       top ? `\nТоп реализации:\n${top}` : ``,
       ``,
       `План месяца (${f(c.hookahs)} кальянов): бюджет ${f(c.monthTotal)} ₽` +
-      (c.price > 0 ? ` · выручка ${f(c.monthRevenue)} ₽ · прибыль ${f(c.monthProfit)} ₽` : ``),
+      (c.price > 0 ? ` · выручка ${f(c.monthRevenue)} ₽ · остаток после себестоимости ${f(c.monthProfit)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
   }, [d, shelf, c, prev]);
 
   const csv = useMemo(() => {
     const head = "Аромат;Бренд;Приход г;Приход ₽;Было г;Осталось г;Ушло г;Цена грамма ₽;Сумма ₽;Хватит дней";
-    const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
+    const dec = (x, k = Number.isInteger(x) ? 0 : 2) => f(x, k).replace(/\s/g, "");
     const lines = shelf.rows.map((r) => [
-      r.name, r.brand || "", dec(r.inG, 0), dec(r.inRub, 0), dec(r.startG, 0), dec(r.endG, 0),
-      dec(r.used, 0), dec(r.perG, 2), dec(r.usedRub, 0),
+      invoiceCsvText(r.name), invoiceCsvText(r.brand), dec(r.inG), dec(r.inRub), dec(r.startG),
+      r.counted ? dec(r.endG) : "", r.counted && !r.invalidCount ? dec(r.used) : "", dec(r.perG, 2),
+      r.counted && !r.invalidCount ? dec(r.usedRub) : "",
       r.daysLeft === null ? "" : dec(r.daysLeft, 0),
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
@@ -751,7 +792,7 @@ export default function FoodCost() {
       data = input?.data;
       const records = value => value && typeof value === "object" && !Array.isArray(value);
       if (input?.format !== "foodcost-calculations" || input.version !== 1 || !records(data) ||
-          ![data.arrivals, data.bowls, data.supplies, data.history].every(rows => Array.isArray(rows) && rows.every(records)) ||
+          ![data.arrivals, data.bowls, data.supplies, data.history, data.invoices ?? []].every(rows => Array.isArray(rows) && rows.every(records)) ||
           !records(data.inv) || !records(data.prices)) throw new Error("format");
     } catch {
       setBackupMessage("Не удалось открыть копию. Выберите файл расчётов Food Cost в формате JSON.");
@@ -904,7 +945,10 @@ export default function FoodCost() {
             </Section>
 
             {imp?.stage === "loading" && (
-              <Section><div className="empty">{imp.msg}</div></Section>
+              <Section>
+                <div className="empty">{imp.msg}</div>
+                <Tap onClick={() => { invoiceRead.current++; setImp(null); }}>Отменить</Tap>
+              </Section>
             )}
 
             {imp?.stage === "error" && (
@@ -952,6 +996,7 @@ export default function FoodCost() {
               <Section title={`Нашлось позиций: ${imp.items.length}`}
                 footer="Сверьте общий вес и сумму с накладной перед добавлением.">
                 <Stat label="Всего к приходу" value={`${f(imp.items.reduce((sum, row) => sum + n(row.grams), 0), 2)} г · ${f(imp.items.reduce((sum, row) => sum + n(row.price), 0), 2)} ₽`} strong />
+                {duplicateInvoice && <div className="row alert" role="status">Накладная с таким содержимым уже есть в этом периоде.</div>}
                 {imp.skipped > 0 && <div className="row alert" role="status">
                   {`Пропущено строк: ${imp.skipped}.`}
                   {imp.missingPackWeight > 0 && ` Для ${imp.missingPackWeight} строк укажите вес пачки.`}
@@ -965,10 +1010,21 @@ export default function FoodCost() {
                 ))}
                 {imp.items.length > 40 && <div className="empty">…и ещё {imp.items.length - 40}</div>}
                 <Tap onClick={() => setImp(imp.mapping)}>Изменить колонки</Tap>
-                <Tap onClick={() => commitImport(imp.items)}>Добавить всё в приход</Tap>
+                <Tap onClick={commitImport}>{duplicateInvoice ? "Добавить повторно" : "Добавить всё в приход"}</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
               </Section>
             )}
+
+            {invoices.length > 0 && <Section title={`Накладные за период · ${invoices.length}`}>
+              {invoices.map(invoice => (
+                <div className="row" key={invoice.id}>
+                  <span className="lb two invoice-name"><b>{invoice.name}</b>
+                    <small>{invoice.rows} поз. · {f(invoice.grams, 1)} г · {f(invoice.rub, 1)} ₽</small></span>
+                  <button className="del" aria-label={`Убрать накладную ${invoice.name}`}
+                    onClick={() => removeInvoice(invoice)}>✕</button>
+                </div>
+              ))}
+            </Section>}
 
             <Section title="Или впишите руками · партия"
               footer="Эти три поля заполняются один раз на всю поставку. Меняете бренд или вес — меняете только их.">
@@ -1547,6 +1603,7 @@ const CSS = `
 .storage-notice span { flex:1 1 205px; }
 .storage-notice button { min-height:38px; border:0; padding:0; background:transparent; color:var(--blue);
   font:inherit; font-weight:600; text-align:left; cursor:pointer; }
+.invoice-name { min-width:0; overflow-wrap:anywhere; }
 .hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 
 .nav { position:sticky; top:0; z-index:20; background:var(--navbg);

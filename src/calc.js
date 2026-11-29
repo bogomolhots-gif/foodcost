@@ -178,7 +178,7 @@ export function computeCost(d, shelf) {
 /* Значения по умолчанию — то, что приложение показывает на старте */
 export const DEFAULTS = {
   profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
-  arrivals: [], inv: {}, prices: {},
+  arrivals: [], invoices: [], inv: {}, prices: {},
   days: "30", purchaseDays: "",
   gramSource: "manual", manualGram: "8",
   gramsPerBowl: "24",

@@ -2,6 +2,21 @@ import { r2 } from "./calc.js";
 
 export const MAX_INVOICE_ITEMS = 1000;
 
+export async function invoiceFingerprint(buffer) {
+  try {
+    const digest = await globalThis.crypto?.subtle?.digest("SHA-256", buffer);
+    return digest ? Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") : "";
+  } catch {
+    return "";
+  }
+}
+
+export function invoiceCsvText(value) {
+  const text = String(value ?? "");
+  const cell = /^[ \t\r\n]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+  return /[;"\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
+}
+
 export function decodeInvoiceCsv(buffer) {
   const bytes = new Uint8Array(buffer);
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);

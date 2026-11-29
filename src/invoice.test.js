@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeInvoiceCsv, inferInvoiceColumns, previewInvoice } from "./invoice.js";
+import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, previewInvoice } from "./invoice.js";
 
 function preview(headers, rows, override = {}) {
   let id = 0;
@@ -8,6 +8,12 @@ function preview(headers, rows, override = {}) {
 }
 
 describe("накладная", () => {
+  it("сохраняет разделители и кавычки в названии при выгрузке CSV", () => {
+    expect(invoiceCsvText('Виноград; "Север"')).toBe('"Виноград; ""Север"""');
+    expect(invoiceCsvText("+Лайм")).toBe("'+Лайм");
+    expect(invoiceCsvText("Мята")).toBe("Мята");
+  });
+
   it("читает CSV с кириллицей из UTF-8 без BOM и старой кодировки Windows", () => {
     const text = "Вес;0,25";
     expect(decodeInvoiceCsv(new TextEncoder().encode(text))).toBe(text);
