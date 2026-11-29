@@ -11,6 +11,15 @@ export const n = (v) => {
 export const filled = (v) => v !== undefined && v !== null && String(v).trim() !== "";
 export const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
 
+function nonnegativeDecimal(value) {
+  const text = String(value ?? "").replace(/\s/g, "").replace(",", ".");
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
+
+const menuPriceFor = (total, percent) => percent && total > 0 ? Math.ceil(total / (percent / 100)) : null;
+
 const FLAVOR_KEY_PREFIX = "flavor:";
 const flavorKey = (name, brand) => brand ? FLAVOR_KEY_PREFIX + JSON.stringify([name, brand]) : name;
 
@@ -64,14 +73,13 @@ export function computeShelf(d) {
   const rows = [...groups.values()].map((a) => {
     const iv = inventory[a.inventoryKey] || {};
     const openingPrice = String((d.prices || {})[a.inventoryKey] ?? "");
-    const priceDecimal = openingPrice.replace(/\s/g, "").replace(",", ".");
-    const validPrice = /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(priceDecimal) && Number.isFinite(Number(priceDecimal));
+    const enteredPrice = nonnegativeDecimal(openingPrice);
     const startG = n(iv.start);
     const endG = n(iv.end);
     const counted = filled(iv.end);
-    const missingOpeningPrice = startG > 0 && !validPrice;
-    const hasPrice = validPrice || a.g > 0;
-    const prevPrice = validPrice ? Number(priceDecimal) : a.g > 0 ? a.rub / a.g : 0;
+    const missingOpeningPrice = startG > 0 && enteredPrice === null;
+    const hasPrice = enteredPrice !== null || a.g > 0;
+    const prevPrice = enteredPrice ?? (a.g > 0 ? a.rub / a.g : 0);
 
     const baseG = startG + a.g;
     const baseRub = startG * prevPrice + a.rub;
@@ -158,7 +166,7 @@ export function computeCost(d, shelf) {
   const price = n(d.price);
   const target = n(d.targetFoodCost ?? 30);
   const targetFoodCost = target > 0 && target <= 100 ? target : null;
-  const targetPrice = targetFoodCost && total > 0 ? Math.ceil(total / (targetFoodCost / 100)) : null;
+  const targetPrice = menuPriceFor(total, targetFoodCost);
   const costBudget = targetFoodCost && price > 0 ? price * (targetFoodCost / 100) : null;
   const factHookahs = n(d.factHookahs);
   const factGrams = factHookahs > 0 && shelf.anyCounted ? shelf.usedG / factHookahs : 0;
@@ -185,6 +193,25 @@ export function computeCost(d, shelf) {
   };
 }
 
+export function computeMixQuote(parts, shelf, cost) {
+  const products = new Map(shelf.rows.map((item) => [item.key, item]));
+  const lines = parts.map((part) => {
+    const product = products.get(part.key);
+    const weight = nonnegativeDecimal(part.grams);
+    const price = product?.hasPrice && !product.missingOpeningPrice && product.startG >= 0 &&
+      Number.isFinite(product.perG) && product.perG >= 0 ? product.perG : null;
+    const label = product ? (product.brand ? `${product.brand} · ${product.name}` : product.name) : part.label;
+    return { ...part, label, weight, price, missing: !product, subtotal: price !== null && weight > 0 ? weight * price : null };
+  });
+  const grams = lines.reduce((sum, line) => sum + (line.weight ?? 0), 0);
+  const extras = cost.coal + cost.bowls + cost.supplies;
+  const complete = lines.length > 0 && lines.every(line => Number.isFinite(line.subtotal)) && Number.isFinite(extras);
+  const tobacco = complete ? lines.reduce((sum, line) => sum + line.subtotal, 0) : null;
+  const total = tobacco === null ? null : tobacco + extras;
+  return { lines, grams, tobacco, extras, total, targetPrice: menuPriceFor(total, cost.targetFoodCost),
+    foodCost: total !== null && cost.price > 0 ? (total / cost.price) * 100 : null };
+}
+
 /* Значения по умолчанию — то, что приложение показывает на старте */
 export const DEFAULTS = {
   profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
@@ -201,6 +228,7 @@ export const DEFAULTS = {
     { id: "s2", name: "Ершики", cost: "1000" },
   ],
   price: "900", targetFoodCost: "30",
+  mixQuote: [],
   seenDemo: false,
   history: [],            // закрытые периоды, свежие сверху
   periodUndo: null,        // данные последнего закрытия до начала нового учёта

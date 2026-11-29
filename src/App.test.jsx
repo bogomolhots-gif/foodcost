@@ -558,6 +558,31 @@ const TWO_FLAVORS = {
   ],
 };
 
+it("считает и восстанавливает черновик микса из двух точных позиций на полке", async () => {
+  seed({ arrivals: [
+    { id: "a1", name: "Груша", brand: "Первый", grams: "300", price: "3000" },
+    { id: "a2", name: "Груша", brand: "Второй", grams: "200", price: "4000" },
+  ] });
+  const first = await boot();
+  fireEvent.click(screen.getByRole("button", { name: "Себестоимость микса" }));
+  fireEvent.change(screen.getByLabelText("Поиск аромата для микса"), { target: { value: "груша второй" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить Второй · Груша" }));
+  fireEvent.change(fieldByLabel("Второй · Груша"), { target: { value: "12,0" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить аромат", exact: true }));
+  fireEvent.change(screen.getByLabelText("Поиск аромата для микса"), { target: { value: "первый" } });
+  fireEvent.click(screen.getByRole("button", { name: "Добавить Первый · Груша" }));
+  fireEvent.change(fieldByLabel("Первый · Груша"), { target: { value: "12" } });
+  expect(screen.getByText("424,5 ₽")).toBeVisible();
+  expect(screen.getByText(/1.415 ₽/u)).toBeVisible();
+  first.unmount();
+  await boot();
+  fireEvent.click(screen.getByRole("button", { name: "Себестоимость микса" }));
+  expect(screen.getByText("424,5 ₽")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Убрать Второй · Груша из микса" }));
+  expect(screen.getByText("184,5 ₽")).toBeVisible();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 describe("инвентаризация", () => {
   it("позволяет уточнить цену начального остатка и получить точный расчёт", async () => {
     seed({ gramSource: "auto", inv: { Mint: { start: "200", end: "150" } },

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, computeShelf, computeCost, DEFAULTS } from "./calc.js";
+import { n, r2, computeShelf, computeCost, computeMixQuote, DEFAULTS } from "./calc.js";
 import { createStationStorage } from "./storage.js";
 import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice } from "./invoice.js";
 
@@ -25,7 +25,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "11 · 29 ноября 2026";
+const APP_VERSION = "12 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "days", "factHookahs"];
 
@@ -326,6 +326,68 @@ function CostExample() {
         <Stat label="Food cost в примере" value={cost.price > 0 ? `${f(cost.fc, 1)}%` : "—"} />
         <Tap onClick={() => setOpen(false)}>Свернуть пример</Tap>
       </> : <Tap onClick={() => setOpen(true)}>Попробовать расчёт</Tap>}
+    </Section>
+  );
+}
+
+function mixFlavorLabel(row) {
+  return row.brand ? `${row.brand} · ${row.name}` : row.name;
+}
+
+function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
+  const [expanded, setExpanded] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  if (!expanded) return <Section><Tap onClick={() => setExpanded(true)}>Себестоимость микса</Tap></Section>;
+
+  const quote = computeMixQuote(draft, shelf, cost);
+  const selected = new Set(draft.map(line => line.key));
+  const available = shelf.rows.filter((row) => !selected.has(row.key));
+  const choosing = pickerOpen || draft.length === 0;
+  const terms = search.toLocaleLowerCase("ru").replaceAll("ё", "е").trim().split(/\s+/).filter(Boolean);
+  const choices = choosing ? available.filter((row) => {
+    const label = mixFlavorLabel(row).toLocaleLowerCase("ru").replaceAll("ё", "е");
+    return terms.every(term => label.includes(term));
+  }).slice(0, 6) : [];
+
+  function add(row) {
+    onChange([...draft, { key: row.key, label: mixFlavorLabel(row), grams: "" }]);
+    setSearch("");
+    setPickerOpen(false);
+  }
+
+  return (
+    <Section title="Себестоимость микса">
+      {quote.lines.map(line => (
+        <div className="quote-ingredient" key={line.key}>
+          <Field label={line.label} hint={line.missing ? "Позиции нет на полке" : line.price === null ? "Укажите цену остатка" : `${f(line.price, 2)} ₽/г`}
+            unit="г" value={line.grams} placeholder="0"
+            onChange={grams => onChange(draft.map(part => part.key === line.key ? { ...part, grams } : part))} />
+          <button type="button" className="del quote-remove" aria-label={`Убрать ${line.label} из микса`}
+            onClick={() => onChange(draft.filter(part => part.key !== line.key))}>✕</button>
+        </div>
+      ))}
+      {choosing && available.length > 0 && <>
+        <label className="row quote-search">
+          <span>Найти на полке</span>
+          <input className="grow" type="search" aria-label="Поиск аромата для микса" value={search}
+            placeholder="Аромат или бренд" onChange={event => setSearch(event.target.value)} />
+        </label>
+        {choices.map(row => <button key={row.key} type="button" className="row tap quote-choice"
+          onClick={() => add(row)} aria-label={`Добавить ${mixFlavorLabel(row)}`}>{mixFlavorLabel(row)}<span aria-hidden="true">＋</span></button>)}
+        {choices.length === 0 && <div className="empty">Ничего не найдено</div>}
+      </>}
+      {!choosing && available.length > 0 && <Tap onClick={() => setPickerOpen(true)}>Добавить аромат</Tap>}
+      {shelf.rows.length === 0 && <Tap onClick={onArrival}>Добавить ароматы в приход</Tap>}
+      {quote.lines.some(line => line.price === null && !line.missing) && <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
+      {quote.total !== null ? <>
+        <Stat label={`Табак · ${f(quote.grams, 1)} г`} value={`${f(quote.tobacco, 1)} ₽`} />
+        <Stat label="Уголь, чаши, расходники" value={`${f(quote.extras, 1)} ₽`} />
+        <Stat label="Один такой кальян" value={`${f(quote.total, 1)} ₽`} strong />
+        {quote.foodCost !== null && <Stat label={`Food cost при цене ${f(cost.price)} ₽`} value={`${f(quote.foodCost, 1)} %`} />}
+        {quote.targetPrice !== null && <Stat label={`Цена в меню при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(quote.targetPrice)} ₽`} />}
+      </> : quote.lines.length > 0 && <div className="empty" role="status">Для расчёта укажите вес и цену каждого аромата.</div>}
+      <Tap tone="sub" onClick={() => { setPickerOpen(false); setSearch(""); setExpanded(false); }}>Свернуть расчёт микса</Tap>
     </Section>
   );
 }
@@ -833,6 +895,8 @@ export default function FoodCost() {
           id: closure.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, before[field] ?? DEFAULTS[field]])),
           previousTail: records(closure.previousTail) ? closure.previousTail : null,
         } : null;
+      data.mixQuote = rowsOf(data.mixQuote) ? data.mixQuote.filter(part => typeof part.key === "string" &&
+        typeof part.label === "string" && typeof part.grams === "string") : [];
     } catch {
       setBackupMessage("Не удалось открыть копию. Выберите файл расчётов Food Cost в формате JSON.");
       return;
@@ -1341,6 +1405,9 @@ export default function FoodCost() {
                 value={`${f(c.tobacco, 1)} ₽`} strong />
             </Section>
 
+            <MixQuote draft={d.mixQuote} shelf={shelf} cost={c} onChange={mixQuote => set({ mixQuote })}
+              onStock={() => go("inv")} onArrival={() => go("arr")} />
+
             <Section title="Уголь">
               <Pick label="Знаю цену" value={d.coalMode} onChange={(v) => set({ coalMode: v })}
                 options={[["unit", "За один кубик"], ["box", "За коробку"]]} />
@@ -1808,6 +1875,13 @@ const CSS = `
 .del { background:none; border:0; color:var(--ter); font-size:15px; cursor:pointer; padding:4px 2px; }
 .mini { display:inline-block; margin-top:4px; background:none; border:0; padding:0; color:var(--blue);
   font-size:13px; cursor:pointer; }
+.quote-ingredient { display:grid; grid-template-columns:minmax(0,1fr) 44px; gap:0; }
+.quote-ingredient .lb { overflow-wrap:anywhere; }
+.quote-remove { min-height:48px; width:44px; }
+.quote-search { display:grid; gap:5px; color:var(--sec); font-size:13px; }
+.quote-search input { min-height:36px; color:var(--label); }
+.quote-choice { justify-content:space-between; overflow-wrap:anywhere; }
+.quote-choice span { flex:none; }
 .empty { padding:20px 16px; text-align:center; font-size:15px; color:var(--sec); line-height:1.5; }
 
 .bar { display:block; padding:11px 16px; }

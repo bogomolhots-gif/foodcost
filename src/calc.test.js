@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeShelf, computeCost, DEFAULTS, n } from "./calc.js";
+import { computeShelf, computeCost, computeMixQuote, DEFAULTS, n } from "./calc.js";
 
 /* Каждый тест собирает состояние приложения так же, как это делает интерфейс:
    все поля — строки, потому что приходят из <input>. */
@@ -10,6 +10,27 @@ const both = (patch) => {
   return { d, shelf, c: computeCost(d, shelf) };
 };
 const row = (shelf, name) => shelf.rows.find((r) => r.name === name);
+
+describe("себестоимость микса", () => {
+  it("считает два одноимённых вкуса по их собственной цене и общей цели меню", () => {
+    const { shelf, c } = both({ manualGram: "800", gramsPerBowl: "100", arrivals: [
+      { name: "Груша", brand: "Первый", grams: "300", price: "3000" },
+      { name: "Груша", brand: "Второй", grams: "200", price: "4000" },
+    ] });
+    const parts = shelf.rows.map(({ key }) => ({ key, grams: "12,0" }));
+    const quote = computeMixQuote(parts, shelf, c);
+    expect(quote).toMatchObject({ grams: 24, tobacco: 360, extras: 64.5, total: 424.5, targetPrice: 1415 });
+    expect(quote.foodCost).toBeCloseTo(424.5 / 9, 8);
+  });
+
+  it("сохраняет известную цену ноль и не подставляет среднюю цену для пропавшего аромата", () => {
+    const { shelf, c } = both({ inv: { Мята: { start: "200" }, Лайм: { start: "50" } }, prices: { Лайм: "0" } });
+    expect(computeMixQuote([{ key: "Лайм", grams: "12" }], shelf, c).total).toBe(64.5);
+    expect(computeMixQuote([{ key: "Мята", grams: "12" }], shelf, c).total).toBeNull();
+    expect(computeMixQuote([{ key: "Убрали", grams: "12" }], shelf, c).total).toBeNull();
+    expect(computeMixQuote([{ key: "Лайм", grams: "12 без веса" }], shelf, c).total).toBeNull();
+  });
+});
 
 /* ═══════════════════ 1. Значения по умолчанию ═══════════════════ */
 
