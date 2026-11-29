@@ -586,6 +586,15 @@ const TWO_FLAVORS = {
   ],
 };
 
+it("ведёт из пустого расчёта микса к приходу", async () => {
+  seed({ seenDemo: true, arrivals: [], inv: {} });
+  await boot();
+  fireEvent.click(screen.getByRole("button", { name: "Себестоимость микса" }));
+  fireEvent.click(screen.getByRole("button", { name: "Добавить ароматы в приход" }));
+  expect(screen.getByRole("button", { name: "1 Приход" })).toHaveAttribute("aria-current", "step");
+  expect(screen.getByText("Загрузить накладную файлом")).toBeVisible();
+});
+
 it("считает и восстанавливает черновик микса из двух точных позиций на полке", async () => {
   seed({ arrivals: [
     { id: "a1", name: "Груша", brand: "Первый", grams: "300", price: "3000" },

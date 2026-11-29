@@ -28,7 +28,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "23 · 29 ноября 2026";
+const APP_VERSION = "24 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -676,6 +676,10 @@ export default function FoodCost() {
   const [usageLimit, setUsageLimit] = useState(SUMMARY_PAGE_SIZE);
   const [purchaseLimit, setPurchaseLimit] = useState(SUMMARY_PAGE_SIZE);
   const [measurements, setMeasurements] = useState(null);
+  const [arrivalShelfQuery, setArrivalShelfQuery] = useState("");
+  const [arrivalShelfLimit, setArrivalShelfLimit] = useState(SUMMARY_PAGE_SIZE);
+  const [invoiceQuery, setInvoiceQuery] = useState("");
+  const [invoiceLimit, setInvoiceLimit] = useState(SUMMARY_PAGE_SIZE);
   const [receiptQuery, setReceiptQuery] = useState("");
   const [receiptLimit, setReceiptLimit] = useState(RECEIPT_PAGE_SIZE);
   const [receiptDraft, setReceiptDraft] = useState(null);
@@ -726,7 +730,9 @@ export default function FoodCost() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  const shelf = useMemo(() => computeShelf(d), [d]);
+  const { arrivals, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays } = d;
+  const shelf = useMemo(() => computeShelf({ arrivals, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays }),
+    [arrivals, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays]);
   const supplierPrices = useMemo(() => collectSupplierPrices(d.supplierPrices, d.arrivals, d.invoices),
     [d.supplierPrices, d.arrivals, d.invoices]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
@@ -746,6 +752,14 @@ export default function FoodCost() {
       .map(invoice => ({ ...invoice, ...totals.get(invoice.id) }));
   }, [d.arrivals, d.invoices]);
   const invoicesById = useMemo(() => new Map(invoices.map(invoice => [invoice.id, invoice])), [invoices]);
+  const invoiceResults = useMemo(() => {
+    const filter = receiptSearchText(invoiceQuery.trim());
+    return filter ? invoices.filter(invoice => receiptSearchText(`${invoice.name} ${invoice.supplier ?? ""}`).includes(filter)) : invoices;
+  }, [invoices, invoiceQuery]);
+  const arrivalShelfRows = useMemo(() => {
+    const filter = receiptSearchText(arrivalShelfQuery.trim());
+    return filter ? shelf.rows.filter(row => receiptSearchText(`${row.name} ${row.brand}`).includes(filter)) : shelf.rows;
+  }, [shelf.rows, arrivalShelfQuery]);
   const receiptRows = useMemo(() => {
     const terms = receiptSearchText(receiptQuery).trim().split(/\s+/).filter(Boolean);
     if (!terms.length) return d.arrivals;
@@ -791,12 +805,13 @@ export default function FoodCost() {
   const [session, setSession] = useState([]);
 
   const brands = useMemo(() => {
-    const seen = [];
-    (d.arrivals || []).forEach((a) => {
-      const b = String(a.brand || "").trim();
-      if (b && !seen.includes(b)) seen.push(b);
-    });
-    return seen.slice(0, 8);
+    const seen = new Set();
+    for (const row of d.arrivals) {
+      const brand = String(row.brand || "").trim();
+      if (brand) seen.add(brand);
+      if (seen.size === 8) break;
+    }
+    return [...seen];
   }, [d.arrivals]);
 
   const lineG = Math.max(n(entry.packs), 1) * n(entry.packG);
@@ -850,9 +865,10 @@ export default function FoodCost() {
     setReceiptNote("");
   };
 
-  const sessionRows = useMemo(
-    () => (d.arrivals || []).filter((a) => session.includes(a.id)),
-    [d.arrivals, session]);
+  const sessionRows = useMemo(() => {
+    const ids = new Set(session);
+    return d.arrivals.filter(row => ids.has(row.id));
+  }, [d.arrivals, session]);
   const sessionG = sessionRows.reduce((t, a) => t + n(a.grams), 0);
   const sessionRub = sessionRows.reduce((t, a) => t + n(a.price), 0);
 
@@ -1174,6 +1190,10 @@ export default function FoodCost() {
     setImp(null);
     setEntry(NEW_RECEIPT);
     setReceiptDraft(null);
+    setArrivalShelfQuery("");
+    setArrivalShelfLimit(SUMMARY_PAGE_SIZE);
+    setInvoiceQuery("");
+    setInvoiceLimit(SUMMARY_PAGE_SIZE);
     setReceiptQuery("");
     setReceiptLimit(RECEIPT_PAGE_SIZE);
     setReceiptNote("");
@@ -1415,7 +1435,10 @@ export default function FoodCost() {
             )}
 
             {invoices.length > 0 && <Section title={`Накладные за период · ${invoices.length}`}>
-              {invoices.map(invoice => (
+              {invoices.length > SUMMARY_PAGE_SIZE && <Text label="Найти накладную" placeholder="Файл или поставщик" value={invoiceQuery}
+                onChange={value => { setInvoiceQuery(value); setInvoiceLimit(SUMMARY_PAGE_SIZE); }} />}
+              {!invoiceResults.length && <div className="empty">Накладных по запросу нет</div>}
+              {invoiceResults.slice(0, invoiceLimit).map(invoice => (
                 <div className="row" key={invoice.id}>
                   <span className="lb two invoice-name"><b>{invoice.name}</b>
                     <small>{invoice.rows} поз. · {f(invoice.grams, 1)} г · {f(invoice.rub, 1)} ₽</small>
@@ -1424,6 +1447,9 @@ export default function FoodCost() {
                     onClick={() => removeInvoice(invoice)}>✕</button>
                 </div>
               ))}
+              {invoiceResults.length > invoiceLimit && <Tap onClick={() => setInvoiceLimit(current => current + SUMMARY_PAGE_SIZE)}>
+                Ещё {Math.min(SUMMARY_PAGE_SIZE, invoiceResults.length - invoiceLimit)} накладных
+              </Tap>}
             </Section>}
 
             <Section title="Или впишите руками · партия"
@@ -1493,12 +1519,15 @@ export default function FoodCost() {
             </Section>
 
             <Section title={`Полка · ${shelf.rows.length} ароматов`}
-              footer={shelf.rows.length ? "Средний по складу нужен для закупки. Для чаши точнее средний по тому, что реально выкуривают — он появится после шага 2." : null}>
+              footer={shelf.rows.length ? "После замера Food Cost рассчитает цену грамма по фактическому расходу." : null}>
               {shelf.rows.length === 0 ? (
                 <div className="empty">Пока пусто.<br />Загрузите накладную или впишите поставку.</div>
               ) : (
                 <>
-                  {shelf.rows.map((r) => (
+                  {shelf.rows.length > SUMMARY_PAGE_SIZE && <Text label="Найти на полке" placeholder="Аромат или бренд" value={arrivalShelfQuery}
+                    onChange={value => { setArrivalShelfQuery(value); setArrivalShelfLimit(SUMMARY_PAGE_SIZE); }} />}
+                  {!arrivalShelfRows.length && <div className="empty">Ароматов по запросу нет</div>}
+                  {arrivalShelfRows.slice(0, arrivalShelfLimit).map((r) => (
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.name}</b>
                         <small>{r.brand ? r.brand + " · " : ""}на полке {f(r.stockNow)} г</small></span>
@@ -1506,6 +1535,9 @@ export default function FoodCost() {
                         <small>пришло {f(r.inG)} г</small></span>
                     </div>
                   ))}
+                  {arrivalShelfRows.length > arrivalShelfLimit && <Tap onClick={() => setArrivalShelfLimit(current => current + SUMMARY_PAGE_SIZE)}>
+                    Ещё {Math.min(SUMMARY_PAGE_SIZE, arrivalShelfRows.length - arrivalShelfLimit)} ароматов на полке
+                  </Tap>}
                   <Stat label="Всего на полке" value={`${f(shelf.stockG)} г · ${f(shelf.stockRub)} ₽`} />
                   <Stat label="Средний грамм по складу" note="вся сумма закупки ÷ все граммы"
                     value={`${f(shelf.avgStock, 2)} ₽`} strong />
@@ -1751,7 +1783,7 @@ export default function FoodCost() {
             </Section>
 
             <MixQuote draft={d.mixQuote} shelf={shelf} cost={c} onChange={mixQuote => set({ mixQuote })}
-              onStock={() => go("inv")} onArrival={() => go("arr")} />
+              onStock={() => go("inv")} onArrival={() => go("stock")} />
 
             <Section title="Уголь">
               <Pick label="Знаю цену" value={d.coalMode} onChange={(v) => set({ coalMode: v })}
