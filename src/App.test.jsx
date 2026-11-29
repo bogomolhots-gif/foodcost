@@ -109,6 +109,17 @@ const previewTotals = (container) => {
 /* ═══════════════════ 1. Онбординг ═══════════════════ */
 
 describe("онбординг", () => {
+  it("даёт проверить расчёт с примером до заполнения профиля", async () => {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Попробовать расчёт" }));
+    expect(screen.getByText("256,5 ₽")).toBeVisible();
+    fireEvent.change(fieldByLabel("Закладка в примере"), { target: { value: "20" } });
+    expect(screen.getByText("224,5 ₽")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Начать считать" })).toBeDisabled();
+    expect(localStorage.getItem(KEY)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("не пускает дальше, пока не заполнены все поля и согласие", async () => {
     render(<App />);
     const cta = await screen.findByRole("button", { name: "Начать считать" });
@@ -521,6 +532,22 @@ const TWO_FLAVORS = {
 };
 
 describe("инвентаризация", () => {
+  it("показывает полку частями и находит позиции за пределами первой страницы", async () => {
+    seed({ arrivals: Array.from({ length: 1000 }, (_, i) => ({ id: String(i), name: `Аромат ${String(i).padStart(3, '0')}`,
+      brand: "Тест", grams: "100", price: "800" })) });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    expect(screen.getAllByLabelText(/: осталось$/)).toHaveLength(50);
+    fireEvent.click(screen.getByRole("button", { name: "Показать ещё 50" }));
+    expect(screen.getAllByLabelText(/: осталось$/)).toHaveLength(100);
+    fireEvent.change(screen.getByLabelText("Найти аромат или бренд"), { target: { value: "999" } });
+    expect(screen.getAllByLabelText(/: осталось$/)).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText("Аромат 999: осталось"), { target: { value: "32" } });
+    expect(screen.getByText("Всего ушло табака").closest(".row")).toHaveTextContent("68 г");
+    const stored = JSON.parse(localStorage.getItem(KEY));
+    expect(stored.arrivals).toHaveLength(1000);
+  });
+
   it("закрывает остатки одноимённых товаров отдельно и проверяет ошибочный замер", async () => {
     seed({
       arrivals: [

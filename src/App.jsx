@@ -25,7 +25,8 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "7 · 29 ноября 2026";
+const APP_VERSION = "8 · 29 ноября 2026";
+const STOCK_PAGE_SIZE = 50;
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
@@ -306,6 +307,25 @@ const Promo = () => (
   </section>
 );
 
+function CostExample() {
+  const [open, setOpen] = useState(false);
+  const [example, setExample] = useState({ manualGram: DEFAULTS.manualGram, gramsPerBowl: DEFAULTS.gramsPerBowl, price: DEFAULTS.price });
+  const change = (key, value) => setExample(previous => ({ ...previous, [key]: value }));
+  const cost = computeCost({ ...DEFAULTS, ...example }, computeShelf(DEFAULTS));
+  return (
+    <Section title={open ? "Пример расчёта" : undefined}>
+      {open ? <>
+        <Stat label="Себестоимость примера" value={`${f(cost.total, 1)} ₽`} strong />
+        <Field label="Цена грамма в примере" unit="₽" value={example.manualGram} onChange={value => change("manualGram", value)} />
+        <Field label="Закладка в примере" unit="г" value={example.gramsPerBowl} onChange={value => change("gramsPerBowl", value)} />
+        <Field label="Цена меню в примере" unit="₽" value={example.price} onChange={value => change("price", value)} />
+        <Stat label="Food cost в примере" value={cost.price > 0 ? `${f(cost.fc, 1)}%` : "—"} />
+        <Tap onClick={() => setOpen(false)}>Свернуть пример</Tap>
+      </> : <Tap onClick={() => setOpen(true)}>Попробовать расчёт</Tap>}
+    </Section>
+  );
+}
+
 /* ── экран знакомства ──────────────────────────────────── */
 function Onboarding({ onDone, storageNotice }) {
   const [p, setP] = useState({
@@ -334,6 +354,7 @@ function Onboarding({ onDone, storageNotice }) {
         </div>
 
         {storageNotice}
+        <CostExample />
 
         <Section title="Кто вы">
           <Text label="Заведение" value={p.venue} placeholder="Например, Nebo Lounge"
@@ -390,6 +411,7 @@ export default function FoodCost() {
   const [accountMessage, setAccountMessage] = useState("");
   const [metric, setMetric] = useState("total");
   const [shelfQuery, setShelfQuery] = useState("");
+  const [shelfLimit, setShelfLimit] = useState(STOCK_PAGE_SIZE);
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
@@ -434,8 +456,9 @@ export default function FoodCost() {
   const purchase = useMemo(() => shelf.rows.filter(row => row.toOrder >= 0.01)
     .sort((a, b) => a.daysLeft - b.daysLeft), [shelf]);
   const query = shelfQuery.trim().toLocaleLowerCase("ru");
-  const inventoryRows = query ? shelf.rows.filter((row) => row.label.toLocaleLowerCase("ru").includes(query) ||
-    row.brand.toLocaleLowerCase("ru").includes(query)) : shelf.rows;
+  const inventoryOrder = useMemo(() => [...shelf.rows].sort((a, b) => a.label.localeCompare(b.label, "ru")), [shelf.rows]);
+  const inventoryRows = query ? inventoryOrder.filter((row) => row.label.toLocaleLowerCase("ru").includes(query) ||
+    row.brand.toLocaleLowerCase("ru").includes(query)) : inventoryOrder;
   const prev = (d.history || [])[0] || null;
   const dTotal = prev ? c.total - prev.total : 0;
 
@@ -1069,11 +1092,11 @@ export default function FoodCost() {
               ) : (
                 <>
                   {shelf.rows.length > 8 && <Text label="Найти аромат или бренд" value={shelfQuery}
-                    onChange={setShelfQuery} placeholder="Название" />}
+                    onChange={(value) => { setShelfQuery(value); setShelfLimit(STOCK_PAGE_SIZE); }} placeholder="Название" />}
                   <div className="row heads"><span className="lb">Аромат</span>
                     <span className="pair"><em>было</em><em>осталось</em></span></div>
                   {!inventoryRows.length && <div className="empty">По этому запросу ничего не найдено.</div>}
-                  {inventoryRows.map((r) => (
+                  {inventoryRows.slice(0, shelfLimit).map((r) => (
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.name}</b>
                         {r.label !== r.name && <small>{r.brand || "Бренд не указан"}</small>}
@@ -1098,6 +1121,11 @@ export default function FoodCost() {
                       </span>
                     </div>
                   ))}
+                  {inventoryRows.length > shelfLimit && <>
+                    <Stat label="Показано позиций" value={`${f(shelfLimit)} из ${f(inventoryRows.length)}`} />
+                    <Tap onClick={() => setShelfLimit(limit => limit + STOCK_PAGE_SIZE)}>
+                      {`Показать ещё ${Math.min(STOCK_PAGE_SIZE, inventoryRows.length - shelfLimit)}`}</Tap>
+                  </>}
                 </>
               )}
             </Section>
