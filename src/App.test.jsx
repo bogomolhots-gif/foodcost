@@ -991,6 +991,34 @@ describe("отчёт", () => {
 /* ═══════════════════ 8. Профиль ═══════════════════ */
 
 describe("профиль", () => {
+  it("создаёт и переключает раздельные заведения и подписывает отчёт выбранным именем", async () => {
+    seed({ price: "1500", arrivals: [{ id: "a", name: "Sebero", grams: "1000", price: "8000" }] });
+    const first = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Профиль" }));
+    fireEvent.click(screen.getByRole("button", { name: "Заведения", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Добавить заведение" }));
+    fireEvent.change(fieldByLabel("Название или адрес"), { target: { value: "Набережная" } });
+    fireEvent.click(screen.getByRole("button", { name: "Создать заведение" }));
+    await screen.findByText("Внесите накладные");
+    expect(screen.queryByText(/Поставки за период/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+    fireEvent.change(fieldByLabel("Продаём за"), { target: { value: "1250" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сменить заведение" }));
+    fireEvent.click(screen.getByRole("button", { name: "Открыть Nebo Lounge" }));
+    expect(fieldByLabel("Продаём за")).toHaveValue("1500");
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    expect(screen.getByText("Поставки за период · 1")).toBeVisible();
+    first.unmount();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Сменить заведение" }));
+    fireEvent.click(screen.getByRole("button", { name: "Открыть Набережная" }));
+    expect(fieldByLabel("Продаём за")).toHaveValue("1250");
+    fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отправить отчёт" }));
+    await screen.findByText("Отправлено ✓");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ venue: "Набережная", price: 1250, flavors: 0 });
+  }, 15_000);
+
   it("открывается, правится и правки видны в отчёте", async () => {
     seed();
     await boot();

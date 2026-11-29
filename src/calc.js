@@ -231,6 +231,7 @@ export function computeMixQuote(parts, shelf, cost) {
 /* Значения по умолчанию — то, что приложение показывает на старте */
 export const DEFAULTS = {
   profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
+  venueId: "primary", venueArchives: [],
   arrivals: [], invoices: [], inv: {}, prices: {},
   days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {},
   gramSource: "manual", manualGram: "8",

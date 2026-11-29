@@ -1,0 +1,82 @@
+import { DEFAULTS } from "./calc.js";
+
+export const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "days", "factHookahs"];
+
+const ACCOUNT_FIELDS = ["profile", "queue", "venueId", "venueArchives"];
+const CALCULATION_FIELDS = Object.keys(DEFAULTS).filter(key => !ACCOUNT_FIELDS.includes(key));
+const records = value => value && typeof value === "object" && !Array.isArray(value);
+const rowsOf = rows => Array.isArray(rows) && rows.every(records);
+
+export const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?.id === station.periodUndo.id
+  ? station.periodUndo : null;
+
+function calculationData(state) {
+  return Object.fromEntries(CALCULATION_FIELDS.filter(key => Object.hasOwn(state, key)).map(key => [key, state[key]]));
+}
+
+export function switchVenue(state, id, newName) {
+  if (id === state.venueId) return state;
+  const savedVenue = state.venueArchives.find(venue => venue.id === id);
+  const name = savedVenue?.name ?? newName?.trim();
+  if (!name) return state;
+  const previous = { id: state.venueId, name: state.profile.venue || "Заведение", data: calculationData(state) };
+  return {
+    ...DEFAULTS, ...savedVenue?.data,
+    profile: { ...state.profile, venue: name }, queue: state.queue, venueId: id,
+    venueArchives: [previous, ...state.venueArchives.filter(venue => venue.id !== id)],
+  };
+}
+
+export function exportCalculations(state) {
+  const backup = { format: "foodcost-calculations", version: 1, data: calculationData(state) };
+  if (state.venueArchives.length) {
+    backup.venues = {
+      active: { id: state.venueId, name: state.profile.venue || "Заведение" },
+      others: state.venueArchives.map(({ id, name, data }) => ({ id, name, data: calculationData(data) })),
+    };
+  }
+  return backup;
+}
+
+function readVenueData(raw) {
+  if (!records(raw) || ![raw.arrivals, raw.bowls, raw.supplies, raw.history, raw.invoices ?? []].every(rowsOf) ||
+      !records(raw.inv) || !records(raw.prices)) throw new Error("Invalid calculation data");
+  const data = calculationData(raw);
+  if (!records(data.purchaseTerms)) data.purchaseTerms = {};
+  const closure = lastClosure(data);
+  const before = closure?.before;
+  data.periodUndo = records(before) && rowsOf(before.arrivals) && rowsOf(before.invoices) &&
+    records(before.inv) && records(before.prices) ? {
+      id: closure.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, before[field] ?? DEFAULTS[field]])),
+      previousTail: records(closure.previousTail) ? closure.previousTail : null,
+    } : null;
+  data.mixQuote = rowsOf(data.mixQuote) ? data.mixQuote.filter(part => typeof part.key === "string" &&
+    typeof part.label === "string" && typeof part.grams === "string") : [];
+  return data;
+}
+
+export function readCalculations(input) {
+  if (input?.format !== "foodcost-calculations" || input.version !== 1) throw new Error("Invalid calculation file");
+  const data = readVenueData(input.data);
+  if (input.venues === undefined) return { data, venues: null };
+  const ids = new Set();
+  const venueRef = (entry) => {
+    if (!records(entry) || typeof entry.id !== "string" || !/^[a-z0-9_-]{1,80}$/.test(entry.id) ||
+        typeof entry.name !== "string" || !entry.name.trim() || ids.has(entry.id)) throw new Error("Invalid venue");
+    ids.add(entry.id);
+    return { id: entry.id, name: entry.name };
+  };
+  if (!records(input.venues) || !Array.isArray(input.venues.others)) throw new Error("Invalid venues");
+  const active = venueRef(input.venues.active);
+  const others = input.venues.others.map(entry => ({ ...venueRef(entry), data: readVenueData(entry.data) }));
+  return { data, venues: { active, others } };
+}
+
+export function restoreCalculations(current, { data, venues }) {
+  return {
+    ...DEFAULTS, ...data,
+    profile: venues ? { ...current.profile, venue: venues.active.name } : current.profile,
+    queue: current.queue, venueId: venues?.active.id ?? current.venueId,
+    venueArchives: venues?.others ?? current.venueArchives,
+  };
+}

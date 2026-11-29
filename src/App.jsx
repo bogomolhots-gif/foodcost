@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, computeShelf, computeCost, computeMixQuote, DEFAULTS } from "./calc.js";
 import { createStationStorage } from "./storage.js";
+import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue } from "./stations.js";
 import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice } from "./invoice.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -25,19 +26,17 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "14 · 29 ноября 2026";
+const APP_VERSION = "15 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
-const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "days", "factHookahs"];
-
-const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?.id === station.periodUndo.id
-  ? station.periodUndo : null;
+const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1" };
 
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
   (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
 const weight = (grams) => f(grams, Number.isInteger(grams) ? 0 : 2);
 const uid = () => Math.random().toString(36).slice(2, 9);
-const reportId = () => `r_${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${uid()}-${uid()}`}`;
+const uniqueId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${uid()}-${uid()}`;
+const reportId = () => `r_${uniqueId()}`;
 
 /* ── PDF: текстовый слой читаем на устройстве ─────────── */
 const COL_GAP = 5;            // разрыв больше — значит, соседняя колонка
@@ -234,7 +233,7 @@ const Stat = ({ label, note, value, tone, strong }) => (
 );
 
 const Tap = ({ children, onClick, tone, disabled }) => (
-  <button className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
+  <button type="button" className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
     <span>{children}</span></button>
 );
 
@@ -392,6 +391,40 @@ function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
       <Tap tone="sub" onClick={() => { setPickerOpen(false); setSearch(""); setExpanded(false); }}>Свернуть расчёт микса</Tap>
     </Section>
   );
+}
+
+function VenueSheet({ current, others, onOpen, onCreate, onClose, busy }) {
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const title = useRef(null);
+  useEffect(() => { title.current?.focus(); }, []);
+  const cleanName = name.trim();
+  const duplicate = [current, ...others.map(venue => venue.name)].some(label =>
+    String(label ?? "").trim().toLocaleLowerCase("ru") === cleanName.toLocaleLowerCase("ru"));
+
+  return <div className="overlay" onClick={onClose} onKeyDown={event => { if (event.key === "Escape") onClose(); }}>
+    <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="venues-title" onClick={event => event.stopPropagation()}>
+      <div className="sheet-hd"><b id="venues-title" ref={title} tabIndex={-1}>Заведения</b>
+        <button type="button" className="sheet-x" onClick={onClose}>Готово</button></div>
+      <Section>
+        <Stat label={current || "Заведение"} note="Текущее заведение" />
+        {others.map(venue => <button key={venue.id} type="button" className="row tap venue-option" disabled={busy}
+          aria-label={`Открыть ${venue.name}`} onClick={() => onOpen(venue.id)}>{venue.name}<span aria-hidden="true">›</span></button>)}
+        {!adding && <Tap onClick={() => setAdding(true)} disabled={busy}>Добавить заведение</Tap>}
+      </Section>
+      {adding && <form onSubmit={event => { event.preventDefault(); if (cleanName && !duplicate && !busy) onCreate(cleanName); }}>
+        <Section title="Новое заведение">
+          <label className="row venue-input">
+            <span>Название или адрес</span>
+            <input value={name} onChange={event => setName(event.target.value)} placeholder="Например, Набережная, 12" />
+          </label>
+          {duplicate && cleanName && <div className="row alert" role="status">Такое название уже есть. Добавьте адрес.</div>}
+          <button type="submit" className="row tap" disabled={!cleanName || duplicate || busy}>Создать заведение</button>
+          <Tap tone="sub" onClick={() => setAdding(false)}>Отменить</Tap>
+        </Section>
+      </form>}
+    </div>
+  </div>;
 }
 
 /* ── экран знакомства ──────────────────────────────────── */
@@ -572,7 +605,7 @@ export default function FoodCost() {
   /* Ручной ввод по логике накладной: партия задаётся один раз,
      дальше добавляются только названия ароматов. */
   const nameRef = useRef(null);
-  const [entry, setEntry] = useState({ brand: "", packG: "250", packPrice: "", name: "", packs: "1" });
+  const [entry, setEntry] = useState(NEW_RECEIPT);
   const [session, setSession] = useState([]);
 
   const brands = useMemo(() => {
@@ -733,8 +766,8 @@ export default function FoodCost() {
       if (duplicateInvoice && !(await ask("Этот файл уже внесён. Добавить его повторно отдельной накладной?"))) return;
       const invoice = { id: uid(), ...staged.mapping.file, importedAt: new Date().toISOString() };
       const items = staged.items.map(row => ({ ...row, invoiceId: invoice.id }));
-      setD(p => ({ ...p, arrivals: [...items, ...p.arrivals], invoices: [invoice, ...(p.invoices || [])],
-        gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource, seenDemo: true }));
+      setD(p => p.venueId === d.venueId ? ({ ...p, arrivals: [...items, ...p.arrivals], invoices: [invoice, ...(p.invoices || [])],
+        gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource, seenDemo: true }) : p);
       buzz("light");
       setImp(current => current === staged ? null : current);
     } finally {
@@ -744,8 +777,8 @@ export default function FoodCost() {
 
   const removeInvoice = async (invoice) => {
     if (!(await ask(`Убрать накладную и ${invoice.rows} позиций прихода?`))) return;
-    setD(p => ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
-      invoices: (p.invoices || []).filter(item => item.id !== invoice.id) }));
+    setD(p => p.venueId === d.venueId ? ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
+      invoices: (p.invoices || []).filter(item => item.id !== invoice.id) }) : p);
   };
 
   /* ── отчёт ── */
@@ -873,8 +906,7 @@ export default function FoodCost() {
   };
 
   const exportBackup = () => {
-    const { profile, queue, ...data } = d;
-    const json = JSON.stringify({ format: "foodcost-calculations", version: 1, data }, null, 2);
+    const json = JSON.stringify(exportCalculations(d));
     const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url;
@@ -888,35 +920,41 @@ export default function FoodCost() {
   const importBackup = async (file) => {
     if (!file) return;
     setBackupMessage("");
-    let data;
+    let restored;
     try {
       if (file.size > 2_000_000) throw new Error("file size");
-      const input = JSON.parse(await file.text());
-      data = input?.data;
-      const records = value => value && typeof value === "object" && !Array.isArray(value);
-      const rowsOf = rows => Array.isArray(rows) && rows.every(records);
-      if (input?.format !== "foodcost-calculations" || input.version !== 1 || !records(data) ||
-          ![data.arrivals, data.bowls, data.supplies, data.history, data.invoices ?? []].every(rowsOf) ||
-          !records(data.inv) || !records(data.prices)) throw new Error("format");
-      const closure = lastClosure(data);
-      const before = closure?.before;
-      data.periodUndo = records(before) && rowsOf(before.arrivals) && rowsOf(before.invoices) &&
-        records(before.inv) && records(before.prices) ? {
-          id: closure.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, before[field] ?? DEFAULTS[field]])),
-          previousTail: records(closure.previousTail) ? closure.previousTail : null,
-        } : null;
-      data.mixQuote = rowsOf(data.mixQuote) ? data.mixQuote.filter(part => typeof part.key === "string" &&
-        typeof part.label === "string" && typeof part.grams === "string") : [];
+      restored = readCalculations(JSON.parse(await file.text()));
     } catch {
       setBackupMessage("Не удалось открыть копию. Выберите файл расчётов Food Cost в формате JSON.");
       return;
     }
-    if (!(await ask(`Заменить расчёты этой копией? В ней ${data.arrivals.length} позиций прихода и ${data.history.length} закрытых периодов.`))) return;
-    const restore = Object.fromEntries(Object.keys(DEFAULTS)
-      .filter(key => key !== "profile" && key !== "queue" && Object.prototype.hasOwnProperty.call(data, key))
-      .map(key => [key, data[key]]));
-    setD(current => ({ ...DEFAULTS, ...restore, profile: current.profile, queue: current.queue }));
+    const { data, venues } = restored;
+    const question = venues ? `Заменить расчёты всех заведений? В файле заведений: ${venues.others.length + 1}.`
+      : `Заменить расчёты текущего заведения? В копии ${data.arrivals.length} позиций прихода и ${data.history.length} закрытых периодов.`;
+    if (!(await ask(question))) return;
+    setD(current => current.venueId === d.venueId ? restoreCalculations(current, restored) : current);
+    clearVenueView();
     setBackupMessage("Расчёты восстановлены");
+  };
+
+  const clearVenueView = () => {
+    invoiceRead.current++;
+    setImp(null);
+    setEntry(NEW_RECEIPT);
+    setSession([]);
+    setShelfQuery("");
+    setShelfLimit(STOCK_PAGE_SIZE);
+    setOpeningPriceKey(null);
+    setSent("");
+  };
+
+  const openVenue = (id, name) => {
+    if (adminBusy.current) return;
+    setD(current => switchVenue(current, id, name));
+    clearVenueView();
+    setBackupMessage("");
+    setSheet(null);
+    go(name ? "stock" : "cost");
   };
 
   const storageLabel = {
@@ -963,8 +1001,13 @@ export default function FoodCost() {
   };
 
   const resetAll = async () => {
-    if (!(await ask("Удалить все данные и вернуть значения по умолчанию?"))) return;
-    setD({ ...DEFAULTS, profile: d.profile }); go("cost"); setSheet(null);
+    if (!(await ask("Очистить расчёты текущего заведения и вернуть значения по умолчанию?"))) return;
+    setD(current => current.venueId === d.venueId ? {
+      ...DEFAULTS, profile: current.profile, queue: current.queue,
+      venueId: current.venueId, venueArchives: current.venueArchives,
+    } : current);
+    clearVenueView();
+    go("cost"); setSheet(null);
   };
 
   if (!ready) return <div className="ios"><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
@@ -996,6 +1039,8 @@ export default function FoodCost() {
 
       <main className="page">
         <div className="hero">
+          {d.venueArchives.length > 0 && <button type="button" className="venue-picker"
+            aria-label="Сменить заведение" onClick={() => setSheet("venues")}>{d.profile.venue} <span aria-hidden="true">⌄</span></button>}
           <div className="cap">Один кальян обходится вам в</div>
           <div className="big">{f(c.total, 1)}<em>₽</em></div>
           <div className="meta">
@@ -1576,7 +1621,8 @@ export default function FoodCost() {
               {sent === "unconfirmed" && <div className="row alert" role="status">Отправка не подтверждена. Отчёт в очереди.</div>}
               {sent === "full" && <div className="row alert" role="status">Очередь заполнена. Скопируйте текущий отчёт или отправьте один из сохранённых.</div>}
               {(d.queue || []).length > 0 && <>
-                <Stat label="Ждут отправки" value={String(d.queue.length)} />
+                <Stat label="Ждут отправки" value={String(d.queue.length)}
+                  note={d.queue[0].venue && d.queue[0].venue !== d.profile.venue ? `Первый отчёт · ${d.queue[0].venue}` : undefined} />
                 <Tap onClick={() => sendReport(d.queue[0])} disabled={sent === "wait" || deleting}>
                   Повторить из очереди</Tap>
               </>}
@@ -1662,6 +1708,7 @@ export default function FoodCost() {
             <div className="sheet-hd"><b>Профиль</b>
               <button className="sheet-x" onClick={() => setSheet(null)}>Готово</button></div>
             <Section>
+              <Tap onClick={() => setSheet("venues")}>Заведения</Tap>
               <Text label="Заведение" value={d.profile.venue}
                 onChange={(v) => set({ profile: { ...d.profile, venue: v } })} />
               <Pick label="Должность" value={d.profile.role}
@@ -1702,6 +1749,9 @@ export default function FoodCost() {
           </div>
         </div>
       )}
+      {sheet === "venues" && <VenueSheet current={d.profile.venue} others={d.venueArchives}
+        busy={deleting || sent === "wait"} onOpen={openVenue}
+        onCreate={name => openVenue(`venue_${uniqueId()}`, name)} onClose={() => setSheet(null)} />}
     </div>
   );
 }
@@ -1781,6 +1831,13 @@ const CSS = `
 .box-c.on { background:var(--blue); border-color:var(--blue); }
 
 .hero { background:var(--group); border-radius:14px; padding:16px; margin-bottom:16px; box-shadow:var(--shadow); }
+.ios .venue-picker { display:inline-flex; align-items:center; gap:8px; max-width:100%; min-height:44px;
+  margin:0 0 8px; padding:6px 12px; background:var(--fill); color:var(--blue); border:0; border-radius:12px;
+  font-size:15px; font-weight:590; text-align:left; overflow-wrap:anywhere; cursor:pointer; }
+.venue-picker span { flex:0 0 auto; }
+.venue-option { justify-content:space-between; overflow-wrap:anywhere; }
+.venue-input { display:grid; }
+.venue-input input { min-height:44px; width:100%; min-width:0; padding:9px 10px; border:0; border-radius:10px; background:var(--fill); }
 .hero .cap { font-size:13px; color:var(--sec); }
 .hero .big { font-size:44px; font-weight:700; letter-spacing:-.03em; line-height:1.06; margin:2px 0 5px;
   font-variant-numeric:tabular-nums; }
