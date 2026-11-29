@@ -6,6 +6,7 @@ import { exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, resto
   venueComparison, venueComparisonCsv } from "./stations.js";
 import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
+import { readMixRecipe } from "./recipe-paste.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -26,7 +27,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "20 · 29 ноября 2026";
+const APP_VERSION = "21 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -330,12 +331,15 @@ function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
   const [expanded, setExpanded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasted, setPasted] = useState("");
   if (!expanded) return <Section><Tap onClick={() => setExpanded(true)}>Себестоимость микса</Tap></Section>;
 
   const quote = computeMixQuote(draft, shelf, cost);
   const selected = new Set(draft.map(line => line.key));
   const available = shelf.rows.filter((row) => !selected.has(row.key));
-  const choosing = pickerOpen || draft.length === 0;
+  const choosing = !pasteOpen && (pickerOpen || draft.length === 0);
+  const pastedRecipe = pasteOpen && pasted.trim() ? readMixRecipe(pasted, shelf.rows) : null;
   const terms = search.toLocaleLowerCase("ru").replaceAll("ё", "е").trim().split(/\s+/).filter(Boolean);
   const choices = choosing ? available.filter((row) => {
     const label = mixFlavorLabel(row).toLocaleLowerCase("ru").replaceAll("ё", "е");
@@ -346,6 +350,11 @@ function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
     onChange([...draft, { key: row.key, label: mixFlavorLabel(row), grams: "" }]);
     setSearch("");
     setPickerOpen(false);
+  }
+
+  function closePaste() {
+    setPasted("");
+    setPasteOpen(false);
   }
 
   return (
@@ -369,8 +378,33 @@ function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
           onClick={() => add(row)} aria-label={`Добавить ${mixFlavorLabel(row)}`}>{mixFlavorLabel(row)}<span aria-hidden="true">＋</span></button>)}
         {choices.length === 0 && <div className="empty">Ничего не найдено</div>}
       </>}
-      {!choosing && available.length > 0 && <Tap onClick={() => setPickerOpen(true)}>Добавить аромат</Tap>}
+      {!choosing && !pasteOpen && available.length > 0 && <Tap onClick={() => setPickerOpen(true)}>Добавить аромат</Tap>}
       {shelf.rows.length === 0 && <Tap onClick={onArrival}>Добавить ароматы в приход</Tap>}
+      {shelf.rows.length > 0 && !pasteOpen && <Tap onClick={() => setPasteOpen(true)}>Вставить рецепт из Миксолога</Tap>}
+      {pasteOpen && <>
+        <label className="row block quote-paste">
+          <span>Рецепт в граммах</span>
+          <textarea aria-label="Рецепт в граммах" value={pasted} maxLength={6000} onChange={event => setPasted(event.target.value)}
+            placeholder="Вставьте текст с кнопки «Копировать граммы»" />
+        </label>
+        {pastedRecipe?.error && <div className="row alert" role="status">{pastedRecipe.error}</div>}
+        {pastedRecipe && !pastedRecipe.error && <>
+          <Stat label="Общий вес рецепта" value={`${weight(pastedRecipe.total)} г`} />
+          {pastedRecipe.lines.map(line => <Stat key={line.key} label={line.copiedLabel}
+            note={`На полке ${line.label}`} value={`${weight(Number(line.grams))} г`} />)}
+          {pastedRecipe.missing.length > 0 && <div className="row block alert" role="status">
+            Сверьте позиции с вашей полкой или добавьте их вручную.
+            <ul className="measurement-problems">{pastedRecipe.missing.map((label, i) => <li key={i}>{label}</li>)}</ul>
+          </div>}
+        </>}
+        <Tap disabled={!pastedRecipe || !!pastedRecipe.error || pastedRecipe.missing.length > 0} onClick={() => {
+          const next = pastedRecipe.lines.map(({ key, label, grams }) => ({ key, label, grams }));
+          onChange(next);
+          setPickerOpen(false);
+          closePaste();
+        }}>{draft.length ? "Заменить состав" : "Перенести состав"}</Tap>
+        <Tap tone="sub" onClick={closePaste}>Отменить вставку</Tap>
+      </>}
       {quote.lines.some(line => line.price === null && !line.missing) && <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
       {quote.total !== null ? <>
         <Stat label={`Табак · ${f(quote.grams, 1)} г`} value={`${f(quote.tobacco, 1)} ₽`} />
@@ -379,7 +413,7 @@ function MixQuote({ draft, shelf, cost, onChange, onStock, onArrival }) {
         {quote.foodCost !== null && <Stat label={`Food cost при цене ${f(cost.price)} ₽`} value={`${f(quote.foodCost, 1)} %`} />}
         {quote.targetPrice !== null && <Stat label={`Цена в меню при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(quote.targetPrice)} ₽`} />}
       </> : quote.lines.length > 0 && <div className="empty" role="status">Для расчёта укажите вес и цену каждого аромата.</div>}
-      <Tap tone="sub" onClick={() => { setPickerOpen(false); setSearch(""); setExpanded(false); }}>Свернуть расчёт микса</Tap>
+      <Tap tone="sub" onClick={() => { setPickerOpen(false); setSearch(""); closePaste(); setExpanded(false); }}>Свернуть расчёт микса</Tap>
     </Section>
   );
 }
@@ -2120,6 +2154,8 @@ const CSS = `
 .quote-remove { min-height:48px; width:44px; }
 .quote-search { display:grid; gap:5px; color:var(--sec); font-size:13px; }
 .quote-search input { min-height:36px; color:var(--label); }
+.quote-paste textarea { display:block; width:100%; min-height:96px; margin-top:8px; padding:10px;
+  border:0; border-radius:10px; background:var(--fill); resize:vertical; }
 .quote-choice { justify-content:space-between; overflow-wrap:anywhere; }
 .quote-choice span { flex:none; }
 .empty { padding:20px 16px; text-align:center; font-size:15px; color:var(--sec); line-height:1.5; }

@@ -608,6 +608,25 @@ it("считает и восстанавливает черновик микса
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it("принимает скопированные граммы из Миксолога после сверки с полкой", async () => {
+  seed({ arrivals: [
+    { id: "a1", name: "Груша", brand: "Юг", grams: "200", price: "4000" },
+    { id: "a2", name: "Мята", brand: "Север", grams: "300", price: "3000" },
+  ] });
+  await boot();
+  fireEvent.click(screen.getByRole("button", { name: "Себестоимость микса" }));
+  fireEvent.click(screen.getByRole("button", { name: "Вставить рецепт из Миксолога" }));
+  const pasted = "Проверка\nОбщий вес 24,0 г\nМята · Север · Core — 12,0 г\nhttps://htreviews.org/mint\nГруша · Юг — 12,0 г";
+  fireEvent.change(screen.getByLabelText("Рецепт в граммах"), { target: { value: pasted.replace("Груша · Юг", "Лайм · Юг") } });
+  expect(screen.getByRole("button", { name: "Перенести состав" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Рецепт в граммах"), { target: { value: pasted } });
+  expect(screen.getByText("Мята · Север · Core")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Перенести состав" }));
+  expect(screen.getByText("424,5 ₽")).toBeVisible();
+  expect(JSON.parse(localStorage.getItem(KEY)).mixQuote.map(line => line.grams)).toEqual(["12", "12"]);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 describe("инвентаризация", () => {
   it("проверяет замеры из CSV до записи и применяет только подходящие строки", async () => {
     seed({ arrivals: [{ id: "a1", name: "Мята", brand: "Север", grams: "200", price: "1600" }] });
