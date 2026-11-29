@@ -12,8 +12,12 @@ import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
 import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
-import { interstitialBlockId, openInterstitial } from "./adsgram.js";
+import { interstitialBlockId, openAdsgram } from "./adsgram.js";
 import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
+import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
+  guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
+import { recordFoodActivity, useFoodReward } from "./food-reward.js";
+import SalesPlan from "./SalesPlan.jsx";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -34,7 +38,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "40 · 30 ноября 2026";
+const APP_VERSION = "41 · 30 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -174,7 +178,7 @@ function useFoodCostSupport() {
     showing.current = true;
     setStatus("loading");
     try {
-      controller.current ??= await openInterstitial(id);
+      controller.current ??= await openAdsgram(id);
       await controller.current.show();
       setStatus("");
     } catch (result) {
@@ -229,9 +233,10 @@ async function postToAdmin(payload) {
 }
 
 /* ── блоки интерфейса ──────────────────────────────────── */
-const Section = ({ title, footer, children }) => (
-  <section className="sect">
-    {title && <h2 className="hd">{title}</h2>}
+const Section = ({ id, label, title, footer, children }) => (
+  <section id={id} className={id ? "sect food-guide-target" : "sect"} tabIndex={id ? -1 : undefined}
+    aria-label={label} aria-labelledby={id && title ? `${id}-title` : undefined}>
+    {title && <h2 id={id ? `${id}-title` : undefined} className="hd">{title}</h2>}
     <div className="card">{children}</div>
     {footer && <p className="ft">{footer}</p>}
   </section>
@@ -385,7 +390,7 @@ function SupplierComparison({ prices, shelfRows }) {
   const items = active ? offers : matches;
   const changeFlavor = key => { setPicked(key); setLimit(SUMMARY_PAGE_SIZE); };
 
-  return <Section title="Цены поставщиков">
+  return <Section id={guideTargets.suppliers.id} title="Цены поставщиков">
     <details className="supplier-prices">
       <summary className="row block">Сравнить прошлые закупки</summary>
       {active ? <>
@@ -464,8 +469,8 @@ function Chart({ points, digits, unit }) {
 }
 
 /* ── реклама проектов TBF ──────────────────────────────── */
-const Promo = ({ support }) => (
-  <Section title="Табак без фильтра">
+const Promo = ({ support, id }) => (
+  <Section id={id} title="Табак без фильтра">
     <button type="button" className="promo" onClick={() => openTg(TBF.bot)}>
       <span className="promo-i mix" aria-hidden="true"><b>TBF</b></span>
       <span className="promo-b"><b>ТБФ App</b><small>Миксолог и «Ключи от ночи»</small></span>
@@ -537,7 +542,7 @@ function RecipeMenu({ entries, shelf, cost, onChange, onRemove }) {
   const search = menuNameKey(query);
   const matching = search ? priced.filter(row => menuNameKey(row.name).includes(search)) : priced;
   const select = id => { setSelected(id); setEditing(false); };
-  return <Section>
+  return <Section id={guideTargets.menu.id} label="Меню чаш">
     <Tap onClick={() => { setOpen(value => !value); select(null); }}>
       {open ? "Свернуть меню" : `Меню чаш · ${entries.length}`}
     </Tap>
@@ -582,7 +587,9 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
   const [pasted, setPasted] = useState("");
   const [addingToMenu, setAddingToMenu] = useState(false);
   const [menuNotice, setMenuNotice] = useState("");
-  if (!expanded) return <Section><Tap onClick={() => setExpanded(true)}>Себестоимость микса</Tap></Section>;
+  if (!expanded) return <Section id={guideTargets.mix.id} label="Себестоимость микса">
+    <Tap onClick={() => setExpanded(true)}>Себестоимость микса</Tap>
+  </Section>;
 
   const quote = computeMixQuote(draft, shelf, cost);
   const selected = new Set(draft.map(line => line.key));
@@ -607,7 +614,7 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
   }
 
   return (
-    <Section title="Себестоимость микса">
+    <Section id={guideTargets.mix.id} title="Себестоимость микса">
       {quote.lines.map(line => (
         <div className="quote-ingredient" key={line.key}>
           <Field label={line.label} hint={line.missing ? "Позиции нет на полке" : line.price === null ? "Укажите цену остатка" : `${f(line.price, 2)} ₽/г`}
@@ -807,7 +814,7 @@ function OpeningStock({ rows, apply }) {
     setMessage(`Добавлено позиций: ${changes.length}`);
   }
 
-  return <Section title="Начальные остатки">
+  return <Section id={guideTargets.opening.id} title="Начальные остатки">
     <button type="button" className="row tap" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       {open ? "Свернуть начальные остатки" : "Добавить начальные остатки"}
     </button>
@@ -955,6 +962,7 @@ function Onboarding({ onDone, storageNotice, theme }) {
 export default function FoodCost() {
   const theme = useFoodTheme();
   const support = useFoodCostSupport();
+  const salesReward = useFoodReward(tg);
   const surfaceOpened = useRef(false);
   const store = useMemo(() => createStationStorage(tg), []);
   const savedState = useRef(null);
@@ -964,7 +972,8 @@ export default function FoodCost() {
   const backupRead = useRef(0);
   const committingInvoice = useRef(false);
   const [d, setStation] = useState(DEFAULTS);
-  const [tab, setTab] = useState("cost");
+  const [launch] = useState(() => guideLaunch(window.location, tg));
+  const [tab, setTab] = useState(launch.destination?.tab ?? "cost");
   const [ready, setReady] = useState(false);
   const [storageStatus, setStorageStatus] = useState("device");
   const [backupMessage, setBackupMessage] = useState("");
@@ -974,6 +983,9 @@ export default function FoodCost() {
   const [sheet, setSheet] = useState(null);
   const sheetOpener = useRef(null);
   const profileButton = useRef(null);
+  const helpButton = useRef(null);
+  const [guideSession, setGuideSession] = useState(null);
+  const [guideTarget, setGuideTarget] = useState(launch.destination);
   const [imp, setImp] = useState(null);         // состояние импорта накладной
   const [sent, setSent] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -1003,6 +1015,39 @@ export default function FoodCost() {
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
   const openSheet = (event, name) => { sheetOpener.current = event.currentTarget; setSheet(name); };
+  const guideKey = guidePreferenceKey(d.profile);
+  const guide = guideSession?.key === guideKey ? guideSession : null;
+
+  const updateGuide = (progress, visible, key = guideKey) => {
+    saveGuideProgress(key, progress);
+    setGuideSession({ key, progress, visible });
+  };
+
+  const showGuideStep = (step) => {
+    updateGuide({ status: "active", step }, true);
+    const nextTab = guideSteps[step - 1]?.tab;
+    if (nextTab) go(nextTab);
+    setGuideTarget({ id: GUIDE_TITLE });
+  };
+
+  const reopenGuide = () => {
+    const progress = guide?.progress ?? readGuideProgress(guideKey);
+    sheetOpener.current = null;
+    setSheet(null);
+    showGuideStep(progress?.status === "complete" ? 0 : progress?.step ?? 0);
+  };
+
+  const hideGuide = status => {
+    updateGuide({ status, step: guide.progress.step }, false);
+    helpButton.current?.focus({ preventScroll: true });
+  };
+
+  const openGuideTarget = (event, target) => {
+    if (target.tab) go(target.tab);
+    if (target.sheet) openSheet(event, target.sheet);
+    if (target.id) setGuideTarget({ ...target });
+  };
+
   useEffect(() => {
     if (sheet || !sheetOpener.current) return;
     const focus = sheetOpener.current.isConnected ? sheetOpener.current : profileButton.current;
@@ -1011,8 +1056,18 @@ export default function FoodCost() {
   }, [sheet]);
 
   useEffect(() => {
+    if (!ready || !d.profile?.consent || !guideTarget) return;
+    const target = document.getElementById(guideTarget.id) ||
+      (guideTarget.fallback && document.getElementById(guideTarget.fallback));
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "start" });
+    setGuideTarget(null);
+  }, [d.profile?.consent, guideTarget, ready]);
+
+  useEffect(() => {
     if (surfaceOpened.current) return;
     surfaceOpened.current = true;
+    recordFoodActivity(tg);
     openTelegramSurface(tg);
   }, []);
 
@@ -1024,11 +1079,19 @@ export default function FoodCost() {
       const next = { ...DEFAULTS, ...loaded.data };
       savedState.current = next;
       setD(next);
+      const key = guidePreferenceKey(next.profile);
+      const progress = readGuideProgress(key);
+      if (progress) {
+        const visible = !launch.direct && (progress.status === "offered" || progress.status === "active");
+        setGuideSession({ key, progress, visible });
+        const resumeTab = guideSteps[progress.step - 1]?.tab;
+        if (visible && resumeTab) setTab(resumeTab);
+      }
       setStorageStatus(loaded.status);
       setReady(true);
     })();
     return () => { active = false; };
-  }, [store]);
+  }, [launch, store]);
 
   useEffect(() => {
     if (!ready || d === savedState.current) return;
@@ -1633,6 +1696,8 @@ export default function FoodCost() {
       setStorageStatus(await store.sync());
       store.clearLegacy();
       savedState.current = DEFAULTS;
+      saveGuideProgress(guideKey, null);
+      setGuideSession(null);
       setD(DEFAULTS); setSheet(null); setTab("cost");
     } finally {
       setDeleting(false);
@@ -1652,7 +1717,11 @@ export default function FoodCost() {
 
   if (!ready) return <div className="ios" data-theme={theme}><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
   if (!d.profile?.consent) return <Onboarding theme={theme} storageNotice={storageNotice} onDone={(p) => {
-    set({ profile: { ...p, consent: true } }); go("stock");
+    const profile = { ...p, consent: true };
+    set({ profile });
+    updateGuide({ status: "offered", step: 0 }, !launch.direct, guidePreferenceKey(profile));
+    go(launch.destination?.tab ?? "stock");
+    if (!launch.direct) setGuideTarget({ id: GUIDE_TITLE });
   }} />;
 
   const TABS = [["stock", "1 Приход"], ["inv", "2 Остатки"], ["cost", "3 Расчёт"], ["rep", "4 Отчёт"]];
@@ -1668,6 +1737,9 @@ export default function FoodCost() {
           <span className="nav-r">
             <span className={"nav-v" + (scrolled && !needsCostFix ? " on" : "")}
               aria-hidden={needsCostFix || !scrolled}>{f(c.total, 1)} ₽</span>
+            <button ref={helpButton} type="button" className="food-guide-help" onClick={reopenGuide}
+              aria-label="Знакомство с Food Cost" title="Знакомство с Food Cost"
+              aria-controls={guide?.visible ? GUIDE_REGION : undefined} aria-expanded={!!guide?.visible}>?</button>
             <button className="ava" ref={profileButton} onClick={event => openSheet(event, "profile")} aria-label="Профиль">{initials}</button>
           </span>
         </div>
@@ -1680,6 +1752,10 @@ export default function FoodCost() {
       </header>
 
       <main className="page">
+        {guide?.visible && <GettingStarted index={guide.progress.step} demo={<CostExample />} supportAvailable={!!support}
+          hasMeasurements={shelf.anyCounted} hasSupplierPrices={supplierPrices.length > 0} hasMenu={menu.length > 0}
+          hasSalesPlan={salesReward.signed}
+          onStep={showGuideStep} onPause={() => hideGuide("paused")} onFinish={() => hideGuide("complete")} onTarget={openGuideTarget} />}
         <div className="hero">
           {d.venueArchives.length > 0 && <button type="button" className="venue-picker"
             aria-label="Сменить заведение" onClick={event => openSheet(event, "venues")}>{d.profile.venue} <span aria-hidden="true">⌄</span></button>}
@@ -1727,7 +1803,7 @@ export default function FoodCost() {
               status={d.arrivals.length ? `Внесено позиций: ${d.arrivals.length}` : "Пока ничего не внесено"} />
 
             {/* импорт файлом */}
-            <Section title="Загрузить накладную файлом"
+            <Section id={guideTargets.invoice.id} title="Загрузить накладную файлом"
               footer="Всё разбирается прямо на устройстве, файл никуда не уходит. PDF подойдёт, если это выгрузка из учётной системы: в скане и фотографии текста нет, распознать нечего.">
               <label className="row tap">
                 <span>Выбрать Excel или CSV</span>
@@ -1835,7 +1911,7 @@ export default function FoodCost() {
               </Tap>}
             </Section>}
 
-            <Section title="Или впишите руками · партия"
+            <Section id={guideTargets.receipt.id} title="Или впишите руками · партия"
               footer="Данные партии заполняются один раз. Укажите поставщика, чтобы сравнить цены закупок.">
               <Text label="Бренд" hint="не обязательно" value={entry.brand} placeholder="Darkside"
                 onChange={(v) => setEntry({ ...entry, brand: v })} />
@@ -1980,7 +2056,7 @@ export default function FoodCost() {
               text="Впишите по каждому аромату: сколько было в начале периода и сколько осталось сейчас. Разницу с учётом поставок приложение посчитает само."
               status={shelf.anyCounted ? `Пересчитано ароматов: ${shelf.rows.filter((r) => r.counted && !r.invalidCount).length} из ${shelf.rows.length}` : "Пересчёт ещё не начат"} />
 
-            <OpeningStock key={d.venueId} rows={shelf.rows} apply={changes =>
+            <OpeningStock key={`opening-${d.venueId}`} rows={shelf.rows} apply={changes =>
               setD(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current)} />
 
             <Section title="Период">
@@ -1991,7 +2067,7 @@ export default function FoodCost() {
             {shelf.rows.length > 0 && <MeasurementCard csv={measurementCsv} state={measurements} plan={measurementPlan}
               onFile={readMeasurements} onApply={applyMeasurements} onCancel={clearMeasurements} />}
 
-            <Section title="Остатки по ароматам" footer="Ушло = было + пришло − осталось.">
+            <Section id={guideTargets.inventory.id} title="Остатки по ароматам" footer="Ушло = было + пришло − осталось.">
               {shelf.rows.length === 0 ? (
                 <div className="empty">Добавьте начальные остатки или поставку на вкладке «1 Приход».</div>
               ) : (
@@ -2092,7 +2168,7 @@ export default function FoodCost() {
                   )}
                 </Section>
 
-                <Section title="Что заказать"
+                <Section id={guideTargets.purchasing.id} title="Что заказать"
                   footer="Закупка рассчитана по расходу и цене самой свежей поставки. Для поставок без даты учитывается порядок внесения.">
                   <Field label="Запас на" unit="дней" value={d.purchaseDays}
                     placeholder={String(shelf.purchaseDays)} onChange={(v) => set({ purchaseDays: v })} />
@@ -2128,12 +2204,13 @@ export default function FoodCost() {
                     : "Внесите фактические остатки, чтобы рассчитать заказ."}</div>}
                 </Section>
 
-                <Section footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
+                <Section id={guideTargets.closing.id} label="Закрытие периода"
+                  footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
                   <Tap onClick={closePeriod} disabled={shelf.hasNegative || needsCostFix}>Закрыть период и начать новый</Tap>
                 </Section>
               </>
             )}
-            {supplierPrices.length > 0 && <SupplierComparison key={d.venueId} prices={supplierPrices} shelfRows={shelf.rows} />}
+            {supplierPrices.length > 0 && <SupplierComparison key={`suppliers-${d.venueId}`} prices={supplierPrices} shelfRows={shelf.rows} />}
             <button className="cta go" onClick={() => go("cost")}>Далее: проверить расчёт</button>
           </>
         )}
@@ -2147,7 +2224,7 @@ export default function FoodCost() {
 
             <CostInputNotice fields={costInputIssues} />
 
-            <Section title="Табак"
+            <Section id={guideTargets.cost.id} title="Табак"
               footer={d.gramSource === "auto"
                 ? autoPriceNote
                 : "Если не знаете цифру — внесите поставки на шаге 1 и переключите на «Считать из таблицы»."}>
@@ -2170,9 +2247,9 @@ export default function FoodCost() {
                 value={`${f(c.tobacco, 1)} ₽`} strong />
             </Section>
 
-            <MixQuote key={d.venueId} draft={d.mixQuote} shelf={shelf} cost={c} onChange={mixQuote => set({ mixQuote })}
+            <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={mixQuote => set({ mixQuote })}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
-            {menu.length > 0 && <RecipeMenu key={d.venueId} entries={menu} shelf={shelf} cost={c}
+            {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c}
               onChange={saveMenuRecipe} onRemove={removeMenuRecipe} />}
 
             <Section title="Уголь">
@@ -2268,7 +2345,7 @@ export default function FoodCost() {
               <Stat label="Наценка" value={`${f(c.markup)} %`} />
             </Section>
 
-            <Section title="Цель по себестоимости">
+            <Section id={guideTargets.target.id} title="Цель по себестоимости">
               <Field label="Целевой food cost" unit="%" value={d.targetFoodCost}
                 onChange={(v) => set({ targetFoodCost: v })} />
               {c.targetFoodCost === null ? <div className="row alert">Укажите долю больше 0 и не выше 100%.</div> : <>
@@ -2290,6 +2367,8 @@ export default function FoodCost() {
                 <Stat label="Остаток после себестоимости" value={`${f(c.monthProfit)} ₽`} tone={c.monthProfit >= 0 ? "ok" : "warn"} />
               </>)}
             </Section>
+            <SalesPlan key={d.venueId} id={guideTargets.sales.id} reward={salesReward} cost={needsCostFix ? null : c.total}
+              menuPrice={c.price} example={!d.seenDemo} />
             <button className="cta go" onClick={() => go("rep")}>Далее: собрать отчёт</button>
           </>
         )}
@@ -2303,7 +2382,7 @@ export default function FoodCost() {
             {shelf.hasNegative && <InventoryInputNotice onEdit={() => go("inv")} />}
             {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
 
-            <Section title="Текст для управляющего">
+            <Section id={guideTargets.report.id} title="Текст для управляющего">
               <div className="row block"><textarea className="ta" readOnly value={report} rows={13} /></div>
               <Tap disabled={needsReportFix} onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
             </Section>
@@ -2334,7 +2413,7 @@ export default function FoodCost() {
                 busy={sent === "wait" || deleting} onRetry={sendReport} downloading={storageStatus !== "conflict" && pendingReportsHref} />}
             </Section>
 
-            <section className="sect" aria-label="Динамика по периодам">
+            <section id={guideTargets.history.id} className="sect food-guide-target" aria-label="Динамика по периодам" tabIndex={-1}>
               <h2 className="hd">Динамика по периодам</h2>
               <div className="card">
                 <div className="segctl mini">
@@ -2400,7 +2479,7 @@ export default function FoodCost() {
                 </div>
               </details>
             </Section>
-            <Promo support={sheet ? null : support} />
+            <Promo id={guideTargets.community.id} support={sheet ? null : support} />
             <Section>
               <Tap tone="red" onClick={resetAll}>Очистить расчёты</Tap>
             </Section>
@@ -2413,6 +2492,7 @@ export default function FoodCost() {
         <ModalSheet label="Профиль" close={() => setSheet(null)}>
           <Section>
             <Tap onClick={() => setSheet("venues")}>Заведения</Tap>
+            <Tap onClick={reopenGuide}>Как пользоваться Food Cost</Tap>
             <Text label="Заведение" value={d.profile.venue}
               onChange={(v) => set({ profile: { ...d.profile, venue: v } })} />
             <Pick label="Должность" value={d.profile.role}
@@ -2432,7 +2512,7 @@ export default function FoodCost() {
             <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
               {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
           </Section>
-          <Section title="Расчёты и копии" footer={storageLabel}>
+          <Section id={guideTargets.backups.id} title="Расчёты и копии" footer={storageLabel}>
             <Tap onClick={exportBackup}>Скачать копию расчётов</Tap>
             <label className="row tap sub">
               <span>Выбрать файл копии</span>

@@ -1,0 +1,114 @@
+.ios .food-guide-help {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--blue);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.food-guide {
+  margin-bottom: 16px;
+  padding: 16px;
+  border-inline-start: 3px solid var(--blue);
+  border-radius: 14px;
+  background: var(--group);
+  box-shadow: var(--shadow);
+}
+
+.food-guide-heading h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  line-height: 1.18;
+  letter-spacing: -.02em;
+}
+
+.food-guide > p {
+  max-width: 59ch;
+  margin: 0 0 8px;
+  color: var(--sec);
+  font-size: 15px;
+  line-height: 1.42;
+}
+
+.food-guide .food-guide-count {
+  margin: 0 0 5px;
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 590;
+  font-variant-numeric: tabular-nums;
+}
+
+.food-guide .sect {
+  margin: 12px 0 0;
+}
+
+.food-guide .card {
+  border: 1px solid var(--sep);
+  box-shadow: none;
+}
+
+.food-guide-links,
+.food-guide-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.food-guide-links {
+  margin-top: 7px;
+}
+
+.food-guide-controls {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sep);
+}
+
+.ios .food-guide-link,
+.ios .food-guide-quiet,
+.ios .food-guide-primary {
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--sec);
+  font-size: 14px;
+  font-weight: 590;
+  cursor: pointer;
+}
+
+.ios .food-guide-link {
+  background: var(--fill);
+  color: var(--blue);
+}
+
+.ios .food-guide-primary {
+  margin-inline-start: auto;
+  padding-inline: 14px;
+  background: var(--action-blue);
+  color: #fff;
+}
+
+.food-guide-target {
+  scroll-margin-top: calc(124px + var(--food-safe-top));
+}
+
+#foodcost-guide-title {
+  scroll-margin-top: calc(172px + var(--food-safe-top));
+}
+
+.sheet .food-guide-target {
+  scroll-margin-top: 76px;
+}
+
+@media (max-width: 420px) {
+  .ios .food-guide-primary {
+    width: 100%;
+  }
+}

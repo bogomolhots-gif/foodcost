@@ -1,0 +1,97 @@
+.sales-plan {
+  padding: 14px 16px;
+}
+
+.sales-plan .sales-plan-copy {
+  margin: 0 0 8px;
+  color: var(--sec);
+  font-size: 14px;
+  line-height: 1.42;
+}
+
+.sales-plan .sales-plan-button,
+.sales-plan .sales-plan-watch {
+  min-height: 44px;
+  border: 0;
+  border-radius: 9px;
+  padding: 8px 11px;
+  background: var(--fill);
+  color: var(--blue);
+  font-size: 15px;
+  font-weight: 590;
+  cursor: pointer;
+}
+
+.sales-plan .sales-plan-button + .sales-plan-copy {
+  margin-top: 10px;
+}
+
+.sales-plan .sales-plan-watch {
+  width: 100%;
+  background: var(--action-blue);
+  color: #fff;
+}
+
+.sales-plan button:disabled {
+  background: var(--fill);
+  color: var(--sec);
+  cursor: default;
+}
+
+.sales-plan-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 9px;
+  margin: 11px 0;
+}
+
+.sales-plan-fields label {
+  display: grid;
+  align-content: end;
+  gap: 4px;
+  color: var(--sec);
+  font-size: 13px;
+}
+
+.sales-plan-fields input {
+  min-width: 0;
+  min-height: 44px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--label);
+  font-size: 16px;
+}
+
+.sales-plan-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sales-plan-table :is(th, td) {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--sep);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.sales-plan-table th:first-child {
+  text-align: left;
+}
+
+.sales-plan-table thead th {
+  color: var(--sec);
+  font-weight: 590;
+}
+
+@media (max-width: 420px) {
+  .sales-plan-fields label:last-child {
+    grid-column: 1 / -1;
+  }
+}
