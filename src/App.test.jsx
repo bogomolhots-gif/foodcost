@@ -429,6 +429,28 @@ describe("импорт накладной .pdf", () => {
 /* ═══════════════════ 4. Ручной приход ═══════════════════ */
 
 describe("ручной приход · партия и ароматы", () => {
+  it("находит старую поставку по аромату и накладной и исправляет её на месте", async () => {
+    const arrivals = Array.from({ length: 121 }, (_, index) => ({ id: `row-${index}`, name: `Мята ${index}`,
+      brand: "Север", grams: "250", price: "1800", ...(index === 120 ? { invoiceId: "inv-1" } : {}) }));
+    seed({ arrivals, invoices: [{ id: "inv-1", name: "Закладка-ноябрь.csv" }] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    expect(screen.queryByRole("button", { name: "Исправить поставку Мята 120" })).toBeNull();
+    fireEvent.change(fieldByLabel("Найти поставку"), { target: { value: "мята ноябрь" } });
+    fireEvent.click(screen.getByRole("button", { name: "Исправить поставку Мята 120" }));
+    fireEvent.change(fieldByLabel("Вес поставки"), { target: { value: "0" } });
+    expect(screen.getByRole("button", { name: "Сохранить поставку" })).toBeDisabled();
+    fireEvent.change(fieldByLabel("Вес поставки"), { target: { value: "120,5" } });
+    fireEvent.change(fieldByLabel("Сумма поставки"), { target: { value: "1200" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить поставку" }));
+    expect(screen.getByText("Поставка исправлена")).toBeVisible();
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    expect(saved.arrivals).toHaveLength(121);
+    expect(saved.arrivals[120]).toMatchObject({ id: "row-120", grams: "120.5", price: "1200", invoiceId: "inv-1", correctedAt: expect.any(String) });
+    expect(saved.arrivals[119]).toEqual(arrivals[119]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  }, 12_000);
+
   it("добавляет аромат из партии и показывает цену грамма", async () => {
     seed();
     await boot();

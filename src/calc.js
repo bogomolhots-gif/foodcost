@@ -11,7 +11,7 @@ export const n = (v) => {
 export const filled = (v) => v !== undefined && v !== null && String(v).trim() !== "";
 export const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
 
-function nonnegativeDecimal(value) {
+export function nonnegativeDecimal(value) {
   const text = String(value ?? "").replace(/\s/g, "").replace(",", ".");
   if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) return null;
   const number = Number(text);

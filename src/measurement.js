@@ -1,4 +1,4 @@
-import { r2 } from "./calc.js";
+import { nonnegativeDecimal, r2 } from "./calc.js";
 import { invoiceCsvText, invoiceUnit } from "./invoice.js";
 
 const labelKey = value => String(value ?? "").normalize("NFKC").trim().replace(/^'(?=[=+@-])/, "")
@@ -10,11 +10,6 @@ function scanHeader(cells) {
   const brand = headers.findIndex(header => /^(бренд|марка|производитель)$/u.test(header));
   const amount = headers.findIndex(header => /^(?:(?:фактический )?остаток|осталось|факт|вес остатка)(?: (?:г|гр|грамм(?:ы|ов)?|кг|g|kg))?$/u.test(header));
   return flavor < 0 || amount < 0 ? null : { flavor, brand, amount, unit: invoiceUnit(headers[amount]) };
-}
-
-function measurement(value) {
-  const source = String(value ?? "").trim().replace(/\s/g, "").replace(",", ".");
-  return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(source) ? Number(source) : NaN;
 }
 
 export function stockMeasurementCsv(rows) {
@@ -50,7 +45,7 @@ export function previewMeasurements(grid, inventory) {
       continue;
     }
     const [row] = candidates;
-    const grams = scale * measurement(raw);
+    const grams = scale * (nonnegativeDecimal(raw) ?? NaN);
     matched.push({ line, name, row, grams });
     copies.set(row.key, (copies.get(row.key) ?? 0) + 1);
   }
