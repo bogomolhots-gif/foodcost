@@ -28,7 +28,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "24 · 29 ноября 2026";
+const APP_VERSION = "25 · 29 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -1133,7 +1133,10 @@ export default function FoodCost() {
   };
 
   const reloadStation = async (useCloud = false) => {
-    if (useCloud && !(await ask("Открыть копию Telegram вместо текущих расчётов? Текущие расчёты можно сначала скачать в профиле."))) return;
+    if (useCloud) {
+      const reports = d.queue?.length ? ` Копия из Telegram заменит и список неподтверждённых отчётов.` : "";
+      if (!(await ask("Открыть копию Telegram вместо расчётов на этом устройстве? Свои расчёты можно сначала скачать." + reports))) return;
+    }
     const loaded = await store.load({ useCloud });
     if (loaded.status !== "unavailable") {
       const next = { ...DEFAULTS, ...loaded.data };
@@ -1221,16 +1224,18 @@ export default function FoodCost() {
     saving: "Сохраняем в Telegram…",
     pending: "Расчёты сохранены на устройстве. Копия в Telegram ждёт синхронизации.",
     cached: "Открыта копия с устройства. Хранилище Telegram недоступно.",
-    conflict: "В Telegram появилась другая версия. Ваши правки доступны на этом устройстве.",
+    conflict: "Есть две версии расчётов. Ваши правки сохранены на этом устройстве.",
     unavailable: "Не удалось открыть копию из Telegram. Попробуйте снова.",
     failed: "Не удалось сохранить последние правки.",
   }[storageStatus];
   const storageNotice = ["pending", "cached", "conflict", "unavailable", "failed"].includes(storageStatus) && (
     <div className="storage-notice" role="status">
       <span>{storageLabel}</span>
-      {storageStatus === "conflict" ?
-        <button onClick={() => reloadStation(true)}>Открыть копию Telegram</button> :
-        store.canSync && <button onClick={retryStorage}>Повторить</button>}
+      {storageStatus === "conflict" ? <div className="storage-actions">
+        <button type="button" onClick={exportBackup}>Скачать свои расчёты</button>
+        <button type="button" onClick={() => reloadStation(true)}>Открыть копию Telegram</button>
+        {d.queue?.length > 0 && <small>Неподтверждённых отчётов на устройстве: {d.queue.length}. Они доступны в разделе «Отчёт».</small>}
+      </div> : store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
     </div>
   );
 
@@ -2107,6 +2112,8 @@ const CSS = `
 .storage-notice { margin:0 0 14px; padding:12px 14px; border-radius:12px; background:var(--fill);
   display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; color:var(--sec); font-size:14px; line-height:1.4; }
 .storage-notice span { flex:1 1 205px; }
+.storage-actions { display:flex; flex-wrap:wrap; gap:0 14px; }
+.storage-actions small { flex:0 0 100%; }
 .storage-notice button { min-height:44px; border:0; padding:0; background:transparent; color:var(--blue);
   font:inherit; font-weight:600; text-align:left; cursor:pointer; }
 .invoice-name { min-width:0; overflow-wrap:anywhere; }

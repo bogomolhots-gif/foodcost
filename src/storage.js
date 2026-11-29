@@ -4,6 +4,7 @@ const MANIFEST_KEY = "foodcost_station_v4";
 const CHUNK_LENGTH = 3500;
 const MAX_CHUNKS = 256;
 const BATCH_SIZE = 12;
+const MAX_ANCESTORS = 32;
 const TIMEOUT = 2500;
 
 const parse = (raw) => {
@@ -35,9 +36,19 @@ function chunkKeys({ revision, count }) {
   return Array.from({ length: count }, (_, index) => `${MANIFEST_KEY}_${revision}_${index}`);
 }
 
-const validRef = (ref) => /^[a-z0-9_]{1,64}$/.test(ref?.revision || "") &&
-  Number.isInteger(ref.count) && ref.count >= 1 && ref.count <= MAX_CHUNKS;
+const validRevision = (revision) => typeof revision === "string" && /^[a-z0-9_]{1,64}$/.test(revision);
+const validRef = (ref) => validRevision(ref?.revision) &&
+  Number.isInteger(ref.count) && ref.count >= 1 && ref.count <= MAX_CHUNKS &&
+  (ref.ancestors === undefined || (Array.isArray(ref.ancestors) && ref.ancestors.length <= MAX_ANCESTORS &&
+    ref.ancestors.every(revision => revision === null || validRevision(revision))));
 const sameRef = (left, right) => !!left && !!right && left.revision === right.revision && left.count === right.count;
+const lastWriteOf = ({ ref, previous }) => ({ revision: ref.revision, parent: previous?.revision ?? null });
+
+// A sibling write shares the base but never read this device's published state.
+function divergedFromOwnWrite(ref, lastWrite) {
+  return lastWrite && ref?.revision !== lastWrite.revision && ref?.ancestors?.includes(lastWrite.parent) &&
+    !ref.ancestors.includes(lastWrite.revision);
+}
 
 function split(raw) {
   const chunks = [];
@@ -135,11 +146,14 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       const base = ref?.revision ?? null;
       const ownCommit = !useCloud && sameRef(local?.pendingCommit?.ref, ref);
       if (ownCommit) removeSnapshot(local.pendingCommit.previous);
-      if (local?.dirty && !useCloud && JSON.stringify(local.data) !== JSON.stringify(data)) {
-        if (!ownCommit && local.base !== base && (local.known || base)) return accept(local, "conflict");
-        return accept({ ...local, base, known: true, pendingCommit: ownCommit ? null : local.pendingCommit }, "pending");
+      const lastWrite = ownCommit ? lastWriteOf(local.pendingCommit) : local?.lastWrite;
+      const diverged = !useCloud && divergedFromOwnWrite(ref, lastWrite);
+      if (!useCloud && (local?.dirty || diverged) && JSON.stringify(local.data) !== JSON.stringify(data)) {
+        if (!ownCommit && local.base !== base && (local.known || base)) return accept({ ...local, dirty: true }, "conflict");
+        return accept({ ...local, base, known: true, lastWrite, pendingCommit: ownCommit ? null : local.pendingCommit }, "pending");
       }
-      if (data) return accept({ data, base, known: true, dirty: false }, "cloud");
+      if (data) return accept({ data, base, known: true, dirty: false,
+        lastWrite: lastWrite?.revision === base ? lastWrite : undefined }, "cloud");
       if (local && !useCloud) return accept({ ...local, base, known: true, dirty: true }, "pending");
       return accept({ data: null, base, known: true, dirty: false }, "cloud");
     } catch {
@@ -149,7 +163,8 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   }
 
   function saveLocal(data) {
-    draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud, pendingCommit: draft?.pendingCommit };
+    draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud,
+      pendingCommit: draft?.pendingCommit, lastWrite: draft?.lastWrite };
     deviceSaved = persist(draft);
     status = deviceSaved ? (cloud ? "pending" : "device") : "failed";
     return status;
@@ -163,11 +178,21 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     if (validRef(ref)) remove(chunkKeys(ref));
   }
 
-  function committed({ ref, previous }, dirty) {
-    removeSnapshot(previous);
-    draft = { ...draft, base: ref.revision, known: true, dirty, pendingCommit: null };
+  function committed(commit, dirty) {
+    removeSnapshot(commit.previous);
+    draft = { ...draft, base: commit.ref.revision, known: true, dirty, pendingCommit: null, lastWrite: lastWriteOf(commit) };
     deviceSaved = persist(draft);
     return (status = dirty ? (deviceSaved ? "pending" : "failed") : "cloud");
+  }
+
+  function verifyCommit(commit, record, observed) {
+    if (sameRef(commit.ref, observed) || observed?.ancestors?.includes(commit.ref.revision)) {
+      return committed(commit, draft.data !== record.data);
+    }
+    if (observed !== undefined && (observed?.revision ?? null) !== (commit.previous?.revision ?? null)) {
+      return (status = "conflict");
+    }
+    return (status = deviceSaved ? "pending" : "failed");
   }
 
   async function syncCurrent() {
@@ -192,7 +217,8 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       if (parts.length > MAX_CHUNKS) return (status = deviceSaved ? "device" : "failed");
       const revision = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}_` +
         Math.random().toString(36).slice(2);
-      const ref = { revision, count: parts.length };
+      const ancestors = [base, ...(before?.ancestors ?? [])].slice(0, MAX_ANCESTORS);
+      const ref = { revision, count: parts.length, ancestors };
       staged = chunkKeys(ref);
       const set = async (key, value) => {
         if (await cloudCall(cloud, "setItem", key, value) !== true) throw new Error("CloudStorage write failed");
@@ -210,14 +236,13 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       draft = { ...draft, pendingCommit };
       deviceSaved = persist(draft);
       await set(MANIFEST_KEY, JSON.stringify(ref));
-      return committed(pendingCommit, draft.data !== record.data);
+      return verifyCommit(pendingCommit, record, await manifest());
     } catch {
-      if (!pendingCommit) remove(staged);
-      else {
-        // A missing acknowledgement does not establish that publication failed.
-        const observed = await manifest().catch(() => null);
-        if (sameRef(pendingCommit.ref, observed)) return committed(pendingCommit, draft.data !== record.data);
+      if (pendingCommit) {
+        const observed = await manifest().catch(() => undefined);
+        return verifyCommit(pendingCommit, record, observed);
       }
+      remove(staged);
       return (status = deviceSaved ? "pending" : "failed");
     }
   }
