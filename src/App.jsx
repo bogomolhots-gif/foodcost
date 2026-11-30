@@ -17,6 +17,7 @@ import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierNa
 import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
   guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
 import { recordFoodActivity, useFoodReward } from "./food-reward.js";
+import { foodPilotLaunch, useFirstCost, useReportInterest } from "./food-pilot.js";
 import SalesPlan from "./SalesPlan.jsx";
 
 /* ══════════════════════════════════════════════════════════
@@ -38,11 +39,13 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "42 · 30 ноября 2026";
+const APP_VERSION = "43 · 30 ноября 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
 const MAX_IMPORT_BYTES = 15_000_000;
+const exampleCost = computeCost(DEFAULTS, computeShelf(DEFAULTS));
+const costComponents = ["tobacco", "coal", "bowls", "supplies"];
 const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1", supplier: "", purchaseDate: "" };
 
 /* ── формат ────────────────────────────────────────────── */
@@ -135,22 +138,22 @@ async function pdfToGrid(buffer) {
 }
 
 /* ── Telegram ──────────────────────────────────────────── */
-const tg = typeof window !== "undefined" ? window.Telegram?.WebApp : null;
+const currentTelegram = () => typeof window !== "undefined" ? window.Telegram?.WebApp : null;
 
 const systemColorScheme = "(prefers-color-scheme: dark)";
 
-function foodTheme(media) {
+function foodTheme(media, tg) {
   if (tg?.initData || (tg?.platform && tg.platform !== "unknown")) {
     if (tg.colorScheme === "dark" || tg.colorScheme === "light") return tg.colorScheme;
   }
   return media?.matches ? "dark" : "light";
 }
 
-function useFoodTheme() {
-  const [theme, setTheme] = useState(() => foodTheme(window.matchMedia?.(systemColorScheme)));
+function useFoodTheme(tg) {
+  const [theme, setTheme] = useState(() => foodTheme(window.matchMedia?.(systemColorScheme), tg));
   useEffect(() => {
     const media = window.matchMedia?.(systemColorScheme);
-    const refresh = () => setTheme(foodTheme(media));
+    const refresh = () => setTheme(foodTheme(media, tg));
     tg?.onEvent?.("themeChanged", refresh);
     media?.addEventListener?.("change", refresh);
     refresh();
@@ -158,16 +161,16 @@ function useFoodTheme() {
       tg?.offEvent?.("themeChanged", refresh);
       media?.removeEventListener?.("change", refresh);
     };
-  }, []);
+  }, [tg]);
   useEffect(() => {
     if (hasTelegramLaunch(tg) && tg.isVersionAtLeast?.("6.9")) {
       tg.setHeaderColor?.(theme === "dark" ? "#000000" : "#F2F2F7");
     }
-  }, [theme]);
+  }, [theme, tg]);
   return theme;
 }
 
-function useFoodCostSupport() {
+function useFoodCostSupport(tg) {
   const id = hasTelegramLaunch(tg) && interstitialBlockId(import.meta.env.VITE_FOODCOST_ADSGRAM_INTERSTITIAL_BLOCK_ID);
   const controller = useRef(null);
   const showing = useRef(false);
@@ -192,6 +195,7 @@ function useFoodCostSupport() {
 }
 
 const openTg = (url) => {
+  const tg = currentTelegram();
   if (tg?.openTelegramLink) tg.openTelegramLink(url);
   else window.open(url, "_blank", "noopener");
 };
@@ -199,6 +203,7 @@ const openTg = (url) => {
 /* Подтверждение: нативный диалог Telegram, где он есть.
    window.confirm в iOS-клиенте Telegram молча гасится — поэтому фолбэк только вне Telegram. */
 const ask = (msg) => new Promise((res) => {
+  const tg = currentTelegram();
   if (tg?.showConfirm) {
     try { tg.showConfirm(msg, (ok) => res(!!ok)); return; } catch (e) { /* старый клиент */ }
   }
@@ -206,6 +211,7 @@ const ask = (msg) => new Promise((res) => {
 });
 
 const buzz = (kind) => {
+  const tg = currentTelegram();
   try {
     if (kind === "success") tg?.HapticFeedback?.notificationOccurred?.("success");
     else tg?.HapticFeedback?.impactOccurred?.(kind || "light");
@@ -717,7 +723,23 @@ function ModalSheet({ label, close, children }) {
   </div>;
 }
 
-function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
+function ReportInterest({ signed, interested, busy, error, request }) {
+  const title = "Общий отчёт по точкам";
+
+  return <Section label={title} title={title}>
+    {!signed ? <div className="row block">Подать заявку на тест можно в Food Cost в Telegram.</div> : <>
+      {interested === true ? <div className="row block" role="status">Заявка на тест принята.</div>
+        : <div className="row block">Участвуйте в бесплатном тесте отчёта для нескольких заведений.</div>}
+      {interested !== null && <Tap disabled={busy} onClick={() => void request(!interested)}>
+        {interested ? "Отозвать заявку" : "Подать заявку на тест"}</Tap>}
+      {interested === null && !error && <div className="row block" role="status">Проверяем заявку…</div>}
+      {error && <div className="row block alert" role="status">{error}</div>}
+      {interested === null && error && <Tap disabled={busy} onClick={() => void request()}>Проверить заявку</Tap>}
+    </>}
+  </Section>;
+}
+
+function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest }) {
   const [adding, setAdding] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [name, setName] = useState("");
@@ -765,6 +787,7 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy }) {
           href={"data:text/csv;charset=utf-8," + encodeURIComponent(venueComparisonCsv(overview))}>Скачать сравнение CSV</a>
       </Section>
     </div>}
+    <ReportInterest {...reportInterest} />
   </ModalSheet>;
 }
 
@@ -893,7 +916,7 @@ function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
 }
 
 /* ── экран знакомства ──────────────────────────────────── */
-function Onboarding({ onDone, storageNotice, theme }) {
+function Onboarding({ onDone, storageNotice, theme, tg }) {
   const [p, setP] = useState({
     venue: "", role: "Кальянный мастер", name: "",
     phone: tg?.initDataUnsafe?.user?.phone_number || "", consent: false,
@@ -960,12 +983,21 @@ function Onboarding({ onDone, storageNotice, theme }) {
 
 /* ══════════════════════════════════════════════════════════ */
 export default function FoodCost() {
-  const theme = useFoodTheme();
-  const support = useFoodCostSupport();
+  const tg = currentTelegram();
+  const userId = tg?.initData ? tg.initDataUnsafe?.user?.id : null;
+  return <FoodCostStation key={userId ?? "browser"} tg={tg} />;
+}
+
+function FoodCostStation({ tg }) {
+  const theme = useFoodTheme(tg);
+  const support = useFoodCostSupport(tg);
   const salesReward = useFoodReward(tg);
+  const pilotLaunch = foodPilotLaunch(tg);
+  const recordFirstCost = useFirstCost(pilotLaunch);
   const surfaceOpened = useRef(false);
-  const store = useMemo(() => createStationStorage(tg), []);
+  const store = useMemo(() => createStationStorage(tg), [tg]);
   const savedState = useRef(null);
+  const costEdit = useRef(null);
   const adminBusy = useRef(false);
   const invoiceRead = useRef(0);
   const measurementRead = useRef(0);
@@ -980,6 +1012,7 @@ export default function FoodCost() {
   const [copied, setCopied] = useState("");
   const [scrolled, setScrolled] = useState(false);
   const [sheet, setSheet] = useState(null);
+  const reportInterest = useReportInterest(pilotLaunch, sheet === "venues");
   const sheetOpener = useRef(null);
   const profileButton = useRef(null);
   const helpButton = useRef(null);
@@ -1058,7 +1091,7 @@ export default function FoodCost() {
     };
     window.addEventListener("hashchange", followFragment);
     return () => window.removeEventListener("hashchange", followFragment);
-  }, []);
+  }, [tg]);
 
   useEffect(() => {
     if (sheet || !sheetOpener.current) return;
@@ -1081,7 +1114,7 @@ export default function FoodCost() {
     surfaceOpened.current = true;
     recordFoodActivity(tg);
     openTelegramSurface(tg);
-  }, []);
+  }, [tg]);
 
   useEffect(() => {
     let active = true;
@@ -1108,7 +1141,7 @@ export default function FoodCost() {
       setReady(true);
     })();
     return () => { active = false; };
-  }, [store]);
+  }, [store, tg]);
 
   useEffect(() => {
     if (!ready || d === savedState.current) return;
@@ -1139,6 +1172,54 @@ export default function FoodCost() {
   const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
   const needsCostFix = costInputIssues.length > 0;
   const needsReportFix = needsCostFix || shelf.hasNegative;
+
+  const usableStationCost = (station, cost) => Number.isFinite(cost.total) && cost.total > 0 &&
+    invalidCostInputs(station, cost).length === 0 &&
+    (station.gramSource !== "auto" ||
+      (!cost.autoPriceFallback && !shelf.hasNegative && shelf.openingPricesMissing === 0));
+
+  useEffect(() => { costEdit.current = null; }, [tab, d.venueId]);
+
+  const updateCost = (patch, value) => {
+    set(patch);
+    if (!pilotLaunch) return;
+    costEdit.current ??= { before: c };
+    costEdit.current.valid = nonnegativeDecimal(value) !== null;
+  };
+
+  const commitCostEdit = () => {
+    const edit = costEdit.current;
+    costEdit.current = null;
+    if (edit?.valid && usableStationCost(d, c) &&
+      costComponents.some(key => c[key] !== edit.before[key] && c[key] !== exampleCost[key])) recordFirstCost();
+  };
+
+  const reviewShelfCost = (station, cost) => {
+    if (pilotLaunch && station.gramSource === "auto" &&
+      nonnegativeDecimal(station.gramsPerBowl) > 0 && cost.avgGram > 0 && usableStationCost(station, cost)) recordFirstCost();
+  };
+
+  const openCalculation = () => {
+    commitCostEdit();
+    reviewShelfCost(d, c);
+    go("cost");
+  };
+
+  const selectGramSource = gramSource => {
+    set({ gramSource });
+    if (pilotLaunch && gramSource === "auto") {
+      const next = { ...d, gramSource };
+      reviewShelfCost(next, computeCost(next, shelf));
+    }
+  };
+
+  const changeMix = mixQuote => {
+    set({ mixQuote });
+    if (!pilotLaunch || needsCostFix) return;
+    const { total } = computeMixQuote(mixQuote, shelf, c);
+    if (Number.isFinite(total) && total > 0) recordFirstCost();
+  };
+
   const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
   const saveMenuRecipe = (fields, id) => {
     const previous = id ? menu.find(row => row.id === id) : null;
@@ -1733,7 +1814,7 @@ export default function FoodCost() {
   };
 
   if (!ready) return <div className="ios" data-theme={theme}><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
-  if (!d.profile?.consent) return <Onboarding theme={theme} storageNotice={storageNotice} onDone={(p) => {
+  if (!d.profile?.consent) return <Onboarding theme={theme} storageNotice={storageNotice} tg={tg} onDone={(p) => {
     const launch = guideLaunch(window.location, tg);
     const profile = { ...p, consent: true };
     set({ profile });
@@ -1765,12 +1846,14 @@ export default function FoodCost() {
         <div className="segctl">
           {TABS.map(([k, t]) => (
             <button key={k} data-on={tab === k ? "1" : "0"}
-              aria-current={tab === k ? "step" : undefined} onClick={() => go(k)}>{t}</button>
+              aria-current={tab === k ? "step" : undefined} onClick={k === "cost" ? openCalculation : () => go(k)}>{t}</button>
           ))}
         </div>
       </header>
 
-      <main className="page">
+      <main className="page" onBlur={commitCostEdit} onKeyDown={event => {
+        if (event.key === "Enter") commitCostEdit();
+      }}>
         {guide?.visible && <GettingStarted index={guide.progress.step} demo={<CostExample />} supportAvailable={!!support}
           hasMeasurements={shelf.anyCounted} hasSupplierPrices={supplierPrices.length > 0} hasMenu={menu.length > 0}
           hasSalesPlan={salesReward.signed}
@@ -2230,7 +2313,7 @@ export default function FoodCost() {
               </>
             )}
             {supplierPrices.length > 0 && <SupplierComparison key={`suppliers-${d.venueId}`} prices={supplierPrices} shelfRows={shelf.rows} />}
-            <button className="cta go" onClick={() => go("cost")}>Далее: проверить расчёт</button>
+            <button className="cta go" onClick={openCalculation}>Далее: проверить расчёт</button>
           </>
         )}
 
@@ -2255,18 +2338,18 @@ export default function FoodCost() {
                 <div className="row alert" role="status">Пока берём ручную цену {f(c.avgGram, 2)} ₽/г. Она заменится после прихода или оценки остатка.</div>
                 <Tap onClick={() => go("stock")}>Перейти к приходу</Tap>
               </>}
-              <Pick label="Цена грамма" value={d.gramSource} onChange={(v) => set({ gramSource: v })}
+              <Pick label="Цена грамма" value={d.gramSource} onChange={selectGramSource}
                 options={[["manual", "Вписываю сам"], ["auto", "Считать из таблицы"]]} />
               {d.gramSource === "manual"
-                ? <Field label="Сколько стоит грамм" unit="₽" value={d.manualGram} onChange={(v) => set({ manualGram: v })} />
+                ? <Field label="Сколько стоит грамм" unit="₽" value={d.manualGram} onChange={v => updateCost({ manualGram: v }, v)} />
                 : <Field label="Сколько стоит грамм" hint={c.autoPriceFallback ? "временная ручная цена" : "посчитано автоматически"}
                   unit="₽" value={f(c.avgGram, 2)} readOnly />}
-              <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl} onChange={(v) => set({ gramsPerBowl: v })} />
+              <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl} onChange={v => updateCost({ gramsPerBowl: v }, v)} />
               <Stat label="Табак на кальян" note={`${f(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`}
                 value={`${f(c.tobacco, 1)} ₽`} strong />
             </Section>
 
-            <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={mixQuote => set({ mixQuote })}
+            <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
             {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c}
               onChange={saveMenuRecipe} onRemove={removeMenuRecipe} />}
@@ -2275,21 +2358,21 @@ export default function FoodCost() {
               <Pick label="Знаю цену" value={d.coalMode} onChange={(v) => set({ coalMode: v })}
                 options={[["unit", "За один кубик"], ["box", "За коробку"]]} />
               {d.coalMode === "unit"
-                ? <Field label="Цена одного кубика" unit="₽" value={d.coalPrice} onChange={(v) => set({ coalPrice: v })} />
+                ? <Field label="Цена одного кубика" unit="₽" value={d.coalPrice} onChange={v => updateCost({ coalPrice: v }, v)} />
                 : (<>
-                    <Field label="Цена коробки" unit="₽" value={d.boxPrice} placeholder="1200" onChange={(v) => set({ boxPrice: v })} />
-                    <Field label="Кубиков в коробке" unit="шт" value={d.boxCoals} placeholder="96" onChange={(v) => set({ boxCoals: v })} />
+                    <Field label="Цена коробки" unit="₽" value={d.boxPrice} placeholder="1200" onChange={v => updateCost({ boxPrice: v }, v)} />
+                    <Field label="Кубиков в коробке" unit="шт" value={d.boxCoals} placeholder="96" onChange={v => updateCost({ boxCoals: v }, v)} />
                     <Stat label="Один кубик выходит в" note={`${f(n(d.boxPrice))} ₽ ÷ ${f(n(d.boxCoals))} шт`}
                       value={`${f(c.coalUnit, 2)} ₽`} />
                   </>)}
-              <Field label="Кубиков на чашу" unit="шт" value={d.coalsPerBowl} onChange={(v) => set({ coalsPerBowl: v })} />
+              <Field label="Кубиков на чашу" unit="шт" value={d.coalsPerBowl} onChange={v => updateCost({ coalsPerBowl: v }, v)} />
               <Stat label="Уголь на кальян" note={`${f(n(d.coalsPerBowl))} шт × ${f(c.coalUnit, 2)} ₽`}
                 value={`${f(c.coal, 1)} ₽`} strong />
             </Section>
 
             <Section title="Сколько кальянов делаете">
               <Field label="Кальянов за месяц" hint="на это число делятся чаши и расходники" unit="шт"
-                value={d.hookahs} onChange={(v) => set({ hookahs: v })} />
+                value={d.hookahs} onChange={v => updateCost({ hookahs: v }, v)} />
             </Section>
 
             <h2 className="hd">Чаши</h2>
@@ -2298,11 +2381,11 @@ export default function FoodCost() {
                 <Text label="Название" value={b.name} placeholder={`Чаши ${i + 1}`}
                   onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, name: v } : x) })} />
                 <Field label="Сколько стоила партия" unit="₽" value={b.sum} placeholder="0"
-                  onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, sum: v } : x) })} />
+                  onChange={v => updateCost({ bowls: d.bowls.map(x => x.id === b.id ? { ...x, sum: v } : x) }, v)} />
                 <Field label="Штук в партии" hint="нужно только для расчёта боя" unit="шт" value={b.qty} placeholder="—"
-                  onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, qty: v } : x) })} />
+                  onChange={v => updateCost({ bowls: d.bowls.map(x => x.id === b.id ? { ...x, qty: v } : x) }, v)} />
                 <Field label="Партии хватает на" unit="мес" value={b.months} placeholder="1"
-                  onChange={(v) => set({ bowls: d.bowls.map((x) => x.id === b.id ? { ...x, months: v } : x) })} />
+                  onChange={v => updateCost({ bowls: d.bowls.map(x => x.id === b.id ? { ...x, months: v } : x) }, v)} />
                 {n(b.sum) > 0 && n(b.months) > 0 && (
                   <Stat label="В месяц это" note={`${f(n(b.sum))} ₽ ÷ ${f(n(b.months))} мес`}
                     value={`${f(n(b.sum) / n(b.months))} ₽`} />
@@ -2316,7 +2399,7 @@ export default function FoodCost() {
             <Section footer="Бой считается по цене одной чаши — для этого нужно указать, сколько штук было в партии.">
               <Tap onClick={() => set({ bowls: [...d.bowls, { id: uid(), name: "", sum: "", qty: "", months: "" }] })}>
                 Добавить ещё один вид чаш</Tap>
-              <Field label="Бьётся за месяц" unit="шт" value={d.breakQty} onChange={(v) => set({ breakQty: v })} />
+              <Field label="Бьётся за месяц" unit="шт" value={d.breakQty} onChange={v => updateCost({ breakQty: v }, v)} />
               {n(d.breakQty) > 0 && (c.bowlUnit > 0
                 ? <Stat label="Бой в деньгах" note={`${f(n(d.breakQty))} шт × ${f(c.bowlUnit)} ₽`}
                     value={`${f(c.breakMonthly)} ₽`} tone="warn" />
@@ -2333,7 +2416,8 @@ export default function FoodCost() {
                     onChange={(e) => set({ supplies: d.supplies.map((x) => x.id === s.id ? { ...x, name: e.target.value } : x) })} />
                   <span className="val pill">
                     <input className="num" inputMode="decimal" value={s.cost} placeholder="0"
-                      onChange={(e) => set({ supplies: d.supplies.map((x) => x.id === s.id ? { ...x, cost: e.target.value } : x) })} />
+                      onChange={e => updateCost({ supplies: d.supplies.map(x => x.id === s.id ? { ...x, cost: e.target.value } : x) },
+                        e.target.value)} />
                     <em>₽</em></span>
                   <button className="del" aria-label="Удалить строку"
                     onClick={() => set({ supplies: d.supplies.filter((x) => x.id !== s.id) })}>✕</button>
@@ -2388,7 +2472,7 @@ export default function FoodCost() {
             </Section>
             <SalesPlan key={d.venueId} id={guideTargets.sales.id} reward={salesReward} cost={needsCostFix ? null : c.total}
               menuPrice={c.price} example={!d.seenDemo} />
-            <button className="cta go" onClick={() => go("rep")}>Далее: собрать отчёт</button>
+            <button className="cta go" onClick={() => { commitCostEdit(); reviewShelfCost(d, c); go("rep"); }}>Далее: собрать отчёт</button>
           </>
         )}
 
@@ -2557,7 +2641,7 @@ export default function FoodCost() {
           </p>
         </ModalSheet>
       )}
-      {sheet === "venues" && <VenueSheet station={d}
+      {sheet === "venues" && <VenueSheet station={d} reportInterest={reportInterest}
         busy={deleting || sent === "wait"} onOpen={openVenue}
         onCreate={name => openVenue(`venue_${uniqueId()}`, name)} onClose={() => setSheet(null)} />}
     </div>

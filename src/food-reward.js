@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { loadAdsgram } from "./adsgram.js";
-import { hasTelegramLaunch } from "./telegram-surface.js";
+import { foodLaunchData, requestFoodApi } from "./food-api.js";
 
-const apiOrigin = "https://tbf-api-karen-djin.waw0.amvera.tech";
 const statuses = new Set(["unavailable", "ready", "pending", "confirmed", "expired"]);
 const adBlockId = /^[1-9]\d*$/u;
 const validAttemptId = /^[A-Za-z0-9_-]{32}$/u;
@@ -13,37 +12,9 @@ const currentAttempt = (info, attemptId) => info?.status === "pending" && info.a
 const canReserve = info => hasAd(info) && (info.status === "ready" ||
   (info.status === "expired" && (!info.retryAt || Date.parse(info.retryAt) <= Date.now())));
 
-function foodLaunchData(telegram) {
-  if (!hasTelegramLaunch(telegram)) return null;
-  const raw = telegram.initData;
-  try {
-    const user = JSON.parse(new URLSearchParams(raw).get("user"));
-    if (Number.isSafeInteger(user?.id) && user.id > 0) return { raw, userId: user.id };
-  } catch { /* A food session needs a signed Telegram user. */ }
-  return null;
-}
-
-async function request(initData, path, method = "GET", attemptId) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
-  const headers = { "X-Telegram-Init-Data": initData };
-  const options = { method, headers, credentials: "omit", cache: "no-store", redirect: "error", signal: controller.signal };
-  if (attemptId) {
-    headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify({ attemptId });
-  }
-  try {
-    const response = await fetch(`${apiOrigin}/food/${path}`, options);
-    if (!response.ok) throw new Error("Food Cost API is unavailable");
-    return await response.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function recordFoodActivity(telegram) {
   const launch = foodLaunchData(telegram);
-  if (launch) void request(launch.raw, "activity", "POST").catch(() => {});
+  if (launch) void requestFoodApi(launch.raw, "activity", "POST").catch(() => {});
 }
 
 function randomAttempt() {
@@ -99,7 +70,8 @@ export function useFoodReward(telegram) {
   }, [deadline]);
 
   async function readStatus(action = "status", attemptId) {
-    const result = await request(initData, `adsgram/${action}`, action === "status" ? "GET" : "POST", attemptId);
+    const result = await requestFoodApi(initData, `adsgram/${action}`, action === "status" ? "GET" : "POST",
+      attemptId ? { attemptId } : undefined);
     if (!statuses.has(result?.status)) throw new Error("Invalid reward status");
     if (alive.current) setInfo(result);
     return result;

@@ -121,7 +121,7 @@ export function guideLaunch(location, telegram) {
   const hash = new URLSearchParams(location.hash.slice(1));
   const start = telegram?.initDataUnsafe?.start_param || search.get("startapp") ||
     search.get("tgWebAppStartParam") || hash.get("tgWebAppStartParam");
-  return { destination, direct: !!(destination || start) };
+  return { destination, direct: !!(destination || (start && start !== "pilot")) };
 }
 
 export default function GettingStarted({ index, demo, hasMeasurements, hasSupplierPrices, hasMenu, hasSalesPlan,
