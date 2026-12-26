@@ -112,6 +112,10 @@ export function readFlavorPage(raw, offset) {
     const catalogUrl = /^https:\/\/htreviews\.org\/tobaccos\/[^?#\s]+$/u.test(url) ||
       (brand === "bonche" && /^https:\/\/bonche\.ru\/(?:core|select|limited|bartender)\/[a-z0-9][a-z0-9-]{0,80}$/u.test(url)) ||
       (brand === "sebero" && /^https:\/\/sebero\.ru\/sebero\/(?:classic|arctic|black|gid)#tbf-[a-f0-9]{16}$/u.test(url)) ||
+      (brand === "element" && /^https:\/\/element-tobacco\.ru\/(?:air|water|earth)\/tproduct\/[0-9]{9,12}-[0-9]{12}-[a-z0-9][a-z0-9-]{0,80}$/u.test(url)) ||
+      (brand === "chabacco" && /^https:\/\/chabacco\.ru\/product\/chabacco(?:_mix)?#tbf-[a-f0-9]{16}$/u.test(url)) ||
+      (brand === "chaba" && /^https:\/\/chabacco\.ru\/product\/chaba#tbf-[a-f0-9]{16}$/u.test(url)) ||
+      (brand === "hook-by-chabacco" && /^https:\/\/chabacco\.ru\/hook#tbf-[a-f0-9]{16}$/u.test(url)) ||
       (brand === "jent" && /^https:\/\/sebero\.ru\/jent\/(?:classic|herbal|alcohol)#tbf-[a-f0-9]{16}$/u.test(url));
     if (!name || !brand || (row?.line && !line) || !catalogUrl) {
       throw new Error("Некорректный аромат");

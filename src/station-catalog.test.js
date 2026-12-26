@@ -141,3 +141,19 @@ it("accepts only exact manufacturer listing URLs for the matching brand", () => 
   expect(() => readFlavorPage(page("sebero", fresh),0)).toThrow();
   expect(() => readFlavorPage(page("bonche", pear+"?test"),0)).toThrow();
 });
+
+it("only accepts verified brand and path pairs for new daily sources", () => {
+  const page = (brand, url) => ({ total:1, offset:0, items:[{brand, url, line:"Основная", flavor:"Груша"}] });
+  for (const [brand, url] of [
+    ["chabacco","https://chabacco.ru/product/chabacco#tbf-1234567890abcdef"],
+    ["chabacco","https://chabacco.ru/product/chabacco_mix#tbf-1234567890abcdef"],
+    ["chaba","https://chabacco.ru/product/chaba#tbf-1234567890abcdef"],
+    ["hook-by-chabacco","https://chabacco.ru/hook#tbf-1234567890abcdef"],
+    ["element","https://element-tobacco.ru/earth/tproduct/123456789-123456789012-pear"]
+  ]) {
+    expect(readFlavorPage(page(brand, url),0).items[0].url).toBe(url);
+    expect(() => readFlavorPage(page(brand === "chaba" ? "chabacco" : "chaba", url),0)).toThrow();
+    for (const bad of [url.replace(".ru/",".ru.test/"), url + "?x", url + "/..", url.replace("https:", "http:")])
+      expect(() => readFlavorPage(page(brand, bad),0)).toThrow();
+  }
+});
