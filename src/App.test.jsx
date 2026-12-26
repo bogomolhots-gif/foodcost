@@ -465,7 +465,7 @@ describe("ручной приход · партия и ароматы", () => {
     expect(within(screen.getByText("Грамм выходит").closest(".row")).getByText("7,60 ₽")).toBeTruthy();
 
     addFlavor("Grape");
-    await screen.findByText("Полка · 1 ароматов");
+    await screen.findByText("Полка · 1 аромат");
     expect(screen.getByText("Внесено сейчас · 1")).toBeTruthy();
     expect(screen.getAllByText("7,60 ₽/г").length).toBeGreaterThan(0);
   });
@@ -480,7 +480,7 @@ describe("ручной приход · партия и ароматы", () => {
 
     expect(screen.getByText("4 × 250 г = 1 000 г · 1 900 ₽")).toBeTruthy();
     addFlavor("Darkside Base Grape");
-    await screen.findByText("Полка · 1 ароматов");
+    await screen.findByText("Полка · 1 аромат");
     const row = screen.getByText("Внесено сейчас · 1").closest(".row");
     expect(within(row).getByText("1 000 г · 1 900 ₽")).toBeTruthy();
   });
@@ -493,7 +493,7 @@ describe("ручной приход · партия и ароматы", () => {
     const nameInput = screen.getByPlaceholderText("Название аромата");
     fireEvent.change(nameInput, { target: { value: "Mint" } });
     fireEvent.keyDown(nameInput, { key: "Enter" });
-    await screen.findByText("Полка · 1 ароматов");
+    await screen.findByText("Полка · 1 аромат");
     expect(nameInput.value, "поле должно очиститься под следующий аромат").toBe("");
   });
 
@@ -522,7 +522,7 @@ describe("ручной приход · партия и ароматы", () => {
     addFlavor("Grape");
     addFlavor("Mint");
     addFlavor("Lemon");
-    await screen.findByText("Полка · 3 ароматов");
+    await screen.findByText("Полка · 3 аромата");
     const row = screen.getByText("Внесено сейчас · 3").closest(".row");
     expect(within(row).getByText("750 г · 1 500 ₽")).toBeTruthy();
   });
@@ -537,7 +537,7 @@ describe("ручной приход · партия и ароматы", () => {
     await screen.findByText("Внесено сейчас · 2");
     fireEvent.click(screen.getAllByRole("button", { name: "Убрать" })[0]);
     await screen.findByText("Внесено сейчас · 1");
-    expect(screen.getByText("Полка · 1 ароматов")).toBeTruthy();
+    expect(screen.getByText("Полка · 1 аромат")).toBeTruthy();
   });
 
   it("бренд подставляется чипом и запоминается из прошлых приходов", async () => {
@@ -556,7 +556,7 @@ describe("ручной приход · партия и ароматы", () => {
     fireEvent.change(fieldByLabel("Вес пачки"), { target: { value: "1000" } });
     fireEvent.change(fieldByLabel("Цена пачки"), { target: { value: "10000" } });
     addFlavor("Grape");
-    await screen.findByText("Полка · 1 ароматов");
+    await screen.findByText("Полка · 1 аромат");
 
     fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
     const pick = fieldByLabel("Цена грамма");
@@ -880,7 +880,7 @@ describe("закрытие периода", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
     expect(screen.queryByText(/Поставки за период/)).toBeNull();     // накладные обнулились
-    await screen.findByText("Полка · 1 ароматов");
+    await screen.findByText("Полка · 1 аромат");
 
     fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
     expect(screen.getByLabelText("Sebero: было")).toHaveProperty("value", "400");
@@ -960,7 +960,7 @@ describe("закрытие периода", () => {
     fireEvent.change(fieldByLabel("Вес пачки"), { target: { value: "600" } });
     fireEvent.change(fieldByLabel("Цена пачки"), { target: { value: "6000" } });
     addFlavor("Sebero");
-    await screen.findByText("Полка · 1 ароматов");
+    await screen.findByText("Полка · 1 аромат");
     await closeOnce();
 
     expect(screen.getByText("Закрытые периоды · 2")).toBeTruthy();

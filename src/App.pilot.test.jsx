@@ -6,7 +6,7 @@ import "@testing-library/jest-dom/vitest";
 import App from "./App.jsx";
 import { DEFAULTS } from "./calc.js";
 
-const origin = "https://tbf-api-karen-djin.waw0.amvera.tech";
+const origin = "https://tbf-api-karen-djin.waw0.amvera.dev";
 const first = "/food/activity/first-cost";
 const interest = "/food/pilot/report-interest";
 const account = 46001;

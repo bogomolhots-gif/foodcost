@@ -11,11 +11,13 @@ export const n = (v) => {
   return Number.isFinite(x) ? x : 0;
 };
 export const filled = (v) => v !== undefined && v !== null && String(v).trim() !== "";
-const invalidAmount = value => {
+const invalidAmount = (value, units = null) => {
   if (!filled(value)) return false;
-  const number = parseInputNumber(value);
-  return !Number.isFinite(number) || number < 0;
+  const text = String(value).trim();
+  return nonnegativeDecimal(units ? text.replace(units, "") : text) === null;
 };
+const gramsUnit = /\s*г(?:р\.?)?$/iu;
+const rublesUnit = /\s*(?:₽|руб\.?)$/iu;
 export const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
 
 export function nonnegativeDecimal(value) {
@@ -37,7 +39,12 @@ function newestPurchase(current, comparison) {
   return current;
 }
 
-const menuPriceFor = (total, percent) => percent && total > 0 ? Math.ceil(total / (percent / 100)) : null;
+function menuPriceFor(total, percent) {
+  if (!percent || !(total > 0)) return null;
+  // Avoid promoting a whole rouble to the next one due to binary round-off.
+  const value = total * 100 / percent;
+  return Number.isFinite(value) ? Math.ceil(value - Number.EPSILON * value * 2) : null;
+}
 
 const FLAVOR_KEY_PREFIX = "flavor:";
 const flavorKey = (name, brand) => brand ? FLAVOR_KEY_PREFIX + JSON.stringify([name, brand]) : name;
@@ -119,9 +126,11 @@ export function computeShelf(d) {
     const baseRub = startG * prevPrice + a.rub;
     const perG = baseG > 0 ? baseRub / baseG : prevPrice;
 
-    const used = counted ? startG + a.g - endG : 0;
-    const invalidStart = invalidAmount(iv.start);
-    const invalidEnd = counted && (invalidAmount(iv.end) || (!invalidStart && used < 0));
+    const rawUsage = counted ? baseG - endG : 0;
+    // Decimal deliveries can differ from a hand-entered total by one ULP.
+    const used = Math.abs(rawUsage) <= Number.EPSILON * Math.max(baseG, endG) * 2 ? 0 : rawUsage;
+    const invalidStart = invalidAmount(iv.start, gramsUnit);
+    const invalidEnd = counted && (invalidAmount(iv.end, gramsUnit) || (!invalidStart && used < 0));
     const invalidCount = invalidStart || invalidEnd;
     const stockNow = counted && !invalidCount ? endG : Math.max(0, baseG);
     const perDay = counted && !invalidCount && used > 0 ? used / days : 0;
@@ -187,19 +196,19 @@ export function computeShelf(d) {
 
 export function invalidCostInputs(d, cost) {
   const fields = [
-    ["Закладка в чашу", d.gramsPerBowl], ["Кубиков на чашу", d.coalsPerBowl], ["Кальянов за месяц", d.hookahs],
-    ["Цена в меню", d.price], ["Целевой food cost", d.targetFoodCost],
+    ["Закладка в чашу", d.gramsPerBowl, gramsUnit], ["Кубиков на чашу", d.coalsPerBowl], ["Кальянов за месяц", d.hookahs],
+    ["Цена в меню", d.price, rublesUnit], ["Целевой food cost", d.targetFoodCost, /%$/u],
     ["Бой чаш", d.breakQty],
   ];
-  if (d.gramSource === "manual" || cost.autoPriceFallback) fields.push(["Цена грамма", d.manualGram]);
-  if (d.coalMode === "box") fields.push(["Цена коробки угля", d.boxPrice], ["Кубиков в коробке", d.boxCoals]);
-  else fields.push(["Цена одного кубика", d.coalPrice]);
+  if (d.gramSource === "manual" || cost.autoPriceFallback) fields.push(["Цена грамма", d.manualGram, rublesUnit]);
+  if (d.coalMode === "box") fields.push(["Цена коробки угля", d.boxPrice, rublesUnit], ["Кубиков в коробке", d.boxCoals]);
+  else fields.push(["Цена одного кубика", d.coalPrice, rublesUnit]);
   for (const bowl of d.bowls ?? []) {
     const label = bowl.name || "Чаши";
-    fields.push([`${label} · цена партии`, bowl.sum], [`${label} · штук в партии`, bowl.qty], [`${label} · срок в месяцах`, bowl.months]);
+    fields.push([`${label} · цена партии`, bowl.sum, rublesUnit], [`${label} · штук в партии`, bowl.qty], [`${label} · срок в месяцах`, bowl.months]);
   }
-  for (const item of d.supplies ?? []) fields.push([item.name || "Расходники", item.cost]);
-  return fields.filter(([, value]) => invalidAmount(value)).map(([label]) => label);
+  for (const item of d.supplies ?? []) fields.push([item.name || "Расходники", item.cost, rublesUnit]);
+  return fields.filter(([, value, unit]) => invalidAmount(value, unit)).map(([label]) => label);
 }
 
 /* Себестоимость одного кальяна */
@@ -277,7 +286,8 @@ export function priceRecipe(parts, products, cost) {
   });
   const grams = lines.reduce((sum, line) => sum + (line.weight ?? 0), 0);
   const extras = cost.coal + cost.bowls + cost.supplies;
-  const complete = lines.length > 0 && lines.every(line => Number.isFinite(line.subtotal)) && Number.isFinite(extras);
+  const complete = lines.length > 0 && lines.every(line => Number.isFinite(line.subtotal)) &&
+    [cost.coal, cost.bowls, cost.supplies].every(value => Number.isFinite(value) && value >= 0);
   const tobacco = complete ? lines.reduce((sum, line) => sum + line.subtotal, 0) : null;
   const total = tobacco === null ? null : tobacco + extras;
   return { lines, grams, tobacco, extras, total, targetPrice: menuPriceFor(total, cost.targetFoodCost),
@@ -291,7 +301,7 @@ export const DEFAULTS = {
   arrivals: [], invoices: [], inv: {}, prices: {},
   days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {}, supplierPrices: [],
   gramSource: "manual", manualGram: "8",
-  gramsPerBowl: "24",
+  gramsPerBowl: "24", bowlModel: null, mixBowlModel: null,
   coalMode: "unit", coalPrice: "8", boxPrice: "", boxCoals: "", coalsPerBowl: "7",
   hookahs: "2000", factHookahs: "",
   bowls: [{ id: "b1", name: "Чаши", sum: "30000", qty: "", months: "2" }],

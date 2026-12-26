@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, nonnegativeDecimal, computeShelf, computeCost, computeMixQuote, DEFAULTS, invalidCostInputs } from "./calc.js";
+import { n, r2, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, computeMixQuote, DEFAULTS, invalidCostInputs } from "./calc.js";
+import { readBowl, receiptTotals, acceptsGrams } from "./station-catalog.js";
+import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
+import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
 import { createStationStorage } from "./storage.js";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
@@ -39,7 +42,7 @@ const TBF = {
 };
 
 /* Видна в профиле — по ней понятно, какая сборка открыта на устройстве */
-const APP_VERSION = "43 · 30 ноября 2026";
+const APP_VERSION = "44 · 26 декабря 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
@@ -51,7 +54,11 @@ const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "
 /* ── формат ────────────────────────────────────────────── */
 const f = (v, d = 0) =>
   (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
-const weight = (grams) => f(grams, Number.isInteger(grams) ? 0 : 2);
+const metricFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
+const weight = value => metricFormat.format(value);
+const plurality = new Intl.PluralRules("ru-RU");
+const aromas = count => count + " " + ({ one: "аромат", few: "аромата" }[plurality.select(count)] || "ароматов");
+const portion = (part, total) => !total || !part ? "0%" : part < total / 100 ? "<1%" : f(part / total * 100) + "%";
 const rubleChange = value => `${value > 0 ? "+" : value < 0 ? "−" : ""}${f(Math.abs(value), 2)} ₽`;
 const uid = () => Math.random().toString(36).slice(2, 9);
 const uniqueId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${uid()}-${uid()}`;
@@ -164,7 +171,7 @@ function useFoodTheme(tg) {
   }, [tg]);
   useEffect(() => {
     if (hasTelegramLaunch(tg) && tg.isVersionAtLeast?.("6.9")) {
-      tg.setHeaderColor?.(theme === "dark" ? "#000000" : "#F2F2F7");
+      tg.setHeaderColor?.(theme === "dark" ? "#101820" : "#f1f5f8");
     }
   }, [theme, tg]);
   return theme;
@@ -585,16 +592,20 @@ function RecipeMenu({ entries, shelf, cost, onChange, onRemove }) {
   </Section>;
 }
 
-function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onArrival }) {
+function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onArrival, onFind, onBowl, model, invalidCost }) {
   const [expanded, setExpanded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [shown, setShown] = useState(6);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasted, setPasted] = useState("");
   const [addingToMenu, setAddingToMenu] = useState(false);
   const [menuNotice, setMenuNotice] = useState("");
   if (!expanded) return <Section id={guideTargets.mix.id} label="Себестоимость микса">
-    <Tap onClick={() => setExpanded(true)}>Себестоимость микса</Tap>
+    <button className="fc-recipe-open" type="button" aria-label="Себестоимость микса" onClick={() => setExpanded(true)}>
+      <span>Себестоимость микса</span>
+      <small>{draft.length ? "Вернуться к составу" : "С полки, из каталога или по готовому рецепту"}</small>
+    </button>
   </Section>;
 
   const quote = computeMixQuote(draft, shelf, cost);
@@ -606,11 +617,12 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
   const choices = choosing ? available.filter((row) => {
     const label = mixFlavorLabel(row).toLocaleLowerCase("ru").replaceAll("ё", "е");
     return terms.every(term => label.includes(term));
-  }).slice(0, 6) : [];
+  }) : [];
 
   function add(row) {
     onChange([...draft, { key: row.key, label: mixFlavorLabel(row), grams: "" }]);
     setSearch("");
+    setShown(6);
     setPickerOpen(false);
   }
 
@@ -634,14 +646,19 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
         <label className="row quote-search">
           <span>Найти на полке</span>
           <input className="grow" type="search" aria-label="Поиск аромата для микса" value={search}
-            placeholder="Аромат или бренд" onChange={event => setSearch(event.target.value)} />
+            placeholder="Аромат или бренд" onChange={event => { setShown(6); setSearch(event.target.value); }} />
         </label>
-        {choices.map(row => <button key={row.key} type="button" className="row tap quote-choice"
+        {choices.slice(0, shown).map(row => <button key={row.key} type="button" className="row tap quote-choice"
           onClick={() => add(row)} aria-label={`Добавить ${mixFlavorLabel(row)}`}>{mixFlavorLabel(row)}<span aria-hidden="true">＋</span></button>)}
+        {shown < choices.length && <Tap onClick={() => setShown(n => n + 6)}>Показать ещё {Math.min(6, choices.length - shown)}</Tap>}
         {choices.length === 0 && <div className="empty">Ничего не найдено</div>}
       </>}
       {!choosing && !pasteOpen && available.length > 0 && <Tap onClick={() => setPickerOpen(true)}>Добавить аромат</Tap>}
+      {!pasteOpen && <CatalogButton title="Найти аромат в Миксологе" quiet
+        note="Выберите линейку и укажите цену закупки" onClick={onFind} />}
       {shelf.rows.length === 0 && <Tap onClick={onArrival}>Добавить ароматы в приход</Tap>}
+      {!pasteOpen && draft.length > 0 && <CatalogButton bowl title="Пересчитать микс на чашу" onClick={onBowl}
+        note={model ? `${model.brand} ${model.model} · ${weight(quote.grams)}\u00a0г` : "Вес по модели и пересчёт пропорций"} />}
       {shelf.rows.length > 0 && !pasteOpen && <Tap onClick={() => setPasteOpen(true)}>Вставить рецепт из Миксолога</Tap>}
       {pasteOpen && <>
         <label className="row block quote-paste">
@@ -668,7 +685,8 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
         <Tap tone="sub" onClick={closePaste}>Отменить вставку</Tap>
       </>}
       {quote.lines.some(line => line.price === null && !line.missing) && <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
-      {quote.total !== null ? <>
+      {invalidCost && draft.length > 0 ? <div className="empty" role="status">Исправьте параметры расчёта, чтобы увидеть стоимость микса.</div>
+      : quote.total !== null ? <>
         <Stat label={`Табак · ${f(quote.grams, 1)} г`} value={`${f(quote.tobacco, 1)} ₽`} />
         <Stat label="Уголь, чаши, расходники" value={`${f(quote.extras, 1)} ₽`} />
         <Stat label="Один такой кальян" value={`${f(quote.total, 1)} ₽`} strong />
@@ -688,7 +706,7 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
   );
 }
 
-function ModalSheet({ label, close, children }) {
+function ModalSheet({ label, close, children, catalog = false }) {
   const dialog = useRef(null);
   const heading = useRef(null);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
@@ -715,9 +733,9 @@ function ModalSheet({ label, close, children }) {
   }
 
   return <div className="overlay" onClick={event => { if (event.target === event.currentTarget) close(); }}>
-    <div className="sheet" ref={dialog} role="dialog" aria-modal="true" aria-labelledby="foodcost-sheet-title" onKeyDown={onKey}>
+    <div className={catalog ? "sheet fc-sheet" : "sheet"} ref={dialog} role="dialog" aria-modal="true" aria-labelledby="foodcost-sheet-title" onKeyDown={onKey}>
       <div className="sheet-hd"><b id="foodcost-sheet-title" role="heading" aria-level="2" ref={heading} tabIndex={-1}>{label}</b>
-        <button type="button" className="sheet-x" onClick={close}>Готово</button></div>
+        <button type="button" className="sheet-x" onClick={close}>{catalog ? "Закрыть" : "Готово"}</button></div>
       {children}
     </div>
   </div>;
@@ -1012,6 +1030,8 @@ function FoodCostStation({ tg }) {
   const [copied, setCopied] = useState("");
   const [scrolled, setScrolled] = useState(false);
   const [sheet, setSheet] = useState(null);
+  const bowlOpen = sheet === "station-bowl" || sheet === "mix-bowl";
+  const flavorOpen = sheet === "receipt-flavor" || sheet === "mix-flavor";
   const reportInterest = useReportInterest(pilotLaunch, sheet === "venues");
   const sheetOpener = useRef(null);
   const profileButton = useRef(null);
@@ -1047,6 +1067,24 @@ function FoodCostStation({ tg }) {
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
   const openSheet = (event, name) => { sheetOpener.current = event.currentTarget; setSheet(name); };
+  useEffect(() => {
+    if (!bowlOpen && !flavorOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const button = tg?.BackButton;
+    const close = () => setSheet(null);
+    if (button && tg.isVersionAtLeast?.("6.1") !== false) {
+      button.onClick?.(close);
+      button.show?.();
+    }
+    return () => {
+      document.body.style.overflow = previous;
+      if (button && tg.isVersionAtLeast?.("6.1") !== false) {
+        button.offClick?.(close);
+        button.hide?.();
+      }
+    };
+  }, [tg, bowlOpen, flavorOpen]);
   const guideKey = guidePreferenceKey(d.profile);
   const guide = guideSession?.key === guideKey ? guideSession : null;
 
@@ -1213,11 +1251,32 @@ function FoodCostStation({ tg }) {
     }
   };
 
-  const changeMix = mixQuote => {
-    set({ mixQuote });
+  const changeMix = (mixQuote, mixBowlModel = null) => {
+    set({ mixQuote, mixBowlModel });
     if (!pilotLaunch || needsCostFix) return;
     const { total } = computeMixQuote(mixQuote, shelf, c);
     if (Number.isFinite(total) && total > 0) recordFirstCost();
+  };
+
+  const stationModel = readBowl(d.bowlModel);
+  const currentBowl = acceptsGrams(stationModel, d.gramsPerBowl) ? stationModel : null;
+  const mixModel = readBowl(d.mixBowlModel);
+  const acceptBowl = (model, grams, parts) => {
+    if (!acceptsGrams(model, grams)) return;
+    if (sheet === "mix-bowl") {
+      if (!parts) return;
+      changeMix(parts, model);
+    } else {
+      const patch = { gramsPerBowl: grams, bowlModel: model };
+      set(patch);
+      if (pilotLaunch && Number(grams) !== c.gramsPerBowl) {
+        const next = { ...d, ...patch };
+        const cost = computeCost(next, shelf);
+        if (usableStationCost(next, cost) && cost.tobacco > 0 && cost.tobacco !== exampleCost.tobacco) recordFirstCost();
+      }
+    }
+    setSheet(null);
+    buzz("light");
   };
 
   const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
@@ -1319,25 +1378,40 @@ function FoodCostStation({ tg }) {
     return [...seen];
   }, [d.arrivals]);
 
-  const lineG = Math.max(n(entry.packs), 1) * n(entry.packG);
-  const lineRub = Math.max(n(entry.packs), 1) * n(entry.packPrice);
-
-  const addLine = () => {
-    if (!entry.name.trim() || lineG <= 0 || lineRub <= 0) return;
-    const id = uid();
-    setD((p) => ({
-      ...p,
-      arrivals: [{ id, name: entry.name.trim(), brand: entry.brand.trim(),
-                   grams: String(r2(lineG)), price: String(r2(lineRub)), packG: String(n(entry.packG)),
-                   ...purchaseSource(entry) }, ...p.arrivals],
-      gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource,
+  const lineTotal = receiptTotals(entry);
+  const pickShelfRow = row => {
+    if (d.mixQuote.some(line => line.key === row.key)) return;
+    changeMix([...d.mixQuote, { key: row.key, label: mixFlavorLabel(row), grams: "" }]);
+    setSheet(null);
+  };
+  const recordArrival = (values, fromCatalog) => {
+    const total = receiptTotals(values);
+    if (!values.name.trim() || !total) return;
+    const id = uniqueId();
+    const item = receiptFlavor(values);
+    const addToMix = sheet === "mix-flavor";
+    if (addToMix && d.mixQuote.some(line => line.key === item.key)) return;
+    const receipt = {
+      id, name: item.name, brand: item.brand, grams: String(total.grams), price: String(total.price),
+      packG: String(total.packG), ...purchaseSource(values),
+    };
+    setD(current => current.venueId !== d.venueId ? current : {
+      ...current, arrivals: [receipt, ...current.arrivals],
+      gramSource: current.arrivals.length === 0 ? "auto" : current.gramSource,
       seenDemo: true,
-    }));
+      ...(addToMix && { mixBowlModel: null,
+        mixQuote: [...current.mixQuote, { key: item.key, label: mixFlavorLabel(item), grams: "" }] }),
+    });
     setSession((x) => [id, ...x]);
-    setEntry((e) => ({ ...e, name: "", packs: "1" }));
     buzz("light");
+    if (fromCatalog) {
+      setSheet(null);
+      return;
+    }
+    setEntry((e) => ({ ...e, name: "", packs: "1" }));
     requestAnimationFrame(() => nameRef.current && nameRef.current.focus());
   };
+  const addLine = () => recordArrival(entry, false);
 
   const editReceipt = (row) => {
     const invoice = invoicesById.get(row.invoiceId);
@@ -1546,13 +1620,13 @@ function FoodCostStation({ tg }) {
       d.gramSource === "auto" && shelf.openingPricesMissing ? `Расчёт предварительный. Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : ``,
       c.autoPriceFallback ? `До первой учтённой цены используется ручная цена грамма.` : ``,
       `  табак ${f(c.tobacco, 1)} · уголь ${f(c.coal, 1)} · чаши ${f(c.bowls, 2)} · расходники ${f(c.supplies, 2)}`,
-      `Цена грамма: ${f(c.avgGram, 2)} ₽ · в чашу ${f(c.gramsPerBowl)} г`,
+      `Цена грамма: ${f(c.avgGram, 2)} ₽ · в чашу ${weight(c.gramsPerBowl)} г`,
       c.price > 0 ? `Цена ${f(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${f(c.margin, 1)} ₽` : `Цена не задана`,
       ``,
       shelf.anyCounted ? `Реализация: ${f(shelf.usedG)} г / ${f(shelf.usedRub)} ₽` : `Инвентаризация не проведена`,
       shelf.anyCounted ? `Остаток полки: ${f(shelf.stockG)} г / ${f(shelf.stockRub)} ₽` : ``,
       c.factGrams > 0
-        ? `Факт. закладка: ${f(c.factGrams, 1)} г при норме ${f(c.gramsPerBowl)} г (${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г → ${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽ за период)`
+        ? `Факт. закладка: ${f(c.factGrams, 1)} г при норме ${weight(c.gramsPerBowl)} г (${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г → ${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽ за период)`
         : ``,
       prev ? `\nПрошлый период: ${f(prev.total, 1)} ₽ · food cost ${f(prev.fc, 1)}% → сейчас ${f(c.total, 1)} ₽ · ${f(c.fc, 1)}%` : ``,
       costChanges?.changes.length ? `Разница по статьям · ${costChanges.changes.map(row => `${row.label} ${rubleChange(row.delta)}`).join(" · ")}` : ``,
@@ -1861,8 +1935,18 @@ function FoodCostStation({ tg }) {
         <div className="hero">
           {d.venueArchives.length > 0 && <button type="button" className="venue-picker"
             aria-label="Сменить заведение" onClick={event => openSheet(event, "venues")}>{d.profile.venue} <span aria-hidden="true">⌄</span></button>}
-          <div className="cap">Один кальян обходится вам в</div>
-          <div className="big">{needsCostFix ? "—" : <>{f(c.total, 1)}<em>₽</em></>}</div>
+          <div className="fc-hero-head">
+            <div>
+              <div className="cap">Один кальян обходится вам в</div>
+              <div className="big">{needsCostFix ? "—" : <>{f(c.total, 1)}<em>₽</em></>}</div>
+              {currentBowl && <small className="fc-selected">{currentBowl.brand} {currentBowl.model}</small>}
+            </div>
+            <button type="button" className="fc-hero-model" aria-haspopup="dialog" aria-label="Изменить чашу заведения"
+              onClick={event => openSheet(event, "station-bowl")}>
+              <BowlGlyph size={72} shape={currentBowl?.shape}/>
+              <span>{c.gramsPerBowl > 0 ? weight(c.gramsPerBowl) + " г" : "Чаша"} ›</span>
+            </button>
+          </div>
           <div className="meta">
             {needsCostFix ? "Проверьте параметры на вкладке «3 Расчёт»" : c.price > 0
               ? <>При цене {f(c.price)} ₽ остаётся <b>{f(c.margin, 1)} ₽</b> после себестоимости чаши</>
@@ -1876,23 +1960,22 @@ function FoodCostStation({ tg }) {
               </span>
             )}
           </div>
-          <div className="storage">
-            {seg.map((s) => <div key={s.k} style={{ flexGrow: Math.max(s.v, 0.001), background: s.col }} />)}
-          </div>
-          <div className="legend">
-            {seg.map((s) => (
-              <span key={s.k}><i style={{ background: s.col }} />{s.k} {f(s.v, 1)} ₽
-                <em>{c.total > 0 ? f((s.v / c.total) * 100) : 0}%</em></span>
-            ))}
-          </div>
+          {!needsCostFix && <>
+            <div className="storage" aria-hidden="true">
+              {seg.filter(s => s.v > 0).map(s => <div key={s.k} style={{ flexGrow: s.v, background: s.col }} />)}
+            </div>
+            <div className="legend">
+              {seg.map(s => <span key={s.k}><i style={{ background: s.col }} />{s.k} <b>{f(s.v, 1)} ₽</b>
+                <em>{portion(s.v, c.total)}</em></span>)}
+            </div>
+          </>}
         </div>
 
         {storageNotice}
 
         {!d.seenDemo && (
           <div className="banner">
-            <div>Сейчас здесь пример из методички: 8 ₽ за грамм, 24 г в чашу, 2000 кальянов.
-              Замените цифры на свои — считать начнёт по вашей станции.</div>
+            <div>Исходные цифры приведены для примера. Введите свои цены, вес чаши и число продаж.</div>
             <button onClick={() => set({ seenDemo: true })}>Понятно</button>
           </div>
         )}
@@ -1901,8 +1984,10 @@ function FoodCostStation({ tg }) {
         {tab === "stock" && (
           <>
             <Step num="1" title="Внесите накладные"
-              text="Загрузите файл накладной или впишите поставку руками. Приложение само посчитает, сколько стоит грамм каждого аромата."
+              text="Найдите аромат в каталоге, загрузите накладную или заполните партию вручную."
               status={d.arrivals.length ? `Внесено позиций: ${d.arrivals.length}` : "Пока ничего не внесено"} />
+            <CatalogButton title="Ароматы из Миксолога" note="Добавить поставку по бренду и линейке"
+              onClick={event => openSheet(event, "receipt-flavor")} />
 
             {/* импорт файлом */}
             <Section id={guideTargets.invoice.id} title="Загрузить накладную файлом"
@@ -1982,8 +2067,8 @@ function FoodCostStation({ tg }) {
                 {imp.items.slice(0, 40).map((x) => (
                   <div className="row" key={x.id}>
                     <span className="lb two"><b>{x.name}</b>
-                      <small>{f(n(x.grams))} г · {f(n(x.price))} ₽</small></span>
-                    <span className="out">{f(n(x.price) / Math.max(n(x.grams), 1), 2)} ₽/г</span>
+                      <small>{weight(n(x.grams))} г · {weight(n(x.price))} ₽</small></span>
+                    <span className="out">{f(n(x.price) / n(x.grams), 2)} ₽/г</span>
                   </div>
                 ))}
                 {imp.items.length > 40 && <div className="empty">…и ещё {imp.items.length - 40}</div>}
@@ -2036,9 +2121,9 @@ function FoodCostStation({ tg }) {
               <Field label="Цена пачки" unit="₽" value={entry.packPrice} placeholder="475"
                 onChange={(v) => setEntry({ ...entry, packPrice: v })} />
               <PurchaseSource value={entry} onChange={patch => setEntry(current => ({ ...current, ...patch }))} />
-              {lineG > 0 && lineRub > 0 && (
-                <Stat label="Грамм выходит" note={`${f(n(entry.packPrice))} ₽ ÷ ${f(n(entry.packG))} г`}
-                  value={`${f(n(entry.packPrice) / Math.max(n(entry.packG), 1), 2)} ₽`} />
+              {lineTotal && (
+                <Stat label="Грамм выходит" note={`${weight(n(entry.packPrice))} ₽ ÷ ${weight(lineTotal.packG)} г`}
+                  value={`${f(lineTotal.pricePerG, 2)} ₽`} />
               )}
             </Section>
 
@@ -2052,14 +2137,17 @@ function FoodCostStation({ tg }) {
                 <datalist id="flavor-list">
                   {[...new Set(shelf.rows.map(r => r.name))].map((name) => <option key={name} value={name} />)}
                 </datalist>
-                <input className="num packs" inputMode="decimal" value={entry.packs} aria-label="Пачек"
+                <input className="num packs" inputMode="numeric" value={entry.packs} aria-label="Пачек"
                   onChange={(e) => setEntry({ ...entry, packs: e.target.value })} />
                 <button className="plus" onClick={addLine} aria-label="Добавить аромат"
-                  disabled={!entry.name.trim() || lineG <= 0 || lineRub <= 0}>+</button>
+                  disabled={!entry.name.trim() || !lineTotal}>+</button>
               </div>
-              {lineG > 0 && lineRub > 0 && (
+              {!lineTotal && entry.packPrice && <div className="row alert" role="status">
+                Укажите положительные вес и цену до сотых, количество пачек — целым числом.
+              </div>}
+              {lineTotal && (
                 <div className="row"><span className="lb"><small>
-                  {f(Math.max(n(entry.packs), 1))} × {f(n(entry.packG))} г = {f(lineG)} г · {f(lineRub)} ₽
+                  {f(lineTotal.count)} × {weight(lineTotal.packG)} г = {weight(lineTotal.grams)} г · {weight(lineTotal.price)} ₽
                 </small></span></div>
               )}
               {sessionRows.length > 0 && (
@@ -2067,19 +2155,19 @@ function FoodCostStation({ tg }) {
                   {sessionRows.map((a) => (
                     <div className="row" key={a.id}>
                       <span className="lb two"><b>{a.name}</b>
-                        <small>{f(n(a.grams))} г · {f(n(a.price))} ₽</small></span>
+                        <small>{a.brand ? a.brand + " · " : ""}{weight(n(a.grams))} г · {weight(n(a.price))} ₽</small></span>
                       <button className="del" aria-label="Убрать"
                         onClick={() => { setD((p) => ({ ...p, arrivals: p.arrivals.filter((x) => x.id !== a.id) }));
                           setSession((x) => x.filter((i) => i !== a.id)); }}>✕</button>
                     </div>
                   ))}
                   <Stat label={`Внесено сейчас · ${sessionRows.length}`}
-                    value={`${f(sessionG)} г · ${f(sessionRub)} ₽`} strong />
+                    value={`${weight(sessionG)} г · ${weight(sessionRub)} ₽`} strong />
                 </>
               )}
             </Section>
 
-            <Section title={`Полка · ${shelf.rows.length} ароматов`}
+            <Section title={`Полка · ${aromas(shelf.rows.length)}`}
               footer={shelf.rows.length ? "После замера Food Cost рассчитает цену грамма по фактическому расходу." : null}>
               {shelf.rows.length === 0 ? (
                 <>
@@ -2094,15 +2182,15 @@ function FoodCostStation({ tg }) {
                   {arrivalShelfRows.slice(0, arrivalShelfLimit).map((r) => (
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.name}</b>
-                        <small>{r.brand ? r.brand + " · " : ""}на полке {f(r.stockNow)} г</small></span>
+                        <small>{r.brand ? r.brand + " · " : ""}на полке {weight(r.stockNow)} г</small></span>
                       <span className="out two"><b>{r.hasPrice ? `${f(r.perG, 2)} ₽/г` : "Цена требуется"}</b>
-                        <small>пришло {f(r.inG)} г</small></span>
+                        <small>пришло {weight(r.inG)} г</small></span>
                     </div>
                   ))}
                   {arrivalShelfRows.length > arrivalShelfLimit && <Tap onClick={() => setArrivalShelfLimit(current => current + SUMMARY_PAGE_SIZE)}>
-                    Ещё {Math.min(SUMMARY_PAGE_SIZE, arrivalShelfRows.length - arrivalShelfLimit)} ароматов на полке
+                    Ещё {aromas(Math.min(SUMMARY_PAGE_SIZE, arrivalShelfRows.length - arrivalShelfLimit))} на полке
                   </Tap>}
-                  <Stat label="Всего на полке" value={`${f(shelf.stockG)} г · ${f(shelf.stockRub)} ₽`} />
+                  <Stat label="Всего на полке" value={`${weight(shelf.stockG)} г · ${weight(shelf.stockRub)} ₽`} />
                   <Stat label="Средний грамм по складу" note="вся сумма закупки ÷ все граммы"
                     value={`${f(shelf.avgStock, 2)} ₽`} strong />
                 </>
@@ -2120,7 +2208,7 @@ function FoodCostStation({ tg }) {
                   return <React.Fragment key={a.id}>
                       <div className="row receipt-row">
                         <span className="lb two"><b>{a.name}</b>
-                          <small>{weight(n(a.grams))} г · {f(n(a.price))} ₽ · {f(n(a.price) / Math.max(n(a.grams), 1), 2)} ₽/г</small>
+                          <small>{weight(n(a.grams))} г · {weight(n(a.price))} ₽ · {f(n(a.price) / n(a.grams), 2)} ₽/г</small>
                           {details.length > 0 && <small>{details.join(" · ")}</small>}
                         </span>
                         <button type="button" className="mini receipt-action" aria-label={`Исправить поставку ${a.name}`}
@@ -2233,15 +2321,15 @@ function FoodCostStation({ tg }) {
                   {consumption.slice(0, usageLimit).map((r) => (
                     <div className="row bar" key={r.key}>
                       <div className="bar-top"><span>{r.label}</span>
-                        <span className="out">{f(r.used)} г · {f(r.usedRub)} ₽</span></div>
+                        <span className="out">{weight(r.used)} г · {weight(r.usedRub)} ₽</span></div>
                       <div className="track">
                         <i style={{ width: `${shelf.usedG > 0 ? (r.used / shelf.usedG) * 100 : 0}%` }} /></div>
                     </div>
                   ))}
                   {consumption.length > usageLimit && <Tap onClick={() => setUsageLimit(limit => limit + SUMMARY_PAGE_SIZE)}>
-                    Ещё {Math.min(SUMMARY_PAGE_SIZE, consumption.length - usageLimit)} ароматов по расходу
+                    Ещё {aromas(Math.min(SUMMARY_PAGE_SIZE, consumption.length - usageLimit))} по расходу
                   </Tap>}
-                  <Stat label="Всего ушло табака" value={`${f(shelf.usedG)} г`} />
+                  <Stat label="Всего ушло табака" value={`${weight(shelf.usedG)} г`} />
                   <Stat label="В деньгах" note={shelf.pricedUsedG < shelf.usedG ? "Сумма по позициям с известной или оценочной ценой" : undefined}
                     value={shelf.pricedUsedG > 0 ? `${f(shelf.usedRub)} ₽` : "—"} />
                   <Stat label="Грамм по реализации" note="По учтённой стоимости и весу"
@@ -2254,13 +2342,13 @@ function FoodCostStation({ tg }) {
                     : "Введите количество кальянов по кассе — покажу, сколько граммов уходит на один кальян на самом деле."}>
                   <Field label="Кальянов продано за период" hint="по кассе" unit="шт" value={d.factHookahs}
                     placeholder="0" onChange={(v) => set({ factHookahs: v })} />
-                  <Stat label="Табака хватило бы на" note={`${f(shelf.usedG)} г ÷ ${f(c.gramsPerBowl)} г`}
+                  <Stat label="Табака хватило бы на" note={`${f(shelf.usedG)} г ÷ ${weight(c.gramsPerBowl)} г`}
                     value={`${f(c.hookahsByTobacco)} чаш`} />
                   {c.factGrams > 0 && (
                     <>
                       <Stat label="Реально кладёте" note={`${f(shelf.usedG)} г ÷ ${f(c.factHookahs)} кальянов`}
                         value={`${f(c.factGrams, 1)} г`} tone={Math.abs(c.deltaG) > 1 ? "warn" : "ok"} />
-                      <Stat label={`Норма — ${f(c.gramsPerBowl)} г, разница`}
+                      <Stat label={`Норма — ${weight(c.gramsPerBowl)} г, разница`}
                         value={`${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г`}
                         tone={c.deltaG > 0 ? "warn" : "ok"} />
                       <Stat label="За период это" note="разница × кальяны × цена грамма" strong
@@ -2344,12 +2432,17 @@ function FoodCostStation({ tg }) {
                 ? <Field label="Сколько стоит грамм" unit="₽" value={d.manualGram} onChange={v => updateCost({ manualGram: v }, v)} />
                 : <Field label="Сколько стоит грамм" hint={c.autoPriceFallback ? "временная ручная цена" : "посчитано автоматически"}
                   unit="₽" value={f(c.avgGram, 2)} readOnly />}
-              <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl} onChange={v => updateCost({ gramsPerBowl: v }, v)} />
-              <Stat label="Табак на кальян" note={`${f(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`}
+              <CatalogButton title="Выбрать чашу" bowl onClick={event => openSheet(event, "station-bowl")}
+                note={currentBowl ? `${currentBowl.brand} ${currentBowl.model} · ${weight(c.gramsPerBowl)} г` : "Установить вес по модели"} />
+              <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl}
+                onChange={v => updateCost({ gramsPerBowl: v, bowlModel: null }, v)} />
+              <Stat label="Табак на кальян" note={`${weight(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`}
                 value={`${f(c.tobacco, 1)} ₽`} strong />
             </Section>
 
             <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
+              onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
+              model={mixModel} invalidCost={needsCostFix}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
             {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c}
               onChange={saveMenuRecipe} onRemove={removeMenuRecipe} />}
@@ -2431,7 +2524,7 @@ function FoodCostStation({ tg }) {
             </Section>
 
             <Section title="Сложили всё вместе">
-              <Stat label="Табак" note={`${f(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`} value={`${f(c.tobacco, 1)} ₽`} />
+              <Stat label="Табак" note={`${weight(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`} value={`${f(c.tobacco, 1)} ₽`} />
               <Stat label="Уголь" note={`${f(n(d.coalsPerBowl))} шт × ${f(c.coalUnit, 2)} ₽`} value={`${f(c.coal, 1)} ₽`} />
               <Stat label="Чаши" note={`${f(c.bowlsMonthly)} ₽ ÷ ${f(c.hookahs)}`} value={`${f(c.bowls, 2)} ₽`} />
               <Stat label="Расходники" note={`${f(c.suppliesMonthly)} ₽ ÷ ${f(c.hookahs)}`} value={`${f(c.supplies, 2)} ₽`} />
@@ -2591,6 +2684,20 @@ function FoodCostStation({ tg }) {
       </main>
 
       {/* ── профиль ── */}
+      {bowlOpen && <ModalSheet catalog label={sheet === "mix-bowl" ? "Чаша для микса" : "Чаша заведения"}
+        close={() => setSheet(null)}>
+        <StationBowl key={d.venueId} preferred={sheet === "mix-bowl" && mixModel
+          ? r2(d.mixQuote.reduce((sum, part) => sum + n(part.grams), 0)) : d.gramsPerBowl} shelf={shelf}
+          selected={sheet === "mix-bowl" ? mixModel || currentBowl : currentBowl}
+          cost={needsCostFix ? null : c} draft={sheet === "mix-bowl" ? d.mixQuote : null} onAccept={acceptBowl}/>
+      </ModalSheet>}
+      {flavorOpen && <ModalSheet catalog label="Ароматы Миксолога" close={() => setSheet(null)}>
+        <AromaFinder key={d.venueId} telegram={tg} shelf={shelf} PurchaseSource={PurchaseSource}
+          initial={sheet === "receipt-flavor" ? entry : null}
+          selected={sheet === "mix-flavor" ? d.mixQuote : null}
+          onPick={sheet === "mix-flavor" ? pickShelfRow : null}
+          onPurchase={values => recordArrival(values, true)} />
+      </ModalSheet>}
       {sheet === "profile" && (
         <ModalSheet label="Профиль" close={() => setSheet(null)}>
           <Section>
@@ -2650,8 +2757,6 @@ function FoodCostStation({ tg }) {
 
 /* ── стиль: iOS ────────────────────────────────────────── */
 const CSS = `
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;590;700&display=swap');
-
 .ios * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
 .ios {
   --bg:#F2F2F7; --group:#FFFFFF; --sep:rgba(60,60,67,.20);

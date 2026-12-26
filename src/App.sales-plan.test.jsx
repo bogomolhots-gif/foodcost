@@ -14,7 +14,7 @@ const { telegram, initData } = vi.hoisted(() => {
   return { telegram, initData: raw };
 });
 
-const origin = "https://tbf-api-karen-djin.waw0.amvera.tech";
+const origin = "https://tbf-api-karen-djin.waw0.amvera.dev";
 const key = "foodcost:station:v3";
 const sdk = 'script[src="https://sad.adsgram.ai/js/sad.min.js"]';
 const profile = { consent: true, venue: "Проверочная станция", name: "Мастер", phone: "+79000000000" };
