@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { foodPilotLaunch } from "./food-pilot.js";
 import { receiptTotals, searchFlavors, shelfMatch } from "./station-catalog.js";
 import "./station-catalog.css";
@@ -91,6 +91,21 @@ function Receipt({ flavor, initial, onSave, onBack, PurchaseSource, forMix }) {
   </form>;
 }
 
+// Move focus as the new form is committed. A later animation frame can
+// steal focus back from a field the user has already started editing.
+export function useCatalogPanel(choice) {
+  const panel = useRef(null);
+  const previous = useRef(choice);
+  useLayoutEffect(() => {
+    if (previous.current === choice) return;
+    previous.current = choice;
+    const dialog = panel.current?.closest(".sheet");
+    if (dialog) dialog.scrollTop = 0;
+    panel.current?.querySelector(choice ? ".fc-back" : ".fc-search input")?.focus({ preventScroll: true });
+  }, [choice]);
+  return panel;
+}
+
 const emptyPage = { items: [], total: 0, offset: 0 };
 
 export function AromaFinder({ telegram, shelf, selected, initial, onPurchase, onPick, PurchaseSource }) {
@@ -102,7 +117,7 @@ export function AromaFinder({ telegram, shelf, selected, initial, onPurchase, on
   const [state, setState] = useState("idle");
   const [retry, setRetry] = useState(0);
   const [choice, setChoice] = useState(null);
-  const panel = useRef(null);
+  const panel = useCatalogPanel(choice);
   const query = text.trim();
   const ready = query.replace(/[^\p{L}\d]/gu, "").length >= 2;
 
@@ -131,15 +146,6 @@ export function AromaFinder({ telegram, shelf, selected, initial, onPurchase, on
     Поиск ароматов доступен в Telegram. Откройте Food Cost заново через бота или внесите поставку вручную.
   </Notice>;
 
-  function pick(item) {
-    setChoice(item);
-    requestAnimationFrame(() => {
-      const dialog = panel.current?.closest(".sheet");
-      if (dialog) dialog.scrollTop = 0;
-      panel.current?.querySelector(".fc-back")?.focus({ preventScroll: true });
-    });
-  }
-
   return <div className="fc-pane" ref={panel}>
     {choice ? <Receipt flavor={choice} initial={initial} PurchaseSource={PurchaseSource}
       onSave={onPurchase} onBack={() => setChoice(null)} forMix={!!onPick} />
@@ -163,7 +169,7 @@ export function AromaFinder({ telegram, shelf, selected, initial, onPurchase, on
             const used = found && selected?.some(part => part.key === found.key);
             const fromShelf = !!onPick && found;
             return <button type="button" key={flavor.url} disabled={used} className="fc-variant"
-              onClick={() => fromShelf ? onPick(found) : pick(found || flavor)}>
+              onClick={() => fromShelf ? onPick(found) : setChoice(found || flavor)}>
               <span className="fc-copy">
                 <small>{flavor.brandName}{flavor.line && " · " + flavor.line}</small>
                 <strong>{flavor.name}</strong>

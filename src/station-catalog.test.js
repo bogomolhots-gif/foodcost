@@ -145,6 +145,8 @@ it("accepts only exact manufacturer listing URLs for the matching brand", () => 
 it("only accepts verified brand and path pairs for new daily sources", () => {
   const page = (brand, url) => ({ total:1, offset:0, items:[{brand, url, line:"Основная", flavor:"Груша"}] });
   for (const [brand, url] of [
+    ["brusko","https://www.brusko.ru/catalog/hookah#tbf-1234567890abcdef"],
+    ["lirra","https://www.lirratobacco.com/product.html?id=102"],
     ["chabacco","https://chabacco.ru/product/chabacco#tbf-1234567890abcdef"],
     ["chabacco","https://chabacco.ru/product/chabacco_mix#tbf-1234567890abcdef"],
     ["chaba","https://chabacco.ru/product/chaba#tbf-1234567890abcdef"],
@@ -153,7 +155,15 @@ it("only accepts verified brand and path pairs for new daily sources", () => {
   ]) {
     expect(readFlavorPage(page(brand, url),0).items[0].url).toBe(url);
     expect(() => readFlavorPage(page(brand === "chaba" ? "chabacco" : "chaba", url),0)).toThrow();
-    for (const bad of [url.replace(".ru/",".ru.test/"), url + "?x", url + "/..", url.replace("https:", "http:")])
+    for (const bad of [url.replace("://","://invalid."), url + "?x", url + "/..", url.replace("https:", "http:")])
       expect(() => readFlavorPage(page(brand, bad),0)).toThrow();
   }
+});
+
+it("различает номер переиздания и произвольную часть ссылки", () => {
+  const page = fragment => ({total:1,offset:0,items:[{brand:"sarma",line:"Классическая",
+    flavor:"Черная смородина",url:"https://htreviews.org/tobaccos/sarma/klassicheskaya/chernaya-smorodina"+fragment}]});
+  expect(readFlavorPage(page("#htr200370"),0).items[0].url).toMatch(/#htr200370$/);
+  for (const fragment of ["#","?htr200370","#htr","#htr1234a","#htr200370/..","#htr200370#htr23456"])
+    expect(() => readFlavorPage(page(fragment),0)).toThrow();
 });

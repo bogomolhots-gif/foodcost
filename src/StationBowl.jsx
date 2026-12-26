@@ -1,6 +1,6 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useState } from "react";
 import { computeMixQuote, nonnegativeDecimal } from "./calc.js";
-import { Finder, Notice } from "./StationCatalog.jsx";
+import { Finder, Notice, useCatalogPanel } from "./StationCatalog.jsx";
 import {
   acceptsGrams, bowlShapes, capacityText, fetchBowls, findBowls, gramsText, initialGrams, readBowl, weighRecipe,
 } from "./station-catalog.js";
@@ -141,7 +141,7 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
   const [items, setItems] = useState([]);
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(true);
-  const panel = useRef(null);
+  const panel = useCatalogPanel(model);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -156,18 +156,10 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
   const featured = !weight && !shape && !query && items.find(item => item.id === selected?.id);
   const models = featured ? [featured, ...results.filter(item => item !== featured)] : results;
   const invalid = !!weight && !/^(?:\d{1,3}(?:[.,]\d?)?)$/u.test(weight);
-  function open(item) {
-    setModel(item);
-    requestAnimationFrame(() => {
-      const dialog = panel.current?.closest(".sheet");
-      if (dialog) dialog.scrollTop = 0;
-      panel.current?.querySelector(item ? ".fc-back" : ".fc-search input")?.focus({ preventScroll: true });
-    });
-  }
 
   return <div className="fc-pane" ref={panel}>
     {model ? <WeightForm model={model} preferred={weight || preferred} draft={draft} cost={cost}
-      shelf={shelf} onAccept={onAccept} onBack={() => open(null)}/>
+      shelf={shelf} onAccept={onAccept} onBack={() => setModel(null)}/>
     : busy ? <Notice>Загружаем чаши из Миксолога…</Notice>
     : !items.length ? <Notice retry={() => { setBusy(true); setRetry(value => value + 1); }}>
       Каталог чаш не загрузился. Введите вес вручную в расчёте или повторите поиск.
@@ -191,7 +183,7 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
         <div className="fc-match"><small>Найдено {models.length}</small><small>Вес по спецификации</small></div>
         <div className="fc-results">
           {models.slice(0, page).map(item => <button key={item.id} className="fc-variant" type="button"
-            onClick={() => open(item)}>
+            onClick={() => setModel(item)}>
             <BowlGlyph shape={item.shape} size={38}/>
             <span className="fc-copy">
               <small>{item.brand}</small><strong>{item.model}</strong>

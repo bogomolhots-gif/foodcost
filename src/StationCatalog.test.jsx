@@ -98,6 +98,29 @@ it("ошибка сети оставляет выбор вручную и пов
   await screen.findByText("Cosmo Flower");
 });
 
+it.each(["аромат", "чаша"])("первый ввод остаётся в поле до следующего кадра, %s", async kind => {
+  const frames = [];
+  if (kind === "аромат") {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(success(result)));
+    open({ initial: { packG: "250" } });
+    write("Поиск по Миксологу", "Космо");
+    await screen.findByText("Cosmo Flower");
+  } else {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(success([model])));
+    render(<StationBowl preferred="20" onAccept={vi.fn()} />);
+    await screen.findByText("Basic Phunnel M");
+  }
+  vi.stubGlobal("requestAnimationFrame", fn => frames.push(fn));
+  click(kind === "аромат" ? /Cosmo Flower/ : /Basic Phunnel M/);
+  const label = kind === "аромат" ? "В пачке, г" : "Вес на одну чашу";
+  const input = screen.getByLabelText(label);
+  input.focus();
+  write(label, "20,5");
+  for (const fn of frames.splice(0)) fn(16);
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue("20,5");
+});
+
 it("обновляет вес только после подтверждения выбранной модели", async () => {
   const onAccept = vi.fn();
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(success([model])));

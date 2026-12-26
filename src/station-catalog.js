@@ -109,7 +109,9 @@ export function readFlavorPage(raw, offset) {
     const name = compactText(row?.flavor);
     const line = compactText(row?.line);
     const brandName = compactText(row?.brand_name);
-    const catalogUrl = /^https:\/\/htreviews\.org\/tobaccos\/[^?#\s]+$/u.test(url) ||
+    const catalogUrl = /^https:\/\/htreviews\.org\/tobaccos\/[a-z0-9_-]+\/[a-z0-9_-]+\/[a-z0-9_-]+(?:#htr[1-9][0-9]{0,11})?$/u.test(url) ||
+      (brand === "brusko" && /^https:\/\/www\.brusko\.ru\/catalog\/hookah#tbf-[a-f0-9]{16}$/u.test(url)) ||
+      (brand === "lirra" && /^https:\/\/www\.lirratobacco\.com\/product\.html\?id=[12357][0-9]{2}$/u.test(url)) ||
       (brand === "bonche" && /^https:\/\/bonche\.ru\/(?:core|select|limited|bartender)\/[a-z0-9][a-z0-9-]{0,80}$/u.test(url)) ||
       (brand === "sebero" && /^https:\/\/sebero\.ru\/sebero\/(?:classic|arctic|black|gid)#tbf-[a-f0-9]{16}$/u.test(url)) ||
       (brand === "element" && /^https:\/\/element-tobacco\.ru\/(?:air|water|earth)\/tproduct\/[0-9]{9,12}-[0-9]{12}-[a-z0-9][a-z0-9-]{0,80}$/u.test(url)) ||
