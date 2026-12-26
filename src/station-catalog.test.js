@@ -147,6 +147,8 @@ it("only accepts verified brand and path pairs for new daily sources", () => {
   for (const [brand, url] of [
     ["brusko","https://www.brusko.ru/catalog/hookah#tbf-1234567890abcdef"],
     ["lirra","https://www.lirratobacco.com/product.html?id=102"],
+    ["banger","https://www.bangertobacco.com/menu#tbf-1234567890abcdef"],
+    ["jam","https://jamtobacco.ru/jam#tbf-1234567890abcdef"],
     ["chabacco","https://chabacco.ru/product/chabacco#tbf-1234567890abcdef"],
     ["chabacco","https://chabacco.ru/product/chabacco_mix#tbf-1234567890abcdef"],
     ["chaba","https://chabacco.ru/product/chaba#tbf-1234567890abcdef"],
