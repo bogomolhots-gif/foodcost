@@ -1,9 +1,9 @@
 // Both origins terminate at the same TBF API and database. Do not select
 // destinations from a URL parameter, storage, a redirect or a server reply.
 export const PRODUCTION_ORIGIN = "https://v3340365.hosted-by-vdsina.ru";
-export const RESERVE_ORIGIN = "https://212.193.10.108";
+export const RESERVE_ORIGIN = "https://89.110.88.164";
 
-export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitMs = 280, limitMs = 1600 } = {}) {
+export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitMs = 120, limitMs = 1600 } = {}) {
   if (primary !== PRODUCTION_ORIGIN) return { choose: () => primary, failed() {} };
   let chosen = "";
   let pending;
