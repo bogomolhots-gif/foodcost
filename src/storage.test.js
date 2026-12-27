@@ -59,6 +59,88 @@ function freezeSecondManifestRead(app) {
 }
 
 describe("сохранение склада", () => {
+  it.each(["нет моста", "только чтение", "старая версия"])(
+    "не теряет цену и остатки, если при правке CloudStorage был недоступен (%s)", async mode => {
+      const cloud = new Map(), local = device(), app = telegram(cloud);
+      const original = createStationStorage(app, local);
+      await original.load();
+      original.saveLocal(station("800", 1));
+      expect(await original.sync()).toBe("cloud");
+      const before = cloud.get(manifestKey);
+
+      const limited = telegram(cloud);
+      if (mode === "нет моста") delete limited.CloudStorage;
+      if (mode === "только чтение") delete limited.CloudStorage.setItem;
+      if (mode === "старая версия") limited.isVersionAtLeast = () => false;
+      const localOnly = createStationStorage(limited, local);
+      const loaded = await localOnly.load();
+      const edited = { ...loaded.data, manualGram: "9,75", inv: { mint: { end: "42,5" } } };
+      expect(localOnly.saveLocal(edited)).toBe("device");
+      expect(await localOnly.sync()).toBe("device");
+
+      const restored = createStationStorage(app, local);
+      expect(await restored.load()).toEqual({ data: edited, status: "pending" });
+      expect(cloud.get(manifestKey)).toBe(before);
+      expect(await restored.sync()).toBe("cloud");
+      expect(await createStationStorage(app, device()).load()).toEqual({ data: edited, status: "cloud" });
+    });
+
+  it("показывает конфликт после локальной правки без CloudStorage, но принимает новую копию без правок", async () => {
+    const cloud = new Map(), app = telegram(cloud), local = device(), reader = device();
+    const remote = createStationStorage(app, device());
+    await remote.load();
+    remote.saveLocal(station("800", 1));
+    expect(await remote.sync()).toBe("cloud");
+    for (const disk of [local, reader]) await createStationStorage(app, disk).load();
+
+    const limited = { ...app, CloudStorage: undefined };
+    const author = createStationStorage(limited, local);
+    await author.load();
+    await createStationStorage(limited, reader).load();
+    author.saveLocal(station("975", 2));
+    remote.saveLocal(station("1200", 3));
+    expect(await remote.sync()).toBe("cloud");
+    const before = cloud.get(manifestKey);
+    const restored = createStationStorage(app, local);
+    expect(await restored.load()).toEqual({ data: station("975", 2), status: "conflict" });
+    expect(await restored.sync()).toBe("conflict");
+    expect(cloud.get(manifestKey)).toBe(before);
+    expect(await createStationStorage(app, reader).load()).toEqual({ data: station("1200", 3), status: "cloud" });
+    expect(await restored.load({ useCloud: true })).toEqual({ data: station("1200", 3), status: "cloud" });
+  });
+
+  it("сохраняет правки старой версии без записи поверх облака с тем же номером копии", async () => {
+    const cloud = new Map(), app = telegram(cloud), local = device();
+    const remote = createStationStorage(app, device());
+    await remote.load();
+    remote.saveLocal(station("800", 1));
+    expect(await remote.sync()).toBe("cloud");
+    await createStationStorage(app, local).load();
+    const key = LEGACY_KEY + ":42";
+    const clean = JSON.parse(local.getItem(key));
+    // Older clients saved edits made without CloudStorage as already synced.
+    const edited = { ...clean.data, manualGram: "9,75", inv: { mint: { end: "42,5" } } };
+    local.setItem(key, JSON.stringify({ ...clean, data: edited }));
+    const first = createStationStorage(app, local);
+    const before = new Map(cloud);
+    expect(await first.load()).toEqual({ data: edited, status: "conflict" });
+    expect(await first.sync()).toBe("conflict");
+    expect(cloud).toEqual(before);
+
+    const reopened = createStationStorage(app, local);
+    expect(await reopened.load()).toEqual({ data: edited, status: "conflict" });
+    reopened.saveLocal({ ...edited, price: "1100" });
+    expect(await reopened.sync()).toBe("conflict");
+    expect(cloud).toEqual(before);
+    remote.saveLocal(station("1200", 3));
+    expect(await remote.sync()).toBe("cloud");
+    const newer = new Map(cloud);
+    expect(await reopened.sync()).toBe("conflict");
+    expect(cloud).toEqual(newer);
+    expect(await reopened.load({ useCloud: true })).toEqual({ data: station("1200", 3), status: "cloud" });
+    expect(await createStationStorage(app, local).load()).toEqual({ data: station("1200", 3), status: "cloud" });
+  });
+
   it("быстрый запуск берёт данные своего профиля и не мешает явно открыть копию Telegram", async () => {
     const cloud = new Map([[LEGACY_KEY, JSON.stringify(station("1100"))]]);
     const local = device({ [LEGACY_KEY + ":42"]: JSON.stringify({ data: station("850"), dirty: false }) });

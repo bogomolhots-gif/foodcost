@@ -184,7 +184,14 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       if (ownCommit) removeSnapshot(local.pendingCommit.previous);
       const lastWrite = ownCommit ? lastWriteOf(local.pendingCommit) : local?.lastWrite;
       const diverged = !useCloud && divergedFromOwnWrite(ref, lastWrite);
-      if (!useCloud && (local?.dirty || diverged) && JSON.stringify(local.data) !== JSON.stringify(data)) {
+      // An older WebView could mark a device-only edit as clean. Immutable
+      // snapshots with the same revision should match. If they do not, neither
+      // copy can win automatically. Drop the untrusted base so a normal sync
+      // cannot write over this or any later cloud revision.
+      const ambiguous = base && local?.known && local.base === base && local.dirty === false &&
+        !local.pendingCommit && local.data.profile?.consent && String(local.data.profile.tgId) === String(userId);
+      if (!useCloud && (local?.dirty || diverged || ambiguous) && JSON.stringify(local.data) !== JSON.stringify(data)) {
+        if (ambiguous) return accept({ ...local, base: null, dirty: true }, "conflict");
         if (!ownCommit && local.base !== base && (local.known || base)) return accept({ ...local, dirty: true }, "conflict");
         return accept({ ...local, base, known: true, lastWrite, pendingCommit: ownCommit ? null : local.pendingCommit }, pendingStatus(local.data));
       }
@@ -202,7 +209,9 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   function saveLocal(data) {
     if (!isCurrent() || !owned(data)) return "failed";
     readGeneration++;
-    draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud,
+    // A signed edit is not synced just because this WebView lacks CloudStorage.
+    // Keep it pending for a later launch that has the bridge available.
+    draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: signed,
       pendingCommit: draft?.pendingCommit, lastWrite: draft?.lastWrite };
     deviceSaved = persist(draft);
     status = deviceSaved ? (cloud ? "pending" : "device") : "failed";
