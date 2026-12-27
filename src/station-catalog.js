@@ -69,7 +69,11 @@ export async function fetchBowls(signal) {
       method: "GET", signal: controller.signal, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
     });
     if (!response.ok) throw new Error("Каталог чаш недоступен");
-    return readBowls(await response.json());
+    const payload = await response.json();
+    if (controller.signal.aborted) throw new DOMException("Запрос отменён", "AbortError");
+    const rows = readBowls(payload);
+    if (rows.length !== payload.length) throw new Error("Повреждённый каталог чаш");
+    return rows;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);

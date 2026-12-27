@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useState } from "react";
 import { computeMixQuote, nonnegativeDecimal } from "./calc.js";
 import { Finder, Notice, useCatalogPanel } from "./StationCatalog.jsx";
+import snapshot from "./bowl-snapshot.json";
 import {
   acceptsGrams, bowlShapes, capacityText, fetchBowls, findBowls, gramsText, initialGrams, readBowl, weighRecipe,
 } from "./station-catalog.js";
@@ -137,18 +138,18 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
   const [shape, setShape] = useState("");
   const [weight, setWeight] = useState("");
   const [page, setPage] = useState(12);
+  // Keep the opened specification independent of any later catalog refresh.
   const [model, setModel] = useState(null);
-  const [items, setItems] = useState([]);
+  const [items, setItems] = useState(snapshot);
   const [retry, setRetry] = useState(0);
-  const [busy, setBusy] = useState(true);
+  const [offline, setOffline] = useState(false);
   const panel = useCatalogPanel(model);
 
   useEffect(() => {
     const controller = new AbortController();
     fetchBowls(controller.signal)
       .then(rows => { if (!controller.signal.aborted) setItems(rows); })
-      .catch(() => { if (!controller.signal.aborted) setItems([]); })
-      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+      .catch(() => { if (!controller.signal.aborted) setOffline(true); });
     return () => controller.abort();
   }, [retry]);
 
@@ -160,10 +161,6 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
   return <div className="fc-pane" ref={panel}>
     {model ? <WeightForm model={model} preferred={weight || preferred} draft={draft} cost={cost}
       shelf={shelf} onAccept={onAccept} onBack={() => setModel(null)}/>
-    : busy ? <Notice>Загружаем чаши из Миксолога…</Notice>
-    : !items.length ? <Notice retry={() => { setBusy(true); setRetry(value => value + 1); }}>
-      Каталог чаш не загрузился. Введите вес вручную в расчёте или повторите поиск.
-    </Notice>
     : <>
       <Finder label="Поиск чаши" placeholder="Например, Облако или UPG" value={query} onChange={value => {
         setQuery(value); setPage(12);
@@ -171,7 +168,7 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
       <div className="fc-filters">
         <select aria-label="Форма чаши" value={shape} onChange={event => { setShape(event.target.value); setPage(12); }}>
           <option value="">Любая форма</option>
-          {Object.entries(bowlShapes).filter(([id]) => items.some(item => item.shape === id)).map(([id, title]) =>
+          {Object.entries(bowlShapes).filter(([id]) => id === shape || items.some(item => item.shape === id)).map(([id, title]) =>
             <option key={id} value={id}>{title}</option>)}
         </select>
         <input aria-label="Вместимость в граммах" placeholder="Вес, г" maxLength={6} inputMode="decimal"
@@ -180,7 +177,7 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
       {invalid ? <Notice>Введите вес в граммах с точностью до 0,1 г.</Notice>
       : !models.length ? <Notice>Нет подходящей чаши. Измените форму, вес или запрос.</Notice>
       : <>
-        <div className="fc-match"><small>Найдено {models.length}</small><small>Вес по спецификации</small></div>
+        <div className="fc-match"><small>Найдено {models.length}</small><small>{offline ? "Встроенный каталог" : "Вес по спецификации"}</small></div>
         <div className="fc-results">
           {models.slice(0, page).map(item => <button key={item.id} className="fc-variant" type="button"
             onClick={() => setModel(item)}>
@@ -197,6 +194,10 @@ export default function StationBowl({ preferred, selected, draft, cost, shelf, o
         </button>}
         <p className="fc-hint">Рисунки показывают форму. Фактический вес можно уточнить при выборе.</p>
       </>}
+      {offline && <button className="fc-more" type="button" onClick={() => {
+        setOffline(false);
+        setRetry(value => value + 1);
+      }}>Обновить каталог</button>}
     </>}
   </div>;
 }
