@@ -8,6 +8,7 @@ import { apiOrigin as origin } from "./food-api.js";
 import { DEFAULTS } from "./calc.js";
 
 const first = "/food/activity/first-cost";
+const calculation = "/food/activity/calculation";
 const interest = "/food/pilot/report-interest";
 const account = 46001;
 const other = 46002;
@@ -20,6 +21,7 @@ const telegram = vi.hoisted(() => {
 });
 
 let requestCost;
+let requestCalculation;
 let requestInterest;
 let interestedAccounts;
 const response = (result, ok = true) => ({ ok, json: async () => result });
@@ -69,6 +71,7 @@ beforeEach(() => {
   launch();
   interestedAccounts = new Set();
   requestCost = () => response({ ok: true });
+  requestCalculation = () => response({ ok: true });
   requestInterest = (id, options) => {
     if (options.method === "POST") {
       if (JSON.parse(options.body).interested) interestedAccounts.add(id);
@@ -81,6 +84,7 @@ beforeEach(() => {
     const id = JSON.parse(new URLSearchParams(options.headers["X-Telegram-Init-Data"]).get("user")).id;
     const path = new URL(url).pathname;
     if (path === first) return await requestCost();
+    if (path === calculation) return await requestCalculation();
     if (path === interest) return await requestInterest(id, options);
     if (path === "/food/activity") return response({ ok: true });
     throw new Error(`Unexpected Food Cost request: ${path}`);
@@ -116,6 +120,7 @@ it.each([
   click("Позже", guide);
   click("3 Расчёт");
   expect(requests(first)).toHaveLength(0);
+  expect(requests(calculation)).toHaveLength(0);
 });
 
 it("открывает рабочую ссылку даже при запуске из пилота", async () => {
@@ -165,6 +170,11 @@ it("считает оценённую полку только при перех�
   expect(requests(first)).toHaveLength(0);
   click("Далее: проверить расчёт");
   await waitFor(() => expect(requests(first)).toHaveLength(1));
+  click("Далее: собрать отчёт");
+  click("3 Расчёт");
+  click("2 Остатки");
+  click("Далее: проверить расчёт");
+  expect(requests(calculation)).toHaveLength(1);
 });
 
 it("не считает предварительную цену при недостающей оценке остатка", async () => {
@@ -176,6 +186,7 @@ it("не считает предварительную цену при недо�
   click("3 Расчёт");
   expect(screen.getByText(/Расчёт предварительный/)).toBeVisible();
   expect(requests(first)).toHaveLength(0);
+  expect(requests(calculation)).toHaveLength(0);
 });
 
 it("не считает калькуляцию с временной ценой при выбранном расчёте с полки", async () => {
@@ -184,6 +195,7 @@ it("не считает калькуляцию с временной ценой 
   edit(/Кладу в чашу/, "20");
   expect(screen.getByText(/Пока берём ручную цену/)).toBeVisible();
   expect(requests(first)).toHaveLength(0);
+  expect(requests(calculation)).toHaveLength(0);
 });
 
 it("считает микс после указания граммов для аромата с ценой", async () => {
@@ -195,6 +207,12 @@ it("считает микс после указания граммов для а
   change(/^Мята/, "20", within(screen.getByRole("region", { name: "Себестоимость микса" })));
   await waitFor(() => expect(requests(first)).toHaveLength(1));
   expect(screen.getByText("Один такой кальян")).toBeVisible();
+  expect(requests(calculation)).toHaveLength(0);
+  const grams = screen.getByLabelText(/^Мята/);
+  fireEvent.keyDown(grams, { key: "Enter" });
+  fireEvent.blur(grams);
+  click("Свернуть расчёт микса");
+  expect(requests(calculation)).toHaveLength(1);
 });
 
 it("досылает событие после сбоя только в аккаунте, который посчитал себестоимость", async () => {
@@ -317,4 +335,120 @@ it("изолирует заявки при смене аккаунта во вр
   await act(async () => finish());
   expect(pilot().getByRole("button", { name: "Подать заявку на тест" })).toBeEnabled();
   expect(pilot().queryByText("Заявка на тест принята.")).not.toBeInTheDocument();
+});
+
+it("одна завершённая правка отправляет один обезличенный ключ даже после Enter и blur", async () => {
+  saveStation();
+  await boot();
+  click("Понятно");
+  click("3 Расчёт");
+  edit(/Сколько стоит грамм/, "8,0");
+  edit(/Сколько стоит грамм/, "0");
+  edit(/Сколько стоит грамм/, "-7");
+  edit(/Сколько стоит грамм/, "8");
+  change(/Продаём за/, "991");
+  change(/Целевой food cost/, "28");
+  const price = screen.getByLabelText(/Сколько стоит грамм/);
+  const weight = screen.getByLabelText(/Кладу в чашу/);
+  for (const value of ["1", "12", "12,5"]) fireEvent.change(price, { target: { value } });
+  fireEvent.blur(price, { relatedTarget: weight });
+  fireEvent.change(weight, { target: { value: "25" } });
+  expect(requests(calculation)).toHaveLength(0);
+  fireEvent.keyDown(weight, { key: "Enter" });
+  fireEvent.blur(weight);
+  edit(/Кладу в чашу/, "25,00");
+  click("4 Отчёт");
+  click("3 Расчёт");
+  expect(requests(calculation, "POST")).toHaveLength(1);
+  const [, options] = requests(calculation)[0];
+  const body = JSON.parse(options.body);
+  expect(body).toEqual({ action: expect.stringMatching(/^[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}$/) });
+  expect(options).toMatchObject({ headers: { "X-Telegram-Init-Data": telegram.initData },
+    credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" });
+  edit(/Сколько стоит грамм/, "15");
+  expect(requests(first)).toHaveLength(1);
+  expect(requests(calculation)).toHaveLength(2);
+  expect(JSON.parse(requests(calculation)[1][1].body).action).not.toBe(body.action);
+});
+
+it("после сбоя повторяет исходный ключ только под тем же аккаунтом", async () => {
+  requestCalculation = () => response({ ok: false });
+  saveStation();
+  saveStation(other);
+  const app = await boot();
+  await act(async () => edit(/Сколько стоит грамм/, "11,23"));
+  const body = requests(calculation)[0][1].body;
+  const key = "foodcost:activity:calculation:v1:" + account + ":" + JSON.parse(body).action;
+  expect(localStorage.getItem(key)).toBe("pending");
+  launch(other);
+  app.rerender(<StrictMode><App /></StrictMode>);
+  await screen.findByRole("button", { name: "Профиль" });
+  window.dispatchEvent(new Event("online"));
+  expect(requests(calculation)).toHaveLength(1);
+
+  requestCalculation = () => response({ ok: true });
+  launch(account, "new-session");
+  app.rerender(<StrictMode><App /></StrictMode>);
+  await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
+  await act(async () => window.dispatchEvent(new Event("online")));
+  expect(requests(calculation)).toHaveLength(2);
+  expect(requests(calculation)[1][1].body).toBe(body);
+  expect(requests(calculation)[1][1].headers["X-Telegram-Init-Data"]).toBe(telegram.initData);
+});
+
+it("не переносит расчёт в новый Telegram-сеанс при смене аккаунта до завершения правки", async () => {
+  saveStation();
+  await boot();
+  change(/Сколько стоит грамм/, "17");
+  launch(other);
+  fireEvent.blur(screen.getByLabelText(/Сколько стоит грамм/));
+  expect(requests(calculation)).toHaveLength(0);
+});
+
+it("находит скрытую ошибку по бренду и аромату и возвращает фокус на нужный замер", async () => {
+  saveStation(account, {
+    arrivals: [
+      ...Array.from({ length: 60 }, (_, i) => ({ id: String(i), name: "Аромат " + i, brand: "Север", grams: "90", price: "750" })),
+      { id: "apple", name: "Яблоко зелёное", brand: "Юг", grams: "100", price: "880" },
+    ],
+  });
+  await boot();
+  click("2 Остатки");
+  change("Найти аромат или бренд", "Юг зеленое");
+  expect(screen.getAllByLabelText(/: осталось$/)).toHaveLength(1);
+  change("Яблоко зелёное: осталось", "110");
+  change("Найти аромат или бренд", "Север");
+  expect(screen.queryByLabelText("Яблоко зелёное: осталось")).toBeNull();
+  click("4 Отчёт");
+  click("Проверить остатки");
+  expect(screen.getByLabelText("Яблоко зелёное: осталось")).toHaveFocus();
+  change("Яблоко зелёное: осталось", "60");
+  click("Сбросить поиск · 1 из 61");
+  expect(screen.getAllByLabelText(/: осталось$/)).toHaveLength(50);
+  expect(requests(calculation)).toHaveLength(0);
+});
+
+it("не считает открытие отчёта с ранее загруженной полкой новым расчётом", async () => {
+  saveStation(account, { gramSource: "auto", arrivals: [{ id: "row", name: "Ягоды", grams: "80", price: "900" }] });
+  await boot();
+  click("Далее: собрать отчёт");
+  click("3 Расчёт");
+  click("3 Расчёт");
+  expect(requests(calculation)).toHaveLength(0);
+});
+
+it("не дублирует ещё не подтверждённое действие и не зависит от доступности локального хранилища", async () => {
+  saveStation();
+  await boot();
+  let resolve;
+  requestCalculation = () => new Promise(done => { resolve = done; });
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("storage disabled"); });
+  edit(/Сколько стоит грамм/, "11");
+  window.dispatchEvent(new Event("online"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(requests(calculation)).toHaveLength(1);
+  await act(async () => resolve(response({ ok: true })));
+  await act(async () => window.dispatchEvent(new Event("online")));
+  expect(requests(calculation)).toHaveLength(1);
+  verifyCost("328,5 ₽");
 });

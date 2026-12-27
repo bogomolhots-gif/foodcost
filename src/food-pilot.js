@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { foodLaunchData, requestFoodApi } from "./food-api.js";
 
 export function foodPilotLaunch(telegram) {
@@ -73,6 +73,81 @@ export function useFirstCost(launch) {
   }, [raw, deliver]);
 
   return () => { void deliver(true); };
+}
+
+// A delivery key contains no calculation or profile fields. One storage entry
+// per action also lets another tab acknowledge an earlier request safely.
+const actionPattern = /^[a-f0-9]{32}$/;
+function calculationId() {
+  try {
+    const crypto = globalThis.crypto;
+    if (crypto.randomUUID) return crypto.randomUUID().replaceAll("-", "");
+    // Older WebViews can have getRandomValues without randomUUID.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    return Array.from(bytes, value => value.toString(16).padStart(2, "0")).join("");
+  } catch { return null; }
+}
+
+export function useCalculationActivity(launch) {
+  const userId = launch?.userId;
+  const raw = launch?.raw;
+  const queue = useMemo(() => ({
+    prefix: `foodcost:activity:calculation:v1:${userId}:`, pending: new Set(), sending: new Set(),
+  }), [userId]);
+
+  const send = useCallback(async action => {
+    const session = userId && currentLaunch(userId);
+    if (!session || queue.sending.has(action)) return false;
+    queue.sending.add(action);
+    try {
+      const result = await requestFoodApi(session.raw, "activity/calculation", "POST", { action });
+      if (result?.ok !== true) return false;
+      queue.pending.delete(action);
+      try { window.localStorage.removeItem(queue.prefix + action); } catch { /* Optional storage. */ }
+      return true;
+    } catch { return false; }
+    finally { queue.sending.delete(action); }
+  }, [queue, userId]);
+
+  useEffect(() => {
+    if (!raw) return;
+    try {
+      const storage = window.localStorage;
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (!key?.startsWith(queue.prefix)) continue;
+        const action = key.slice(queue.prefix.length);
+        if (actionPattern.test(action) && storage.getItem(key) === "pending") queue.pending.add(action);
+      }
+    } catch { /* Only in-memory retries on this device. */ }
+    let active = true;
+    const retry = async () => {
+      if (document.hidden) return;
+      for (const action of queue.pending) {
+        if (!active) break;
+        if (!queue.sending.has(action) && !(await send(action))) break;
+      }
+    };
+    void retry();
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", retry);
+    return () => {
+      active = false;
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", retry);
+    };
+  }, [queue, raw, send]);
+
+  return () => {
+    if (!userId || !currentLaunch(userId)) return;
+    const action = calculationId();
+    if (!action || !actionPattern.test(action)) return;
+    queue.pending.add(action);
+    writeDelivery(queue.prefix + action, "pending");
+    void send(action);
+  };
 }
 
 export function useReportInterest(launch, open) {

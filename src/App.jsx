@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, computeMixQuote, DEFAULTS, invalidCostInputs } from "./calc.js";
+import { n, r2, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs } from "./calc.js";
 import { readBowl, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
@@ -20,7 +20,7 @@ import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierNa
 import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
   guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
 import { recordFoodActivity, useFoodReward } from "./food-reward.js";
-import { foodPilotLaunch, useFirstCost, useReportInterest } from "./food-pilot.js";
+import { foodPilotLaunch, useCalculationActivity, useFirstCost, useReportInterest } from "./food-pilot.js";
 import SalesPlan from "./SalesPlan.jsx";
 
 /* ══════════════════════════════════════════════════════════
@@ -52,8 +52,14 @@ const costComponents = ["tobacco", "coal", "bowls", "supplies"];
 const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1", supplier: "", purchaseDate: "" };
 
 /* ── формат ────────────────────────────────────────────── */
-const f = (v, d = 0) =>
-  (isFinite(v) ? v : 0).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
+// Inventory rows use the same few precisions hundreds of times per render.
+const rubleFormats = new Map();
+const f = (v, d = 0) => {
+  if (!rubleFormats.has(d)) rubleFormats.set(d, new Intl.NumberFormat("ru-RU", {
+    minimumFractionDigits: d, maximumFractionDigits: d,
+  }));
+  return rubleFormats.get(d).format(isFinite(v) ? v : 0);
+};
 const metricFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const weight = value => metricFormat.format(value);
 const plurality = new Intl.PluralRules("ru-RU");
@@ -592,7 +598,7 @@ function RecipeMenu({ entries, shelf, cost, onChange, onRemove }) {
   </Section>;
 }
 
-function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onArrival, onFind, onBowl, model, invalidCost }) {
+function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost }) {
   const [expanded, setExpanded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -608,10 +614,11 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
     </button>
   </Section>;
 
-  const quote = computeMixQuote(draft, shelf, cost);
+  const quote = priceMix(draft, cost);
   const selected = new Set(draft.map(line => line.key));
-  const available = shelf.rows.filter((row) => !selected.has(row.key));
   const choosing = !pasteOpen && (pickerOpen || draft.length === 0);
+  const available = choosing ? shelf.rows.filter(row => !selected.has(row.key)) : [];
+  const canAdd = !choosing && !pasteOpen && shelf.rows.some(row => !selected.has(row.key));
   const pastedRecipe = pasteOpen && pasted.trim() ? readMixRecipe(pasted, shelf.rows) : null;
   const terms = search.toLocaleLowerCase("ru").replaceAll("ё", "е").trim().split(/\s+/).filter(Boolean);
   const choices = choosing ? available.filter((row) => {
@@ -653,7 +660,7 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
         {shown < choices.length && <Tap onClick={() => setShown(n => n + 6)}>Показать ещё {Math.min(6, choices.length - shown)}</Tap>}
         {choices.length === 0 && <div className="empty">Ничего не найдено</div>}
       </>}
-      {!choosing && !pasteOpen && available.length > 0 && <Tap onClick={() => setPickerOpen(true)}>Добавить аромат</Tap>}
+      {canAdd && <Tap onClick={() => setPickerOpen(true)}>Добавить аромат</Tap>}
       {!pasteOpen && <CatalogButton title="Найти аромат в Миксологе" quiet
         note="Выберите линейку и укажите цену закупки" onClick={onFind} />}
       {shelf.rows.length === 0 && <Tap onClick={onArrival}>Добавить ароматы в приход</Tap>}
@@ -678,7 +685,7 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
         </>}
         <Tap disabled={!pastedRecipe || !!pastedRecipe.error || pastedRecipe.missing.length > 0} onClick={() => {
           const next = pastedRecipe.lines.map(({ key, label, grams }) => ({ key, label, grams }));
-          onChange(next);
+          onChange(next, null, true);
           setPickerOpen(false);
           closePaste();
         }}>{draft.length ? "Заменить состав" : "Перенести состав"}</Tap>
@@ -699,7 +706,7 @@ function MixQuote({ draft, shelf, cost, menu, onMenuAdd, onChange, onStock, onAr
           onSave={fields => { if (onMenuAdd(fields)) { setAddingToMenu(false); setMenuNotice("Чаша сохранена в меню"); } }} />
         : <Tap onClick={() => { setMenuNotice(""); setAddingToMenu(true); }}>Сохранить чашу в меню</Tap>)}
       {menuNotice && <div className="row" role="status">{menuNotice}</div>}
-      <Tap tone="sub" onClick={() => { setPickerOpen(false); setSearch(""); closePaste(); setAddingToMenu(false); setMenuNotice(""); setExpanded(false); }}>
+      <Tap tone="sub" onClick={() => { onFinish(); setPickerOpen(false); setSearch(""); closePaste(); setAddingToMenu(false); setMenuNotice(""); setExpanded(false); }}>
         Свернуть расчёт микса
       </Tap>
     </Section>
@@ -1012,10 +1019,13 @@ function FoodCostStation({ tg }) {
   const salesReward = useFoodReward(tg);
   const pilotLaunch = foodPilotLaunch(tg);
   const recordFirstCost = useFirstCost(pilotLaunch);
+  const recordCalculation = useCalculationActivity(pilotLaunch);
   const surfaceOpened = useRef(false);
   const store = useMemo(() => createStationStorage(tg), [tg]);
   const savedState = useRef(null);
   const costEdit = useRef(null);
+  const mixEdit = useRef(null);
+  const lastResult = useRef({});
   const adminBusy = useRef(false);
   const invoiceRead = useRef(0);
   const measurementRead = useRef(0);
@@ -1207,6 +1217,14 @@ function FoodCostStation({ tg }) {
   const supplierPrices = useMemo(() => collectSupplierPrices(d.supplierPrices, d.arrivals, d.invoices),
     [d.supplierPrices, d.arrivals, d.invoices]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
+  const priceMix = useMemo(() => {
+    // Index the shelf only on the first quote, then reuse it across keystrokes.
+    let products;
+    return (parts, cost) => {
+      products ??= new Map(shelf.rows.map(row => [row.key, row]));
+      return priceRecipe(parts, products, cost);
+    };
+  }, [shelf.rows]);
   const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
   const needsCostFix = costInputIssues.length > 0;
   const needsReportFix = needsCostFix || shelf.hasNegative;
@@ -1216,7 +1234,34 @@ function FoodCostStation({ tg }) {
     (station.gramSource !== "auto" ||
       (!cost.autoPriceFallback && !shelf.hasNegative && shelf.openingPricesMissing === 0));
 
-  useEffect(() => { costEdit.current = null; }, [tab, d.venueId]);
+  useEffect(() => {
+    costEdit.current = null;
+    mixEdit.current = null;
+  }, [tab, d.venueId]);
+  useEffect(() => { lastResult.current = {}; }, [d.venueId]);
+
+  // Compare the actual result in this mounted station only. Neither the
+  // ingredients nor these values are stored in the delivery queue or sent.
+  const complete = (kind, values) => {
+    const previous = lastResult.current[kind];
+    if (previous?.length === values.length && previous.every((value, i) => value === values[i])) return;
+    lastResult.current[kind] = values;
+    recordCalculation();
+  };
+  const completeStation = cost => {
+    if (shelf.hasNegative || cost.avgGram <= 0 || cost.gramsPerBowl <= 0 || !(n(d.hookahs) > 0)) return;
+    complete("station", [cost.avgGram, cost.gramsPerBowl, cost.coal, cost.bowls, cost.supplies]);
+  };
+  const completeMix = (parts, quote) => {
+    const before = mixEdit.current;
+    mixEdit.current = null;
+    if (!before || needsCostFix || shelf.hasNegative) return;
+    const result = quote ?? priceMix(parts, c);
+    if (!Number.isFinite(result.total) || result.total <= 0) return;
+    if (parts.length === before.length && result.lines.every((line, i) =>
+      line.key === before[i].key && line.weight === nonnegativeDecimal(before[i].grams))) return;
+    complete("mix", [result.extras, ...result.lines.flatMap(line => [line.key, line.weight, line.price])]);
+  };
 
   const updateCost = (patch, value) => {
     set(patch);
@@ -1225,21 +1270,32 @@ function FoodCostStation({ tg }) {
     costEdit.current.valid = nonnegativeDecimal(value) !== null;
   };
 
-  const commitCostEdit = () => {
+  const commitCostEdit = event => {
     const edit = costEdit.current;
+    const changed = edit?.valid && usableStationCost(d, c) &&
+      costComponents.some(key => c[key] !== edit.before[key] && c[key] !== exampleCost[key]);
+    if (changed) recordFirstCost();
+
+    // Tabbing through related fields is still one calculation. Enter and
+    // deliberate navigation commit the last valid result immediately.
+    const next = event?.relatedTarget;
+    if (next?.matches?.("input:not([readonly])") && event.currentTarget.contains(next)) return;
     costEdit.current = null;
-    if (edit?.valid && usableStationCost(d, c) &&
-      costComponents.some(key => c[key] !== edit.before[key] && c[key] !== exampleCost[key])) recordFirstCost();
+    if (changed) completeStation(c);
+    if (mixEdit.current && !next?.closest?.("#" + guideTargets.mix.id)) completeMix(d.mixQuote);
   };
 
-  const reviewShelfCost = (station, cost) => {
+  const reviewShelfCost = (station, cost, completed = true) => {
     if (pilotLaunch && station.gramSource === "auto" &&
-      nonnegativeDecimal(station.gramsPerBowl) > 0 && cost.avgGram > 0 && usableStationCost(station, cost)) recordFirstCost();
+      nonnegativeDecimal(station.gramsPerBowl) > 0 && cost.avgGram > 0 && usableStationCost(station, cost)) {
+      recordFirstCost();
+      if (completed) completeStation(cost);
+    }
   };
 
   const openCalculation = () => {
     commitCostEdit();
-    reviewShelfCost(d, c);
+    reviewShelfCost(d, c, tab === "inv" || tab === "stock");
     go("cost");
   };
 
@@ -1247,15 +1303,17 @@ function FoodCostStation({ tg }) {
     set({ gramSource });
     if (pilotLaunch && gramSource === "auto") {
       const next = { ...d, gramSource };
-      reviewShelfCost(next, computeCost(next, shelf));
+      reviewShelfCost(next, computeCost(next, shelf), gramSource !== d.gramSource);
     }
   };
 
-  const changeMix = (mixQuote, mixBowlModel = null) => {
+  const changeMix = (mixQuote, mixBowlModel = null, confirmed = false) => {
     set({ mixQuote, mixBowlModel });
     if (!pilotLaunch || needsCostFix) return;
-    const { total } = computeMixQuote(mixQuote, shelf, c);
-    if (Number.isFinite(total) && total > 0) recordFirstCost();
+    mixEdit.current ??= d.mixQuote;
+    const quote = priceMix(mixQuote, c);
+    if (Number.isFinite(quote.total) && quote.total > 0) recordFirstCost();
+    if (confirmed) completeMix(mixQuote, quote);
   };
 
   const stationModel = readBowl(d.bowlModel);
@@ -1265,14 +1323,17 @@ function FoodCostStation({ tg }) {
     if (!acceptsGrams(model, grams)) return;
     if (sheet === "mix-bowl") {
       if (!parts) return;
-      changeMix(parts, model);
+      changeMix(parts, model, true);
     } else {
       const patch = { gramsPerBowl: grams, bowlModel: model };
       set(patch);
       if (pilotLaunch && Number(grams) !== c.gramsPerBowl) {
         const next = { ...d, ...patch };
         const cost = computeCost(next, shelf);
-        if (usableStationCost(next, cost) && cost.tobacco > 0 && cost.tobacco !== exampleCost.tobacco) recordFirstCost();
+        if (usableStationCost(next, cost) && cost.tobacco > 0 && cost.tobacco !== exampleCost.tobacco) {
+          recordFirstCost();
+          completeStation(cost);
+        }
       }
     }
     setSheet(null);
@@ -1284,6 +1345,7 @@ function FoodCostStation({ tg }) {
     const previous = id ? menu.find(row => row.id === id) : null;
     const entry = menuRecipe({ ...fields, id: id ?? uniqueId(), parts: previous?.parts ?? d.mixQuote });
     if (!entry || (id && !previous) || menu.some(row => row.id !== id && menuNameKey(row.name) === menuNameKey(entry.name))) return false;
+    if (!previous) commitCostEdit();
     setD(current => {
       if (current.venueId !== d.venueId) return current;
       const rows = readMenuRecipes(current.menuRecipes);
@@ -1335,18 +1397,37 @@ function FoodCostStation({ tg }) {
   const canSaveReceipt = [draftGrams, draftPrice].every(value => Number.isFinite(value) && value > 0);
   const fingerprint = imp?.mapping?.file?.fingerprint;
   const duplicateInvoice = !!fingerprint && invoices.some(invoice => invoice.fingerprint === fingerprint);
-  const purchase = useMemo(() => shelf.rows.filter(row => row.toOrder >= 0.01)
-    .sort((a, b) => a.daysLeft - b.daysLeft), [shelf]);
+  const purchase = useMemo(() => tab === "inv" ? shelf.rows.filter(row => row.toOrder >= 0.01)
+    .sort((a, b) => a.daysLeft - b.daysLeft) : [], [tab, shelf.rows]);
   const purchaseCsv = useMemo(() => tab === "inv" ? purchasePlanCsv(purchase, shelf.purchaseDays) : "",
     [tab, purchase, shelf.purchaseDays]);
-  const consumption = useMemo(() => shelf.rows.filter(row => row.used > 0 && !row.invalidCount), [shelf]);
-  const query = shelfQuery.trim().toLocaleLowerCase("ru");
-  const inventoryOrder = useMemo(() => [...shelf.rows].sort((a, b) => a.label.localeCompare(b.label, "ru")), [shelf.rows]);
+  const consumption = useMemo(() => tab === "inv" ? shelf.rows.filter(row => row.used > 0 && !row.invalidCount) : [], [tab, shelf.rows]);
+  const query = shelf.rows.length > 8 ? receiptSearchText(shelfQuery.trim()) : "";
+  const inventoryOrder = useMemo(() => tab === "inv" ? [...shelf.rows].sort((a, b) => a.label.localeCompare(b.label, "ru")) : [], [tab, shelf.rows]);
   const measurementCsv = useMemo(() => tab === "inv" ? stockMeasurementCsv(inventoryOrder) : "", [tab, inventoryOrder]);
   const measurementPlan = useMemo(() => measurements?.grid ? previewMeasurements(measurements.grid, shelf.rows) : null,
     [measurements, shelf.rows]);
-  const inventoryRows = query ? inventoryOrder.filter((row) => row.label.toLocaleLowerCase("ru").includes(query) ||
-    row.brand.toLocaleLowerCase("ru").includes(query)) : inventoryOrder;
+  const inventoryRows = useMemo(() => {
+    if (!query) return inventoryOrder;
+    const terms = query.split(/\s+/);
+    const matches = [];
+    for (const row of inventoryOrder) {
+      const label = receiptSearchText([row.name, row.brand].join(" ").trim());
+      if (label === query) matches.unshift(row);
+      else if (terms.every(term => label.includes(term))) matches.push(row);
+    }
+    return matches;
+  }, [inventoryOrder, query]);
+  const firstProblem = shelf.hasNegative && shelf.rows.find(row => row.invalidCount);
+  const reviewProblem = () => {
+    if (!firstProblem) return;
+    // Search for the offending row instead of rendering an entire large
+    // inventory or scrolling to a hidden row on a later page.
+    setShelfQuery(shelf.rows.length > 8 ? [firstProblem.name, firstProblem.brand].join(" ").trim() : "");
+    setShelfLimit(STOCK_PAGE_SIZE);
+    setGuideTarget({ id: "food-inventory-problem" });
+    setTab("inv");
+  };
   const prev = (d.history || [])[0] || null;
   const costChanges = useMemo(() => compareCostPeriods(prev, c), [prev, c]);
   const dTotal = prev ? c.total - prev.total : 0;
@@ -1608,6 +1689,7 @@ function FoodCostStation({ tg }) {
 
   /* ── отчёт ── */
   const report = useMemo(() => {
+    if (tab !== "rep") return "";
     if (needsCostFix) return "Проверьте поля на вкладке «3 Расчёт». После исправления здесь появится готовый отчёт.";
     if (shelf.hasNegative) return "Исправьте отмеченные веса на вкладке «2 Остатки», чтобы подготовить отчёт.";
     const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
@@ -1635,9 +1717,10 @@ function FoodCostStation({ tg }) {
       `План месяца (${f(c.hookahs)} кальянов): бюджет ${f(c.monthTotal)} ₽` +
       (c.price > 0 ? ` · выручка ${f(c.monthRevenue)} ₽ · остаток после себестоимости ${f(c.monthProfit)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
-  }, [d, shelf, c, prev, costChanges, needsCostFix]);
+  }, [tab, d, shelf, c, prev, costChanges, needsCostFix]);
 
   const csv = useMemo(() => {
+    if (tab !== "rep") return "";
     const head = "Аромат;Бренд;Приход г;Приход ₽;Было г;Осталось г;Ушло г;Цена грамма ₽;Сумма ₽;Хватит дней";
     const dec = (x, k = Number.isInteger(x) ? 0 : 2) => f(x, k).replace(/\s/g, "");
     const lines = shelf.rows.map((r) => [
@@ -1647,12 +1730,13 @@ function FoodCostStation({ tg }) {
       r.daysLeft === null ? "" : dec(r.daysLeft, 0),
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
-  }, [shelf]);
+  }, [tab, shelf]);
 
   const pendingReportsHref = useMemo(() => d.queue?.length
     ? "data:text/csv;charset=utf-8," + encodeURIComponent(queuedReportsCsv(d.queue)) : "", [d.queue]);
 
   const historyCsv = useMemo(() => {
+    if (tab !== "rep") return "";
     const head = "Дата;Дней;Себестоимость ₽;Табак ₽;Уголь ₽;Чаши ₽;Расходники ₽;Цена ₽;Food cost %;Маржа ₽;Цена грамма ₽;Норма г;Факт закладка г;Реализация г;Реализация ₽;Остаток г;Остаток ₽";
     const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
     const lines = [...(d.history || [])].reverse().map((h) => [
@@ -1663,7 +1747,7 @@ function FoodCostStation({ tg }) {
       dec(h.usedG), dec(h.usedRub), dec(h.stockG), dec(h.stockRub),
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
-  }, [d.history]);
+  }, [tab, d.history]);
 
   const payload = useMemo(() => ({
     type: "report",
@@ -1920,7 +2004,7 @@ function FoodCostStation({ tg }) {
         <div className="segctl">
           {TABS.map(([k, t]) => (
             <button key={k} data-on={tab === k ? "1" : "0"}
-              aria-current={tab === k ? "step" : undefined} onClick={k === "cost" ? openCalculation : () => go(k)}>{t}</button>
+              aria-current={tab === k ? "step" : undefined} onClick={k === "cost" ? openCalculation : () => { commitCostEdit(); go(k); }}>{t}</button>
           ))}
         </div>
       </header>
@@ -2264,6 +2348,10 @@ function FoodCostStation({ tg }) {
                 <>
                   {shelf.rows.length > 8 && <Text label="Найти аромат или бренд" value={shelfQuery}
                     onChange={(value) => { setShelfQuery(value); setShelfLimit(STOCK_PAGE_SIZE); }} placeholder="Название" />}
+                  {query && <Tap tone="sub" onClick={() => { setShelfQuery(""); setShelfLimit(STOCK_PAGE_SIZE); }}>
+                    Сбросить поиск · {inventoryRows.length} из {shelf.rows.length}
+                  </Tap>}
+                  {firstProblem && <Tap onClick={reviewProblem}>Перейти к ошибке в остатках</Tap>}
                   <div className="row heads"><span className="lb">Аромат</span>
                     <span className="pair"><em>было</em><em>осталось</em></span></div>
                   {!inventoryRows.length && <div className="empty">По этому запросу ничего не найдено.</div>}
@@ -2290,9 +2378,11 @@ function FoodCostStation({ tg }) {
                       </span>
                       <span className="pair">
                         <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: было`}
+                          id={r === firstProblem && r.invalidStart ? "food-inventory-problem" : undefined}
                           aria-invalid={r.invalidStart || undefined} value={r.startValue}
                           onChange={(e) => updateInventory(r, { start: e.target.value })} />
                         <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: осталось`}
+                          id={r === firstProblem && !r.invalidStart ? "food-inventory-problem" : undefined}
                           aria-invalid={r.invalidEnd || undefined} value={r.endValue}
                           onChange={(e) => updateInventory(r, { end: e.target.value })} />
                       </span>
@@ -2441,6 +2531,7 @@ function FoodCostStation({ tg }) {
             </Section>
 
             <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
+              priceMix={priceMix} onFinish={commitCostEdit}
               onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
               model={mixModel} invalidCost={needsCostFix}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
@@ -2565,7 +2656,7 @@ function FoodCostStation({ tg }) {
             </Section>
             <SalesPlan key={d.venueId} id={guideTargets.sales.id} reward={salesReward} cost={needsCostFix ? null : c.total}
               menuPrice={c.price} example={!d.seenDemo} />
-            <button className="cta go" onClick={() => { commitCostEdit(); reviewShelfCost(d, c); go("rep"); }}>Далее: собрать отчёт</button>
+            <button className="cta go" onClick={() => { commitCostEdit(); reviewShelfCost(d, c, false); go("rep"); }}>Далее: собрать отчёт</button>
           </>
         )}
 
@@ -2575,7 +2666,7 @@ function FoodCostStation({ tg }) {
             <Step num="4" title="Отчитайтесь" text="Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу." />
 
             <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
-            {shelf.hasNegative && <InventoryInputNotice onEdit={() => go("inv")} />}
+            {shelf.hasNegative && <InventoryInputNotice onEdit={reviewProblem} />}
             {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
 
             <Section id={guideTargets.report.id} title="Текст для управляющего">
@@ -2961,6 +3052,7 @@ const CSS = `
 .box { width:70px; background:var(--fill); border:0; border-radius:9px; padding:9px 10px;
   text-align:right; font-size:17px; outline:none; color:var(--label); }
 .box:focus { box-shadow:inset 0 0 0 2px var(--blue); }
+#food-inventory-problem { scroll-margin-top:calc(164px + var(--food-safe-top, 0px)); }
 .grow { flex:1; min-width:0; background:none; border:0; outline:none; font-size:17px; padding:2px 0; }
 
 .tap { color:var(--blue); font-size:17px; cursor:pointer; text-decoration:none; font-weight:500; }
