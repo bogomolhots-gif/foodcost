@@ -59,6 +59,36 @@ function freezeSecondManifestRead(app) {
 }
 
 describe("сохранение склада", () => {
+  it("быстрый запуск берёт данные своего профиля и не мешает явно открыть копию Telegram", async () => {
+    const cloud = new Map([[LEGACY_KEY, JSON.stringify(station("1100"))]]);
+    const local = device({ [LEGACY_KEY + ":42"]: JSON.stringify({ data: station("850"), dirty: false }) });
+    const store = createStationStorage(telegram(cloud), local);
+    expect(await store.load({ preferDevice: true })).toMatchObject({ status: "cached", data: { price: "850" } });
+    const other = createStationStorage(telegram(new Map(), { userId: 43 }), local);
+    expect((await other.load({ preferDevice: true })).data).toBeNull();
+    expect(await store.load({ preferDevice: true, useCloud: true })).toMatchObject({ status: "cloud", data: { price: "1100" } });
+  });
+
+  it("не подменяет локальную копию поздним ответом Telegram после ввода", async () => {
+    const cloud = new Map(), app = telegram(cloud), local = device();
+    const store = createStationStorage(app, local);
+    await store.load();
+    store.saveLocal(station("900"));
+    expect(await store.sync()).toBe("cloud");
+    const get = app.CloudStorage.getItems;
+    const pending = new Promise(resolve => {
+      app.CloudStorage.getItems = (keys, done) => resolve(() => get(keys, done));
+    });
+    const reading = store.load();
+    const resume = await pending;
+    store.saveLocal(station("999,50"));
+    resume();
+    expect(await reading).toMatchObject({ superseded: true, data: { price: "999,50" } });
+    expect(JSON.parse(local.getItem(LEGACY_KEY + ":42")).data.price).toBe("999,50");
+    expect(await store.sync()).toBe("cloud");
+    expect((await createStationStorage(telegram(cloud), device()).load()).data.price).toBe("999,50");
+  });
+
   it("читает прежний браузерный ключ и сохраняет туда новые данные", async () => {
     const local = device({ [LEGACY_KEY]: JSON.stringify(station("950", 0, null)) });
     const store = createStationStorage(null, local);

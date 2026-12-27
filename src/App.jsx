@@ -1167,7 +1167,7 @@ function FoodCostStation({ tg }) {
   useEffect(() => {
     let active = true;
     (async () => {
-      const loaded = await store.load();
+      const loaded = await store.load({ preferDevice: navigator.onLine === false });
       if (!active) return;
       const next = { ...DEFAULTS, ...loaded.data };
       savedState.current = next;
@@ -1807,6 +1807,7 @@ function FoodCostStation({ tg }) {
       if (!(await ask("Открыть копию Telegram вместо расчётов на этом устройстве? Свои расчёты можно сначала скачать." + reports))) return;
     }
     const loaded = await store.load({ useCloud });
+    if (loaded.superseded) return;
     if (loaded.status !== "unavailable") {
       const next = { ...DEFAULTS, ...loaded.data };
       if (useCloud || next.venueId !== d.venueId) clearVenueView();

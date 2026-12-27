@@ -91,9 +91,32 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  delete telegram.CloudStorage;
   window.history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("открывает расчёт без ожидания сети и сохраняет дробные правки во время повторной загрузки", async () => {
+  const online = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+  const getItem = vi.fn();
+  telegram.CloudStorage = { getItem, setItem: vi.fn() };
+  saveStation(account, { seenDemo: true });
+  await boot();
+  expect(getItem).not.toHaveBeenCalled();
+
+  online.mockReturnValue(true);
+  click("Повторить");
+  expect(getItem).toHaveBeenCalledTimes(1);
+  change(/Сколько стоит грамм/, "9,75");
+  change(/Кладу в чашу/, "20,5");
+  await act(async () => getItem.mock.calls[0][1]("OFFLINE"));
+  click("2 Остатки");
+  click("3 Расчёт");
+  expect(screen.getByLabelText(/Сколько стоит грамм/)).toHaveValue("9,75");
+  expect(screen.getByLabelText(/Кладу в чашу/)).toHaveValue("20,5");
+  expect(JSON.parse(localStorage.getItem(`foodcost:station:v3:${account}`)).data)
+    .toMatchObject({ manualGram: "9,75", gramsPerBowl: "20,5" });
 });
 
 it.each([

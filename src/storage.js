@@ -77,6 +77,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     ? telegram.CloudStorage : null;
   const deviceKey = signed ? `${LEGACY_KEY}:${userId}` : LEGACY_KEY;
   let draft;
+  let localEdit = 0;
   let deviceSaved = false;
   let status = "device";
   let queue = Promise.resolve();
@@ -131,7 +132,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     return { data: record?.data ?? null, status };
   }
 
-  async function load({ useCloud = false } = {}) {
+  async function load({ useCloud = false, preferDevice = false } = {}) {
     const stored = readDevice(deviceKey);
     if (!signed) return { data: stored, status: "device" };
 
@@ -140,8 +141,17 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       ? { data: legacy, dirty: true, base: null, known: false } : null;
 
     if (!cloud) return accept(local, "device");
+    const cached = () => accept(local, local ? (local.dirty ? pendingStatus(local.data) : "cached") : "unavailable");
+    if (preferDevice && !useCloud && local?.data?.profile?.consent &&
+      String(local.data.profile.tgId) === String(userId)) return cached();
+
+    // A Telegram retry can finish after the next keystroke. Never let it
+    // replace the new draft, persist an old snapshot or cancel its pending sync.
+    const atStart = localEdit;
+    const superseded = () => ({ data: draft?.data ?? null, status, superseded: true });
     try {
       let ref = await manifest();
+      if (localEdit !== atStart) return superseded();
       let data;
       try { data = await readSnapshot(ref); }
       catch (error) {
@@ -150,6 +160,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
         ref = current;
         data = await readSnapshot(ref);
       }
+      if (localEdit !== atStart) return superseded();
       const base = ref?.revision ?? null;
       const ownCommit = !useCloud && sameRef(local?.pendingCommit?.ref, ref);
       if (ownCommit) removeSnapshot(local.pendingCommit.previous);
@@ -164,12 +175,14 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       if (local && !useCloud) return accept({ ...local, base, known: true, dirty: true }, pendingStatus(local.data));
       return accept({ data: null, base, known: true, dirty: false }, "cloud");
     } catch {
+      if (localEdit !== atStart) return superseded();
       if (useCloud) return { data: null, status: "unavailable" };
-      return accept(local, local ? (local.dirty ? pendingStatus(local.data) : "cached") : "unavailable");
+      return cached();
     }
   }
 
   function saveLocal(data) {
+    localEdit++;
     draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud,
       pendingCommit: draft?.pendingCommit, lastWrite: draft?.lastWrite };
     deviceSaved = persist(draft);
