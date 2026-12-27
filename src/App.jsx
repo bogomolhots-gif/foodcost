@@ -1815,12 +1815,18 @@ function FoodCostStation({ tg }) {
       setD(next);
     }
     setStorageStatus(loaded.status);
+    return loaded;
   };
 
   const retryStorage = async () => {
     if (storageStatus === "cached" || storageStatus === "unavailable") {
-      await reloadStation();
-      return;
+      const loaded = await reloadStation();
+      // An empty cloud can leave the local copy pending. Finish this explicit
+      // retry only for the same Telegram session and its own confirmed profile.
+      const owner = loaded?.data?.profile;
+      if (loaded?.status !== "pending" || !owner?.consent || !pilotLaunch ||
+        String(owner.tgId) !== String(pilotLaunch.userId) ||
+        foodPilotLaunch(currentTelegram())?.raw !== pilotLaunch.raw) return;
     }
     setStorageStatus("saving");
     setStorageStatus(await store.sync());

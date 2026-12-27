@@ -119,6 +119,60 @@ it("открывает расчёт без ожидания сети и сохр
     .toMatchObject({ manualGram: "9,75", gramsPerBowl: "20,5" });
 });
 
+it("одним повтором создаёт недостающую копию Telegram после возврата сети без события online", async () => {
+  const online = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+  const cloud = new Map();
+  const getItem = vi.fn((key, done) => done(null, cloud.get(key) ?? null));
+  const setItem = vi.fn((key, value, done) => { cloud.set(key, value); done(null, true); });
+  telegram.CloudStorage = { getItem, setItem };
+  saveStation(account, { seenDemo: true, manualGram: "9,75", gramsPerBowl: "20,5" });
+  await boot();
+  expect(getItem).not.toHaveBeenCalled();
+  expect(setItem).not.toHaveBeenCalled();
+
+  online.mockReturnValue(true);
+  click("Повторить");
+  await waitFor(() => expect(cloud.has("foodcost_station_v4")).toBe(true));
+  const { revision, count } = JSON.parse(cloud.get("foodcost_station_v4"));
+  const parts = Array.from({ length: count }, (_, i) => cloud.get(`foodcost_station_v4_${revision}_${i}`));
+  expect(JSON.parse(parts.join(""))).toMatchObject({
+    manualGram: "9,75", gramsPerBowl: "20,5", profile: { tgId: account },
+  });
+  expect(setItem).toHaveBeenCalledTimes(count + 1);
+  expect(screen.queryByText(/ждёт синхронизации/)).not.toBeInTheDocument();
+  expect(requests(calculation)).toHaveLength(0);
+});
+
+it("при повторе не перезаписывает появившуюся на другом устройстве версию", async () => {
+  const online = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+  let manifests = 0;
+  const getItem = (key, done) => done(null, key === "foodcost_station_v4" && ++manifests > 1
+    ? JSON.stringify({ revision: "other", count: 1 }) : null);
+  const setItem = vi.fn();
+  telegram.CloudStorage = { getItem, setItem };
+  saveStation();
+  await boot();
+
+  online.mockReturnValue(true);
+  click("Повторить");
+  expect(await screen.findByText(/Есть две версии расчётов/)).toBeVisible();
+  expect(setItem).not.toHaveBeenCalled();
+});
+
+it("при повторе после смены сеанса не отправляет предыдущий профиль в Telegram", async () => {
+  const online = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+  const getItem = vi.fn((key, done) => { launch(other); done(null, null); });
+  const setItem = vi.fn();
+  telegram.CloudStorage = { getItem, setItem };
+  saveStation();
+  await boot();
+
+  online.mockReturnValue(true);
+  await act(async () => click("Повторить"));
+  expect(getItem).toHaveBeenCalled();
+  expect(setItem).not.toHaveBeenCalled();
+});
+
 it.each([
   ["/?startapp=pilot", ""],
   ["/", "pilot"],
