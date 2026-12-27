@@ -111,3 +111,16 @@ it("после обрыва сети обновляет справочник п�
   await screen.findByText("New");
   expect(screen.getByLabelText("Поиск чаши")).toHaveValue("облако");
 });
+
+it.each(["станция", "микс"])("согласует копейки в предпросмотре с итогом после выбора веса · %s", mode => {
+  delayedCatalog();
+  const cost = { avgGram: 4.75, coal: 56, bowls: 7.5, supplies: 1, total: 124.35 };
+  const draft = mode === "микс" ? [{ key: "a", label: "Лайм", grams: "12,6" }] : null;
+  const shelf = { rows: [{ key: "a", name: "Лайм", hasPrice: true, startG: 0, perG: 4.75 }] };
+  const { container } = render(<StationBowl preferred="12,6" cost={cost} draft={draft} shelf={shelf} />);
+  click(/Basic Phunnel S/);
+  write("Вес на одну чашу", "12,7");
+  // 12.7 × 4.75 + 64.5 = 124.825. The current station shows 124.35.
+  expect.soft(container.querySelector(".fc-preview b")).toHaveTextContent("124,83 ₽");
+  expect(container.querySelector(".fc-preview small")).toHaveTextContent("+0,48 ₽ к текущей");
+});

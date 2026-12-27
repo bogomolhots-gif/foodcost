@@ -349,7 +349,7 @@ function ReportQueue({ entries, currentVenue, downloading, busy, onRetry }) {
     const date = Number.isNaN(moment.getTime()) ? "" : moment.toLocaleString("ru-RU", {
       day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
     });
-    const cost = Number.isFinite(entry.total) ? `${f(entry.total, 1)} ₽` : "";
+    const cost = Number.isFinite(entry.total) ? `${money(entry.total, 1)} ₽` : "";
     return [String(i), [entry.venue || "Заведение", date, cost].filter(Boolean).join(" · ")];
   });
   return <>
@@ -449,10 +449,10 @@ function SupplierComparison({ prices, shelfRows }) {
 
 /* ── динамика ──────────────────────────────────────────── */
 const METRICS = [
-  ["total", "Себестоимость", "₽", 1],
+  ["total", "Себестоимость", "₽", 2],
   ["fc", "Food cost", "%", 1],
-  ["usedG", "Реализация", "г", 0],
-  ["factGrams", "Закладка", "г", 1],
+  ["usedG", "Реализация", "г", 2],
+  ["factGrams", "Закладка", "г", 2],
 ];
 
 const shortDate = (iso) =>
@@ -524,15 +524,18 @@ function CostExample() {
   const [open, setOpen] = useState(false);
   const [example, setExample] = useState({ manualGram: DEFAULTS.manualGram, gramsPerBowl: DEFAULTS.gramsPerBowl, price: DEFAULTS.price });
   const change = (key, value) => setExample(previous => ({ ...previous, [key]: value }));
-  const cost = computeCost({ ...DEFAULTS, ...example }, computeShelf(DEFAULTS));
+  const input = { ...DEFAULTS, ...example };
+  const cost = computeCost(input, computeShelf(DEFAULTS));
+  const issues = invalidCostInputs(input, cost);
   return (
     <Section title={open ? "Пример расчёта" : undefined}>
       {open ? <>
-        <Stat label="Себестоимость примера" value={`${f(cost.total, 1)} ₽`} strong />
+        <Stat label="Себестоимость примера" value={issues.length ? "—" : `${money(cost.total, 1)} ₽`} strong />
         <Field label="Цена грамма в примере" unit="₽" value={example.manualGram} onChange={value => change("manualGram", value)} />
         <Field label="Закладка в примере" unit="г" value={example.gramsPerBowl} onChange={value => change("gramsPerBowl", value)} />
         <Field label="Цена меню в примере" unit="₽" value={example.price} onChange={value => change("price", value)} />
-        <Stat label="Food cost в примере" value={cost.price > 0 ? `${f(cost.fc, 1)}%` : "—"} />
+        {issues.length > 0 && <div className="row alert" role="alert">Проверьте поля примера · {issues.join(" · ")}</div>}
+        <Stat label="Food cost в примере" value={!issues.length && cost.price > 0 ? `${f(cost.fc, 1)}%` : "—"} />
         <Tap onClick={() => setOpen(false)}>Свернуть пример</Tap>
       </> : <Tap onClick={() => setOpen(true)}>Попробовать расчёт</Tap>}
     </Section>
@@ -1742,7 +1745,7 @@ function FoodCostStation({ tg, current }) {
     if (needsCostFix) return "Проверьте поля на вкладке «3 Расчёт». После исправления здесь появится готовый отчёт.";
     if (shelf.hasNegative) return "Исправьте отмеченные веса на вкладке «2 Остатки», чтобы подготовить отчёт.";
     const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
-      .map((r, i) => `${i + 1}. ${r.label} — ${f(r.used)} г / ${f(r.usedRub)} ₽`).join("\n");
+      .map((r, i) => `${i + 1}. ${r.label} — ${weight(r.used)} г / ${money(r.usedRub)} ₽`).join("\n");
     return [
       `FOOD COST · период ${f(n(d.days))} дн.`,
       d.profile ? `${d.profile.venue} · ${d.profile.role} · ${d.profile.name}` : ``,
@@ -1754,10 +1757,10 @@ function FoodCostStation({ tg, current }) {
       `Цена грамма: ${money(c.avgGram, 2)} ₽ · в чашу ${weight(c.gramsPerBowl)} г`,
       c.price > 0 ? `Цена ${money(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${money(c.margin, 1)} ₽` : `Цена не задана`,
       ``,
-      shelf.anyCounted ? `Реализация: ${f(shelf.usedG)} г / ${f(shelf.usedRub)} ₽` : `Инвентаризация не проведена`,
-      shelf.anyCounted ? `Остаток полки: ${f(shelf.stockG)} г / ${f(shelf.stockRub)} ₽` : ``,
+      shelf.anyCounted ? `Реализация: ${weight(shelf.usedG)} г / ${money(shelf.usedRub)} ₽` : `Инвентаризация не проведена`,
+      shelf.anyCounted ? `Остаток полки: ${weight(shelf.stockG)} г / ${money(shelf.stockRub)} ₽` : ``,
       c.factGrams > 0
-        ? `Факт. закладка: ${f(c.factGrams, 1)} г при норме ${weight(c.gramsPerBowl)} г (${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г → ${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽ за период)`
+        ? `Факт. закладка: ${f(c.factGrams, 1)} г при норме ${weight(c.gramsPerBowl)} г (${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г → ${c.deltaRub >= 0 ? "+" : ""}${money(c.deltaRub)} ₽ за период)`
         : ``,
       prev ? `\nПрошлый период: ${money(prev.total, 1)} ₽ · food cost ${f(prev.fc, 1)}% → сейчас ${money(c.total, 1)} ₽ · ${f(c.fc, 1)}%` : ``,
       costChanges?.changes.length ? `Разница по статьям · ${costChanges.changes.map(row => `${row.label} ${rubleChange(row.delta)}`).join(" · ")}` : ``,
@@ -1775,7 +1778,7 @@ function FoodCostStation({ tg, current }) {
     const lines = shelf.rows.map((r) => [
       invoiceCsvText(r.name), invoiceCsvText(r.brand), dec(r.inG), dec(r.inRub), r.invalidStart ? "" : dec(r.startG),
       r.counted && !r.invalidCount ? dec(r.endG) : "", r.counted && !r.invalidCount ? dec(r.used) : "", r.hasPrice ? dec(r.perG, 2) : "",
-      r.counted && !r.invalidCount && r.hasPrice ? dec(r.usedRub) : "",
+      r.counted && !r.invalidCount && r.hasPrice ? dec(r2(r.usedRub)) : "",
       r.daysLeft === null ? "" : dec(r.daysLeft, 0),
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
@@ -2334,7 +2337,7 @@ function FoodCostStation({ tg, current }) {
                   {arrivalShelfRows.length > arrivalShelfLimit && <Tap onClick={() => setArrivalShelfLimit(current => current + SUMMARY_PAGE_SIZE)}>
                     Ещё {aromas(Math.min(SUMMARY_PAGE_SIZE, arrivalShelfRows.length - arrivalShelfLimit))} на полке
                   </Tap>}
-                  <Stat label="Всего на полке" value={`${weight(shelf.stockG)} г · ${weight(shelf.stockRub)} ₽`} />
+                  <Stat label="Всего на полке" value={`${weight(shelf.stockG)} г · ${weight(r2(shelf.stockRub))} ₽`} />
                   <Stat label="Средний грамм по складу" note="вся сумма закупки ÷ все граммы"
                     value={`${f(shelf.avgStock, 2)} ₽`} strong />
                 </>
@@ -2376,7 +2379,7 @@ function FoodCostStation({ tg, current }) {
                 {receiptRows.length > receiptLimit && <Tap onClick={() => setReceiptLimit(limit => limit + RECEIPT_PAGE_SIZE)}>
                   Ещё {Math.min(RECEIPT_PAGE_SIZE, receiptRows.length - receiptLimit)} поставок
                 </Tap>}
-                <Stat label="Всего закуплено" value={`${f(shelf.inG)} г · ${f(shelf.inRub)} ₽`} strong />
+                <Stat label="Всего закуплено" value={`${weight(shelf.inG)} г · ${money(shelf.inRub)} ₽`} strong />
               </Section>
             )}
             <button className="cta go" onClick={() => go("inv")}>Далее: пересчитать полку</button>
@@ -2471,7 +2474,7 @@ function FoodCostStation({ tg, current }) {
                   {consumption.slice(0, usageLimit).map((r) => (
                     <div className="row bar" key={r.key}>
                       <div className="bar-top"><span>{r.label}</span>
-                        <span className="out">{weight(r.used)} г · {weight(r.usedRub)} ₽</span></div>
+                        <span className="out">{weight(r.used)} г · {weight(r2(r.usedRub))} ₽</span></div>
                       <div className="track">
                         <i style={{ width: `${shelf.usedG > 0 ? (r.used / shelf.usedG) * 100 : 0}%` }} /></div>
                     </div>
@@ -2481,7 +2484,7 @@ function FoodCostStation({ tg, current }) {
                   </Tap>}
                   <Stat label="Всего ушло табака" value={`${weight(shelf.usedG)} г`} />
                   <Stat label="В деньгах" note={shelf.pricedUsedG < shelf.usedG ? "Сумма по позициям с известной или оценочной ценой" : undefined}
-                    value={shelf.pricedUsedG > 0 ? `${f(shelf.usedRub)} ₽` : "—"} />
+                    value={shelf.pricedUsedG > 0 ? `${money(shelf.usedRub)} ₽` : "—"} />
                   <Stat label="Грамм по реализации" note="По учтённой стоимости и весу"
                     value={shelf.pricedUsedG > 0 ? `${f(shelf.avgSold, 2)} ₽` : "—"} strong />
                 </Section>
@@ -2492,18 +2495,18 @@ function FoodCostStation({ tg, current }) {
                     : "Введите количество кальянов по кассе — покажу, сколько граммов уходит на один кальян на самом деле."}>
                   <Field label="Кальянов продано за период" hint="по кассе" unit="шт" value={d.factHookahs}
                     placeholder="0" onChange={(v) => set({ factHookahs: v })} />
-                  <Stat label="Табака хватило бы на" note={`${f(shelf.usedG)} г ÷ ${weight(c.gramsPerBowl)} г`}
+                  <Stat label="Табака хватило бы на" note={`${weight(shelf.usedG)} г ÷ ${weight(c.gramsPerBowl)} г`}
                     value={`${f(c.hookahsByTobacco)} чаш`} />
                   {c.factGrams > 0 && (
                     <>
-                      <Stat label="Реально кладёте" note={`${f(shelf.usedG)} г ÷ ${f(c.factHookahs)} кальянов`}
+                      <Stat label="Реально кладёте" note={`${weight(shelf.usedG)} г ÷ ${f(c.factHookahs)} кальянов`}
                         value={`${f(c.factGrams, 1)} г`} tone={Math.abs(c.deltaG) > 1 ? "warn" : "ok"} />
                       <Stat label={`Норма — ${weight(c.gramsPerBowl)} г, разница`}
                         value={`${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г`}
                         tone={c.deltaG > 0 ? "warn" : "ok"} />
                       <Stat label="За период это" note="разница × кальяны × цена грамма" strong
                         tone={c.deltaRub > 0 ? "warn" : "ok"}
-                        value={`${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽`} />
+                        value={`${c.deltaRub >= 0 ? "+" : ""}${money(c.deltaRub)} ₽`} />
                     </>
                   )}
                 </Section>
@@ -2532,7 +2535,7 @@ function FoodCostStation({ tg, current }) {
                   {purchase.length ? <>
                     <Stat label={shelf.purchaseQuoteMissing ? "Бюджет по известным ценам" : "Ориентир бюджета"}
                       note={shelf.purchaseQuoteMissing ? `Без цены у ${shelf.purchaseQuoteMissing} позиций` : undefined}
-                      value={shelf.purchaseQuoteMissing === purchase.length ? "—" : `${f(shelf.purchaseRub)} ₽`} strong />
+                      value={shelf.purchaseQuoteMissing === purchase.length ? "—" : `${money(shelf.purchaseRub)} ₽`} strong />
                     <Tap onClick={() => copy(`Заказ на ${f(shelf.purchaseDays)} дн.\n${purchase
                       .map(row => `${mixFlavorLabel(row)} — ${row.orderPacks === null ? `${weight(row.orderG)} г`
                         : `${f(row.orderPacks)} × ${weight(row.latest.packG)} г (${weight(row.orderG)} г)`}`).join("\n")}`,

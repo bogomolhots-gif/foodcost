@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from "react";
-import { computeMixQuote, nonnegativeDecimal } from "./calc.js";
+import { computeMixQuote, nonnegativeDecimal, r2 } from "./calc.js";
 import { Finder, Notice, useCatalogPanel } from "./StationCatalog.jsx";
 import snapshot from "./bowl-snapshot.json";
 import {
@@ -76,7 +76,7 @@ function WeightForm({ model, preferred, cost, draft, shelf, onAccept, onBack }) 
   const total = ok && cost && (draft ? (parts ? computeMixQuote(parts, shelf, cost).total : null) :
     cost.avgGram * value + cost.coal + cost.bowls + cost.supplies);
   const previous = cost && (draft ? computeMixQuote(draft, shelf, cost).total : cost.total);
-  const delta = Number.isFinite(previous) && Number.isFinite(total) ? total - previous : null;
+  const delta = Number.isFinite(previous) && Number.isFinite(total) ? r2(total) - r2(previous) : null;
   const range = [model.min, initialGrams(model), model.max];
   const submit = ok && (!draft || parts);
   const step = by => setText(String(Math.round(value * 10 + by) / 10).replace(".", ","));
@@ -122,7 +122,7 @@ function WeightForm({ model, preferred, cost, draft, shelf, onAccept, onBack }) 
     {Number.isFinite(total) && <div className="fc-preview" aria-live="polite">
       <span>{draft ? "Себестоимость микса" : "Себестоимость чаши"}
         {delta !== null && Math.abs(delta) >= .005 && <small>{delta > 0 ? "+" : "−"}{rubles.format(Math.abs(delta))} ₽ к текущей</small>}</span>
-      <b>{rubles.format(total)} ₽</b>
+      <b>{rubles.format(r2(total))} ₽</b>
     </div>}
     <button type="submit" className="fc-submit" disabled={!submit}>
       {draft ? "Пересчитать микс" : "Установить вес"}{ok && " · " + gramsText(value)}

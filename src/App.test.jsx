@@ -1322,3 +1322,125 @@ it("копейки округляются один раз для всего ме
   // 3 × 150.635 = 451.905. Rounding each serving first would give 451.92.
   expect(text).toContain("бюджет 451,91 ₽ · выручка 2 700,21 ₽ · остаток после себестоимости 2 248,30 ₽");
 });
+
+describe("дробные суммы в примере и на станции", () => {
+  const change = (label, value) => fireEvent.change(fieldByLabel(label), { target: { value } });
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  const shown = label => screen.getByText(label).closest(".row").querySelector(".out").textContent;
+  const csv = name => decodeURIComponent(screen.getByRole("link", { name }).getAttribute("href"));
+
+  it.each([["5,01", "501", "132,14"], ["0,01", "1", "64,64"]])(
+    "показывает одну сумму при цене %s в примере, расчёте и восстановленном миксе", async (manualGram, price, total) => {
+      const first = render(<App />);
+      fireEvent.click(await screen.findByRole("button", { name: "Попробовать расчёт" }));
+      change("Цена грамма в примере", manualGram);
+      change("Закладка в примере", "13,5");
+      change("Цена меню в примере", "900,07");
+      const example = shown("Себестоимость примера");
+      const percentage = shown("Food cost в примере");
+      expect(localStorage.getItem(KEY)).toBeNull();
+      first.unmount();
+
+      seed({ manualGram, gramsPerBowl: "13,5", price: "900,07",
+        arrivals: [{ id: "one", name: "Лайм", grams: "100", price }] });
+      const station = await boot();
+      click("3 Расчёт");
+      expect(shown("Один кальян стоит")).toBe(total + " ₽");
+      expect(shown("Food cost").replace(" ", "")).toBe(percentage);
+      click("Себестоимость микса");
+      fireEvent.change(screen.getByLabelText("Поиск аромата для микса"), { target: { value: "Лайм" } });
+      click("Добавить Лайм");
+      change("Лайм", "13,5");
+      station.unmount();
+
+      await boot();
+      click("3 Расчёт");
+      click("Себестоимость микса");
+      expect(fieldByLabel("Лайм")).toHaveValue("13,5");
+      expect(shown("Один такой кальян")).toBe(total + " ₽");
+      click("4 Отчёт");
+      expect(document.querySelector("textarea.ta").value).toContain("Себестоимость кальяна: " + total + " ₽");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(example).toBe(total + " ₽");
+    });
+
+  it("сверяет ошибочный ввод с запятой с проверками основного расчёта", async () => {
+    const first = render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Попробовать расчёт" }));
+    change("Цена грамма в примере", "5,01,2");
+    expect.soft(shown("Себестоимость примера")).toBe("—");
+    expect.soft(shown("Food cost в примере")).toBe("—");
+    change("Цена грамма в примере", "5,01");
+    expect.soft(shown("Себестоимость примера")).toBe("184,74 ₽");
+    first.unmount();
+    seed({ manualGram: "5,01,2" });
+    const { container } = await boot();
+    expect(container.querySelector(".big")).toHaveTextContent("—");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("показывает маленькие суммы прихода, остатка и закупки без округления до нуля", async () => {
+    seed({ arrivals: [{ id: "a", name: "Лайм", grams: "1,5", price: "0,03" }],
+      inv: { Лайм: { end: "0,5" } }, gramsPerBowl: "1,5", manualGram: "0,02", factHookahs: "1" });
+    const { container } = await boot();
+    click("1 Приход");
+    expect.soft(shown("Всего закуплено")).toBe("1,5 г · 0,03 ₽");
+    click("2 Остатки");
+    expect.soft(shown("В деньгах")).toBe("0,02 ₽");
+    expect.soft(shown("Ориентир бюджета")).toBe("0,01 ₽");
+    expect.soft(shown("За период это")).toBe("-0,01 ₽");
+    click("4 Отчёт");
+    const report = container.querySelector("textarea.ta").value;
+    expect.soft(report).toContain("Реализация: 1 г / 0,02 ₽");
+    expect.soft(report).toContain("Остаток полки: 0,5 г / 0,01 ₽");
+    expect.soft(report).toContain("-0,01 ₽ за период");
+    expect(csv("Скачать таблицу CSV")).toContain(";0,50;1;0,02;0,02;");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("сверяет разницу в копейку в динамике и очереди с их CSV", async () => {
+    const history = [0.02, 0.01].map((total, i) => ({ total, id: "period" + i, days: 1,
+      closedAt: new Date(Date.UTC(2026, 11, 12 - i)).toISOString() }));
+    seed({ history, queue: history.map(h => ({ type: "report", requestId: h.id, venue: "Зал", ts: h.closedAt, total: h.total })) });
+    const { container } = await boot();
+    click("4 Отчёт");
+    expect(csv("Скачать историю CSV")).toContain(";0,02;");
+    expect(csv("Скачать очередь CSV")).toContain(";0,02;");
+    expect.soft(container.querySelector(".chart-hd")).toHaveTextContent("0,02 ₽+0,01 ₽ к прошлому");
+    const queue = screen.getByRole("combobox", { name: /Выбрать отчёт/ });
+    expect([...queue.options].map(option => option.textContent.split(" · ").at(-1))).toEqual(["0,02 ₽", "0,01 ₽"]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("показывает стоимость расхода в копейках в остатках, отчёте и таблице", async () => {
+    seed({ days: "1", purchaseDays: "1", arrivals: [{ id: "a", name: "Лайм", grams: "20", price: "100,20" }],
+      inv: { Лайм: { end: "6,5" } } });
+    const { container } = await boot();
+    click("2 Остатки");
+    expect.soft(shown("В деньгах")).toBe("67,64 ₽");
+    expect.soft(container.querySelector(".bar-top .out")).toHaveTextContent("13,5 г · 67,64 ₽");
+    expect.soft(shown("Ориентир бюджета")).toBe("35,07 ₽");
+    expect(csv("Скачать закупку CSV")).toContain(";35,07;");
+    click("4 Отчёт");
+    const report = container.querySelector("textarea.ta").value;
+    expect.soft(report).toContain("Реализация: 13,5 г / 67,64 ₽");
+    expect.soft(report).toContain("Лайм — 13,5 г / 67,64 ₽");
+    expect.soft(csv("Скачать таблицу CSV")).toContain(";13,50;5,01;67,64;");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+it("графики сохраняют сотые грамма реализации и закладки из истории", async () => {
+  seed({ history: [{ id: "two", closedAt: "2026-03-02", usedG: 99.99, factGrams: 13.51 },
+    { id: "one", closedAt: "2026-03-01", usedG: 100, factGrams: 13.50 }] });
+  const { container } = await boot();
+  fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+  const chart = label => {
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    return container.querySelector(".chart-hd");
+  };
+  expect.soft(chart("Реализация")).toHaveTextContent("99,99 г−0,01 г к прошлому");
+  expect.soft(chart("Закладка")).toHaveTextContent("13,51 г+0,01 г к прошлому");
+  const history = decodeURIComponent(screen.getByRole("link", { name: "Скачать историю CSV" }).getAttribute("href"));
+  expect(history).toContain(";13,51;99,99;");
+});
