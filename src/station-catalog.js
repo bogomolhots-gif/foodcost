@@ -1,7 +1,7 @@
 import { nonnegativeDecimal, receiptFlavor } from "./calc.js";
 import { requestFoodApi } from "./food-api.js";
 
-export const bowlCatalogUrl = "https://tbf-miniapp-karen-djin.waw0.amvera.dev/food-bowls.json";
+export const bowlCatalogUrl = "https://bogomolhots-gif.github.io/tbf-app/food-bowls.json";
 export const bowlShapes = {
   phunnel: "Фанел", turkish: "Турка", killer: "Киллер", egyptian: "Египетская",
   vortex: "Вортекс", alien: "Элиен", classic: "Классическая", hybrid: "Гибрид", other: "Особая",

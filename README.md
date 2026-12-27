@@ -67,6 +67,10 @@ git push -u origin main
 
 В репозитории: **Settings → Pages → Source → GitHub Actions**. Workflow уже лежит в `.github/workflows/deploy.yml` — каждый пуш в `main` пересобирает и выкладывает.
 
+Для переключения Food Cost на другой сервер задайте переменную репозитория GitHub Actions `VITE_TBF_API_ORIGIN`, например `https://api.example.org`, и запустите Deploy to GitHub Pages. Укажите только HTTPS-адрес сервера без пути и завершающего слеша. Если оставить переменную пустой и заново запустить сборку, приложение вернётся на `https://tbf-api-karen-djin.waw0.amvera.tech`. API должен обслуживать маршруты `/food/` и разрешать запросы со страницы Food Cost.
+
+Каталог чаш обновляется отдельно из [публичного файла ТБФ](https://bogomolhots-gif.github.io/tbf-app/food-bowls.json). Локальная копия остаётся доступной без сети.
+
 Для кнопки «Поддержать Food Cost» добавьте в переменные репозитория GitHub Actions `FOODCOST_ADSGRAM_INTERSTITIAL_BLOCK_ID` с ID блока Interstitial для @tbf_foodcost_bot. Допустимы точное числовое значение или скопированный из AdsGram ID с префиксом `int-`. Сборка передаёт его через `VITE_FOODCOST_ADSGRAM_INTERSTITIAL_BLOCK_ID`. Кнопка появляется в Telegram после сборки с этим значением, а SDK загружается по нажатию.
 
 Адреса получатся такие:

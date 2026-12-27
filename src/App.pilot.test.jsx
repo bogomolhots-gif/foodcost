@@ -4,9 +4,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import App from "./App.jsx";
+import { apiOrigin as origin } from "./food-api.js";
 import { DEFAULTS } from "./calc.js";
 
-const origin = "https://tbf-api-karen-djin.waw0.amvera.dev";
 const first = "/food/activity/first-cost";
 const interest = "/food/pilot/report-interest";
 const account = 46001;

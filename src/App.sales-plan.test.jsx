@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import App from "./App.jsx";
+import { apiOrigin as origin } from "./food-api.js";
 import { DEFAULTS } from "./calc.js";
 
 const { telegram, initData } = vi.hoisted(() => {
@@ -14,7 +15,6 @@ const { telegram, initData } = vi.hoisted(() => {
   return { telegram, initData: raw };
 });
 
-const origin = "https://tbf-api-karen-djin.waw0.amvera.dev";
 const key = "foodcost:station:v3";
 const sdk = 'script[src="https://sad.adsgram.ai/js/sad.min.js"]';
 const profile = { consent: true, venue: "Проверочная станция", name: "Мастер", phone: "+79000000000" };
