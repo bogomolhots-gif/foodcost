@@ -82,3 +82,15 @@ it("does not deliver an expired write if a health reply precedes the suspended t
     clock.mockRestore();
   }
 });
+
+it("never resends the old catalog signature after an account switch during recovery", async () => {
+  const request = await setup(async url => {
+    if (url.startsWith(backup)) window.Telegram.WebApp.initData = "next-session";
+    if (url.endsWith("/health")) return healthy();
+    throw new TypeError("disconnected");
+  });
+  const query = "catalog/flavors?q=test";
+  await expect(request(signed, query)).rejects.toMatchObject({ name: "AbortError" });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([main + "/health", main + "/food/" + query, backup + "/health"]);
+  expect(fetch.mock.calls[2][1].headers).toBeUndefined();
+});

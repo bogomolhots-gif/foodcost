@@ -1,6 +1,6 @@
 import { hasTelegramLaunch } from "./telegram-surface.js";
 import { defaultApiOrigin } from "./food-origin.js";
-import { tbfRoute } from "./tbf-route.js";
+import { PRODUCTION_ORIGIN, tbfRoute } from "./tbf-route.js";
 
 export const apiOrigin = import.meta.env?.VITE_TBF_API_ORIGIN || defaultApiOrigin;
 const route = tbfRoute(apiOrigin);
@@ -28,7 +28,20 @@ export async function requestFoodApi(initData, path, method = "GET", body, signa
     const active = globalThis.window?.Telegram?.WebApp;
     return active ? active.initData === initData : !bridge;
   };
-  if (signal?.aborted || !sameLaunch()) throw new DOMException("Aborted", "AbortError");
+  const started = Date.now();
+  // Only a read-only catalog page can be retried. Never repeat an activity,
+  // purchase or reward after an ambiguous response.
+  const catalog = apiOrigin === PRODUCTION_ORIGIN && method === "GET" && body === undefined &&
+    path.startsWith("catalog/flavors?");
+  const request = { initData, path, method, body, signal, sameLaunch, started };
+  return send(request, catalog);
+}
+
+async function send(request, canRetry) {
+  const { initData, path, method, body, signal, sameLaunch, started } = request;
+  const remaining = () => 6000 - (Date.now() - started);
+  const expired = () => { const ms = remaining(); return ms <= 0 || ms > 6000; };
+  if (signal?.aborted || !sameLaunch() || expired()) throw new DOMException("Aborted", "AbortError");
   const controller = new AbortController();
   const headers = { "X-Telegram-Init-Data": initData };
   const options = { method, headers, credentials: "omit", cache: "no-store", redirect: "error",
@@ -48,32 +61,37 @@ export async function requestFoodApi(initData, path, method = "GET", body, signa
     controller.abort();
   };
   signal?.addEventListener("abort", cancel, { once: true });
-  const started = Date.now();
-  const timeoutMs = 6000;
-  const timer = setTimeout(cancel, timeoutMs);
+  let timer = setTimeout(cancel, remaining());
   let origin, response;
   try {
     const choice = route.choose();
     const selected = typeof choice === "string" ? choice : await wait(choice);
     // A suspended WebView may finish /health before running its overdue timer.
-    const elapsed = Date.now() - started;
-    if (elapsed < 0 || elapsed >= timeoutMs) throw new DOMException("Aborted", "AbortError");
+    if (expired()) throw new DOMException("Aborted", "AbortError");
     origin = selected;
     // A superseded search must not send its signed request after the probes finish.
     if (controller.signal.aborted || !sameLaunch()) throw new DOMException("Aborted", "AbortError");
+    // Reserve room for one fresh route only when the first handshake was fast.
+    // Both attempts, including the body readers, share the same 6 s deadline.
+    if (canRetry && remaining() >= 3500) {
+      clearTimeout(timer);
+      timer = setTimeout(cancel, 2600);
+    }
     response = await wait(fetch(`${origin}/food/${path}`, options));
     if (!sameLaunch()) throw new DOMException("Aborted", "AbortError");
     if (!response.ok) throw Object.assign(new Error("Food Cost API is unavailable"), { status: response.status });
     const data = await wait(response.json());
-    if (controller.signal.aborted || !sameLaunch()) throw new DOMException("Aborted", "AbortError");
+    if (controller.signal.aborted || !sameLaunch() || expired()) throw new DOMException("Aborted", "AbortError");
     return data;
   } catch (error) {
-    // A write may already have succeeded. Only reconsider the route for
-    // the next request, preserving it on cancellation or malformed JSON.
-    const streamLost = response?.ok && (controller.signal.aborted ||
-      ["TypeError", "NetworkError", "AbortError"].includes(error?.name));
-    if (origin && !signal?.aborted && sameLaunch() && (!response || streamLost || [502, 504].includes(response.status))) {
+    const disconnected = controller.signal.aborted ||
+      ["TypeError", "NetworkError", "AbortError"].includes(error?.name);
+    const gateway = [502, 504].includes(response?.status);
+    if (origin && !signal?.aborted && sameLaunch() && (!response || (response.ok && disconnected) || gateway)) {
       route.failed(origin);
+      if (canRetry && (disconnected || gateway) && remaining() >= 400 && !expired()) {
+        return send(request, false);
+      }
     }
     throw error;
   } finally {

@@ -193,3 +193,56 @@ it("leaves all other configured origins untouched without a health check", async
   expect(urls()).toEqual([origin + "/food/" + path]);
   await promise;
 });
+
+it.each(["disconnect", "headers", "body", 502, 504])("recovers a catalog read after %s without another tap", async kind => {
+  vi.useFakeTimers();
+  const stall = () => new Promise(() => {});
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return response(healthy);
+    if (url.startsWith(backup)) return response({ items: ["pear"] });
+    if (kind === "headers") return stall();
+    if (kind === "body") return { ...response(), json: stall };
+    if (kind === "disconnect") throw new TypeError("disconnected");
+    return response({}, kind);
+  });
+  const result = expect(request(signed, path)).resolves.toEqual({ items: ["pear"] });
+  await vi.advanceTimersByTimeAsync(3500);
+  await result;
+  expect(urls()).toEqual([main + "/health", main + "/food/" + path, backup + "/health", backup + "/food/" + path]);
+  expect(fetch.mock.calls[2][1].headers).toBeUndefined();
+  expect(fetch.mock.calls[3][1].headers["X-Telegram-Init-Data"]).toBe(signed);
+  expect(fetch.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+});
+
+it.each([400, 401, 403, 429, 503])("does not repeat a catalog query after HTTP %i", async status => {
+  const request = await setup(async url => url.endsWith("/health") ? response(healthy) : response({}, status));
+  await expect(request(signed, path)).rejects.toMatchObject({ status });
+  expect(urls()).toEqual([main + "/health", main + "/food/" + path]);
+});
+
+it("keeps the original 6s limit even when both catalog responses stall after their headers", async () => {
+  vi.useFakeTimers();
+  const request = await setup(async url => url.endsWith("/health") ? response(healthy) :
+    { ...response(), json: () => new Promise(() => {}) });
+  const rejected = vi.fn();
+  const result = request(signed, path).catch(rejected);
+  await vi.advanceTimersByTimeAsync(5999);
+  expect(rejected).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  await result;
+  expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ name: "AbortError" }));
+  expect(urls()).toEqual([main + "/health", main + "/food/" + path, backup + "/health", backup + "/food/" + path]);
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  expect(fetch.mock.calls[3][1].signal.aborted).toBe(true);
+});
+
+it("drops a superseded catalog query while the reserve is being checked", async () => {
+  const controller = new AbortController();
+  const request = await setup(async url => {
+    if (url.startsWith(backup)) controller.abort();
+    if (url.endsWith("/health")) return response(healthy);
+    throw new TypeError("disconnected");
+  });
+  await expect(request(signed, path, "GET", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  expect(urls()).toEqual([main + "/health", main + "/food/" + path, backup + "/health"]);
+});

@@ -137,3 +137,18 @@ it("обновляет вес только после подтверждения
   click(/Установить вес · 20,6 г/);
   expect(onAccept).toHaveBeenCalledWith(model, "20.6", null);
 });
+
+it("восстанавливает поиск после разрыва без второго нажатия и сохраняет текст", async () => {
+  const requests = stubFoodFetch(vi.fn().mockRejectedValueOnce(new TypeError("disconnected"))
+    .mockResolvedValueOnce(success(result)));
+  open();
+  write("Поиск по Миксологу", "Космо");
+  await screen.findByText("Cosmo Flower");
+  expect(screen.getByLabelText("Поиск по Миксологу")).toHaveValue("Космо");
+  expect(screen.queryByText(/Не удалось загрузить ароматы/)).toBeNull();
+  expect(requests).toHaveBeenCalledTimes(2);
+  const [first, second] = requests.mock.calls.map(([url]) => new URL(url));
+  expect(first.origin).not.toBe(second.origin);
+  expect(second.search).toBe(first.search);
+  expect(requests.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+});
