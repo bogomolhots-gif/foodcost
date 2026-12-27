@@ -1,8 +1,8 @@
 import { expect, onTestFinished, vi } from "vitest";
 import { apiOrigin } from "./food-api.js";
-import { PRODUCTION_ORIGIN, RESERVE_ORIGIN } from "./tbf-route.js";
+import { PRODUCTION_ORIGIN, RESERVE_ORIGIN, PRIMARY_IP_ORIGIN } from "./tbf-route.js";
 
-const allowed = apiOrigin === PRODUCTION_ORIGIN ? [apiOrigin, RESERVE_ORIGIN] : [apiOrigin];
+const allowed = apiOrigin === PRODUCTION_ORIGIN ? [apiOrigin, RESERVE_ORIGIN, PRIMARY_IP_ORIGIN] : [apiOrigin];
 export function foodRequests(path, method) {
   return fetch.mock.calls.filter(([url, options]) =>
     allowed.some(origin => url === origin + path) && (!method || options.method === method));
@@ -15,7 +15,7 @@ export function stubFoodFetch(handler) {
   const requests = vi.fn(handler);
   const probes = [];
   vi.stubGlobal("fetch", vi.fn((url, options) => {
-    if (url !== PRODUCTION_ORIGIN + "/health" && url !== RESERVE_ORIGIN + "/health") {
+    if (url !== PRODUCTION_ORIGIN + "/health" && url !== RESERVE_ORIGIN + "/health" && url !== PRIMARY_IP_ORIGIN + "/health") {
       return requests(url, options);
     }
     probes.push(options);

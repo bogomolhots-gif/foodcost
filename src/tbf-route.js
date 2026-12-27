@@ -1,7 +1,8 @@
-// Both origins terminate at the same TBF API and database. Do not select
+// All three origins terminate at the same TBF API on two IPs. Do not select
 // destinations from a URL parameter, storage, a redirect or a server reply.
 export const PRODUCTION_ORIGIN = "https://v3340365.hosted-by-vdsina.ru";
 export const RESERVE_ORIGIN = "https://89.110.88.164";
+export const PRIMARY_IP_ORIGIN = "https://212.193.10.108";
 
 // A cold mobile handshake can outlast the first 2.2 s access attempt.
 // The next reader shares the probes, within the original login deadline.
@@ -24,17 +25,22 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
       const control = new AbortController();
       let done = false;
       let startedSecond = false;
+      let startedIP = false;
       let misses = 0;
       // A broken session request can coexist with a fast /health response.
       // Give its peer a head start on recovery. A hard error starts both immediately.
       const delay = recovering ? Math.max(waitMs, Math.min(750, limitMs / 2)) : waitMs;
       const fallback = setTimeout(startSecond, delay);
+      // DNS can send the domain and the standby to the same IP. Only if both
+      // are slow or unreachable, try the other address without a DNS lookup.
+      const byIP = setTimeout(startIP, 1250);
       const cutoff = setTimeout(() => finish(""), limitMs);
 
       function finish(origin) {
         if (done) return;
         done = true;
         clearTimeout(fallback);
+        clearTimeout(byIP);
         clearTimeout(cutoff);
         control.abort();
         chosen = origin || primary;
@@ -47,6 +53,11 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         if (done || startedSecond) return;
         startedSecond = true;
         void check(second);
+      }
+      function startIP() {
+        if (done || startedIP) return;
+        startedIP = true;
+        void check(PRIMARY_IP_ORIGIN);
       }
       async function check(origin) {
         try {
@@ -63,7 +74,8 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
           }
         } catch { /* No request details go into telemetry or logs. */ }
         if (done) return;
-        if (++misses === 2) finish("");
+        if (++misses === 3) finish("");
+        else if (misses === 2) startIP();
         else startSecond();
       }
       void check(first);

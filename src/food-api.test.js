@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { PRODUCTION_ORIGIN as main, RESERVE_ORIGIN as backup } from "./tbf-route.js";
+import { PRODUCTION_ORIGIN as main, RESERVE_ORIGIN as backup, PRIMARY_IP_ORIGIN as ip } from "./tbf-route.js";
 
 const signed = "synthetic-webapp";
 const path = "catalog/flavors?q=synthetic";
@@ -183,7 +183,7 @@ it("never sends credentials to a standby whose health was not confirmed", async 
     return response();
   });
   await request(signed, path);
-  expect(urls()).toEqual([main + "/health", backup + "/health", main + "/food/" + path]);
+  expect(urls()).toEqual([main + "/health", backup + "/health", ip + "/health", main + "/food/" + path]);
 });
 
 it("leaves all other configured origins untouched without a health check", async () => {
@@ -245,4 +245,28 @@ it("drops a superseded catalog query while the reserve is being checked", async 
   });
   await expect(request(signed, path, "GET", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   expect(urls()).toEqual([main + "/health", main + "/food/" + path, backup + "/health"]);
+});
+
+it("sends a calculation only once after the primary IP wins a delayed probe", async () => {
+  vi.useFakeTimers();
+  const request = await setup(async url => {
+    if (url === ip + "/health") return response(healthy);
+    if (url.endsWith("/health")) return new Promise(() => {});
+    return response();
+  });
+  const action = "0".repeat(32);
+  const saving = request(signed, "activity/calculation", "POST", { action });
+  await vi.advanceTimersByTimeAsync(1249);
+  expect(urls()).toEqual([main + "/health", backup + "/health"]);
+  await vi.advanceTimersByTimeAsync(1);
+  await saving;
+  expect(urls()).toEqual([main + "/health", backup + "/health", ip + "/health", ip + "/food/activity/calculation"]);
+  for (const [, options] of fetch.mock.calls.slice(0, 3)) {
+    expect(options.headers).toBeUndefined();
+    expect(options.body).toBeUndefined();
+    expect(options.credentials).toBe("omit");
+  }
+  expect(fetch.mock.calls[3][1]).toMatchObject({
+    method: "POST", headers: { "X-Telegram-Init-Data": signed }, body: JSON.stringify({ action })
+  });
 });
