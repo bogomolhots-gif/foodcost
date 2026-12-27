@@ -1,4 +1,5 @@
-export const defaultApiOrigin = "https://tbf-api-karen-djin.waw0.amvera.tech";
+import { PRODUCTION_ORIGIN as defaultApiOrigin } from "./tbf-route.js";
+export { defaultApiOrigin };
 
 // Missing GitHub Actions variables are passed as an empty string. Reject a
 // malformed override before publishing any HTML or building a signed URL.

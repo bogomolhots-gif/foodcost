@@ -21,7 +21,14 @@ export async function requestFoodApi(initData, path, method = "GET", body, signa
   if (typeof path !== "string" || !/^[a-z0-9-]+(?:\/[a-z0-9-]+)*(?:\?[^#\\\s]*)?$/u.test(path)) {
     throw new Error("Invalid Food Cost API path");
   }
-  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  // Telegram can reuse a suspended WebView with a different account. Never
+  // send queued credentials or publish an old response into the new launch.
+  const bridge = globalThis.window?.Telegram?.WebApp;
+  const sameLaunch = () => {
+    const active = globalThis.window?.Telegram?.WebApp;
+    return active ? active.initData === initData : !bridge;
+  };
+  if (signal?.aborted || !sameLaunch()) throw new DOMException("Aborted", "AbortError");
   const controller = new AbortController();
   const headers = { "X-Telegram-Init-Data": initData };
   const options = { method, headers, credentials: "omit", cache: "no-store", redirect: "error",
@@ -41,22 +48,31 @@ export async function requestFoodApi(initData, path, method = "GET", body, signa
     controller.abort();
   };
   signal?.addEventListener("abort", cancel, { once: true });
-  const timer = setTimeout(cancel, 6000);
+  const started = Date.now();
+  const timeoutMs = 6000;
+  const timer = setTimeout(cancel, timeoutMs);
   let origin, response;
   try {
     const choice = route.choose();
-    origin = typeof choice === "string" ? choice : await wait(choice);
+    const selected = typeof choice === "string" ? choice : await wait(choice);
+    // A suspended WebView may finish /health before running its overdue timer.
+    const elapsed = Date.now() - started;
+    if (elapsed < 0 || elapsed >= timeoutMs) throw new DOMException("Aborted", "AbortError");
+    origin = selected;
     // A superseded search must not send its signed request after the probes finish.
-    if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+    if (controller.signal.aborted || !sameLaunch()) throw new DOMException("Aborted", "AbortError");
     response = await wait(fetch(`${origin}/food/${path}`, options));
+    if (!sameLaunch()) throw new DOMException("Aborted", "AbortError");
     if (!response.ok) throw Object.assign(new Error("Food Cost API is unavailable"), { status: response.status });
-    return await wait(response.json());
+    const data = await wait(response.json());
+    if (controller.signal.aborted || !sameLaunch()) throw new DOMException("Aborted", "AbortError");
+    return data;
   } catch (error) {
     // A write may already have succeeded. Only reconsider the route for
     // the next request, preserving it on cancellation or malformed JSON.
     const streamLost = response?.ok && (controller.signal.aborted ||
       ["TypeError", "NetworkError", "AbortError"].includes(error?.name));
-    if (origin && !signal?.aborted && (!response || streamLost || [502, 504].includes(response.status))) {
+    if (origin && !signal?.aborted && sameLaunch() && (!response || streamLost || [502, 504].includes(response.status))) {
       route.failed(origin);
     }
     throw error;

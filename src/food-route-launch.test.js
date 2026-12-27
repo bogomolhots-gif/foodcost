@@ -1,0 +1,84 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { PRODUCTION_ORIGIN as main, RESERVE_ORIGIN as backup } from "./tbf-route.js";
+
+const signed = "synthetic-webapp";
+const path = "pilot/report-interest";
+const healthy = () => Response.json({ ok: true, db: true, items: 1 });
+
+async function setup(fetcher) {
+  vi.resetModules();
+  vi.stubEnv("VITE_TBF_API_ORIGIN", main);
+  vi.stubGlobal("window", { Telegram: { WebApp:{ initData:signed } } });
+  vi.stubGlobal("fetch", vi.fn(fetcher));
+  return (await import("./food-api.js")).requestFoodApi;
+}
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+it("drops a pending signed write if a different Telegram session returns before route selection", async () => {
+  let finish;
+  const request = await setup(async url => url.endsWith("/health")
+    ? new Promise(resolve => { finish = resolve; }) : Response.json({ interested: true }));
+  const pending = request(signed, path, "POST", { interested:true });
+  window.Telegram.WebApp.initData = "next-session";
+  finish(healthy());
+  await expect(pending).rejects.toMatchObject({ name:"AbortError" });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([main + "/health"]);
+  expect(fetch.mock.calls[0][1].headers).toBeUndefined();
+  await request("next-session", path);
+  expect(fetch.mock.calls[1][1].headers["X-Telegram-Init-Data"]).toBe("next-session");
+});
+
+it("rejects a late body belonging to an earlier account, with no replay or route invalidation", async () => {
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return healthy();
+    return { status:200, ok:true, json:async () => {
+      window.Telegram.WebApp.initData = "next-session";
+      return { interested:true };
+    } };
+  });
+  await expect(request(signed, path, "POST", { interested:true })).rejects.toMatchObject({ name:"AbortError" });
+  await request("next-session", path);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([main + "/health", main+"/food/"+path, main+"/food/"+path]);
+  expect(fetch.mock.calls.map(([,opts]) => opts.method)).toEqual(["GET","POST","GET"]);
+});
+
+it("keeps the working reserve when a late failure arrives from the former connection", async () => {
+  let rejectOld;
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return healthy();
+    if (url.endsWith("old")) return new Promise((_,reject) => { rejectOld=reject; });
+    if (url.endsWith("lost")) throw new TypeError("disconnected");
+    return Response.json({ok:true});
+  });
+  await request(signed,"boot");
+  const old = request(signed,"old","POST",{value:true});
+  await expect(request(signed,"lost")).rejects.toThrow("disconnected");
+  await request(signed,"resume");
+  rejectOld(new TypeError("disconnected"));
+  await expect(old).rejects.toThrow("disconnected");
+  await request(signed,"next");
+  expect(fetch.mock.calls.map(([url])=>url)).toEqual([main+"/health",main+"/food/boot",
+    main+"/food/old",main+"/food/lost",backup+"/health",backup+"/food/resume",backup+"/food/next"]);
+  expect(fetch.mock.calls.filter(([,opts])=>opts.method==="POST")).toHaveLength(1);
+});
+
+it("does not deliver an expired write if a health reply precedes the suspended timer", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    const request = await setup(async url => {
+      if (!url.endsWith("/health")) return Response.json({ interested:true });
+      clock.mockReturnValue(3601000);
+      return healthy();
+    });
+    await expect(request(signed, path, "POST", { interested:true })).rejects.toMatchObject({ name:"AbortError" });
+    await request(signed, path);
+    expect(fetch.mock.calls.map(([url,opts])=>[url,opts.method])).toEqual([
+      [main+"/health","GET"],[main+"/food/"+path,"GET"],
+    ]);
+  } finally {
+    clock.mockRestore();
+  }
+});

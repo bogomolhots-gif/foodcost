@@ -5,8 +5,8 @@ import { bowlCatalogUrl } from "./station-catalog.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("accepts a canonical HTTPS origin or the temporary default for an empty Actions variable", () => {
-  expect(defaultApiOrigin).toBe("https://tbf-api-karen-djin.waw0.amvera.tech");
+it("keeps the active VPS when the Pages variable is empty", () => {
+  expect(defaultApiOrigin).toBe("https://v3340365.hosted-by-vdsina.ru");
   expect(foodApiOrigin()).toBe(defaultApiOrigin);
   expect(foodApiOrigin("")).toBe(defaultApiOrigin);
   expect(foodApiOrigin("https://api.example.org:8443")).toBe("https://api.example.org:8443");
