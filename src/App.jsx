@@ -216,7 +216,7 @@ const openTg = (url) => {
 
 /* Подтверждение: нативный диалог Telegram, где он есть.
    window.confirm в iOS-клиенте Telegram молча гасится — поэтому фолбэк только вне Telegram. */
-const ask = (msg) => new Promise((res) => {
+const requestConfirmation = (msg) => new Promise((res) => {
   const tg = currentTelegram();
   if (tg?.showConfirm) {
     try { tg.showConfirm(msg, (ok) => res(!!ok)); return; } catch (e) { /* старый клиент */ }
@@ -240,6 +240,7 @@ async function postToAdmin(payload) {
   try {
     const response = await fetch(ADMIN_ENDPOINT, {
       method: "POST",
+      credentials: "omit", referrerPolicy: "no-referrer",
       headers: { "Content-Type": "text/plain;charset=utf-8" }, // простой запрос — без preflight
       body: JSON.stringify(payload),
       signal: controller.signal,
@@ -942,7 +943,7 @@ function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
 }
 
 /* ── экран знакомства ──────────────────────────────────── */
-function Onboarding({ onDone, storageNotice, theme, tg }) {
+function Onboarding({ onDone, storageNotice, theme, tg, isActive }) {
   const [p, setP] = useState({
     venue: "", role: "Кальянный мастер", name: "",
     phone: tg?.initDataUnsafe?.user?.phone_number || "", consent: false,
@@ -950,10 +951,10 @@ function Onboarding({ onDone, storageNotice, theme, tg }) {
   const ok = p.venue.trim() && p.name.trim() && p.phone.trim().length >= 6 && p.consent;
 
   const askContact = () => {
-    if (!tg?.requestContact) return;
+    if (!tg?.requestContact || !isActive()) return;
     tg.requestContact((granted, res) => {
       const phone = res?.responseUnsafe?.contact?.phone_number;
-      if (granted && phone) setP((x) => ({ ...x, phone }));
+      if (granted && phone && isActive()) setP((x) => ({ ...x, phone }));
     });
   };
 
@@ -1046,6 +1047,14 @@ export default function FoodCost() {
 }
 
 function FoodCostStation({ tg, current }) {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const isActive = () => mounted.current && current();
+  // Telegram can answer a native dialog after the original station has closed.
+  const ask = async message => isActive() && await requestConfirmation(message) && isActive();
   const theme = useFoodTheme(tg);
   const support = useFoodCostSupport(tg);
   const salesReward = useFoodReward(tg);
@@ -1799,7 +1808,7 @@ function FoodCostStation({ tg, current }) {
   }), [d, c, shelf, prev]);
 
   const sendReport = async (queued = null) => {
-    if (adminBusy.current || (!queued && needsReportFix)) return;
+    if (!isActive() || adminBusy.current || (!queued && needsReportFix)) return;
     adminBusy.current = true;
     setSent("wait");
     try {
@@ -1812,6 +1821,7 @@ function FoodCostStation({ tg, current }) {
         setD(next);
       }
       const res = await postToAdmin(report);
+      if (!isActive()) return;
       if (res.ok) {
         if (canQueue) setD(current => ({ ...current, queue: (current.queue || []).filter(item => item.requestId !== report.requestId) }));
         setSent("ok");
@@ -1977,18 +1987,20 @@ function FoodCostStation({ tg, current }) {
   const deleteProfile = async () => {
     if (adminBusy.current) return;
     if (!(await ask("Удалить профиль и все расчёты? Запрос на удаление ваших данных уйдёт в базу TBF."))) return;
-    if (adminBusy.current) return;
+    if (!isActive() || adminBusy.current) return;
     adminBusy.current = true;
     setDeleting(true);
     setAccountMessage("");
     try {
       const result = await postToAdmin({ ...payload, type: "delete" });
+      if (!isActive()) return;
       if (!result.ok) {
         setAccountMessage("Запрос на удаление не подтверждён. Профиль и расчёты сохранены.");
         return;
       }
       store.saveLocal(DEFAULTS);
       setStorageStatus(await store.sync());
+      if (!isActive()) return;
       store.clearLegacy();
       savedState.current = DEFAULTS;
       saveGuideProgress(guideKey, null);
@@ -2011,7 +2023,8 @@ function FoodCostStation({ tg, current }) {
   };
 
   if (!ready) return <div className="ios" data-theme={theme}><style>{CSS}</style><div className="boot">Загружаю…</div></div>;
-  if (!d.profile?.consent) return <Onboarding theme={theme} storageNotice={storageNotice} tg={tg} onDone={(p) => {
+  if (!d.profile?.consent) return <Onboarding theme={theme} storageNotice={storageNotice} tg={tg} isActive={isActive} onDone={(p) => {
+    if (!isActive()) return;
     const launch = guideLaunch(window.location, tg);
     const profile = { ...p, consent: true };
     set({ profile });

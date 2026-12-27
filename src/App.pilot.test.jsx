@@ -660,3 +660,45 @@ it.each(["другая учётка", "закрытие", "401", "429", "без 
     expect(localStorage.getItem("foodcost:activity:calculation:v1:" + account + ":" + action)).toBe("pending");
   },
 );
+
+it.each(["в фоне", "при возврате", "после обратной смены"])(
+  "отбрасывает запоздалое подтверждение удаления из прошлого сеанса (%s)", async mode => {
+    saveStation(account, { manualGram: "10" });
+    saveStation(other, { manualGram: "14" });
+    let finish;
+    telegram.showConfirm = (_, done) => { finish = done; };
+    try {
+      await boot();
+      click("Профиль");
+      click("Удалить профиль и данные");
+      expect(finish).toBeTypeOf("function");
+      launch(other);
+      if (mode !== "в фоне") await act(async () => window.dispatchEvent(new Event("pageshow")));
+      if (mode === "после обратной смены") {
+        launch(account);
+        await act(async () => window.dispatchEvent(new Event("focus")));
+      }
+      await act(async () => finish(true));
+      expect(fetch.mock.calls.filter(([, options]) => options.body && JSON.parse(options.body).type === "delete")).toHaveLength(0);
+      for (const [id, value] of [[account, "10"], [other, "14"]]) {
+        const station = JSON.parse(localStorage.getItem("foodcost:station:v3:" + id));
+        expect(station.data.manualGram).toBe(value);
+      }
+    } finally { delete telegram.showConfirm; }
+  },
+);
+
+it("не передаёт отчёт старой станции при смене аккаунта до события активации", async () => {
+  saveStation(account, {
+    days: "30", gramSource: "auto", factHookahs: "40",
+    arrivals: [{ id: "a1", name: "Лайм", brand: "", grams: "1000", price: "8000" }],
+    inv: { Лайм: { start: "0", end: "400" } },
+  });
+  saveStation(other, { manualGram: "14" });
+  await boot();
+  click("4 Отчёт");
+  launch(other);
+  click("Отправить отчёт");
+  expect(fetch.mock.calls.filter(([, options]) => options.body && JSON.parse(options.body).type === "report")).toHaveLength(0);
+  expect(await screen.findByLabelText(/Сколько стоит грамм/)).toHaveValue("14");
+});
