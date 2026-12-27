@@ -216,6 +216,12 @@ export function computeShelf(d) {
 }
 
 export function invalidCostInputs(d, cost) {
+  // The calculator stays finite while the user is typing. Do not treat its
+  // temporary division fallbacks as completed costs in the UI or a report.
+  const issues = [];
+  if (!invalidAmount(d.hookahs) && n(d.hookahs) < 1) issues.push("Кальянов за месяц (от 1)");
+  if (d.coalMode === "box" && n(d.boxPrice) > 0 && n(d.coalsPerBowl) > 0 &&
+      !invalidAmount(d.boxCoals) && !n(d.boxCoals)) issues.push("Кубиков в коробке (больше 0)");
   const fields = [
     ["Закладка в чашу", d.gramsPerBowl, gramsUnit], ["Кубиков на чашу", d.coalsPerBowl], ["Кальянов за месяц", d.hookahs],
     ["Цена в меню", d.price, rublesUnit], ["Целевой food cost", d.targetFoodCost, /%$/u],
@@ -226,10 +232,14 @@ export function invalidCostInputs(d, cost) {
   else fields.push(["Цена одного кубика", d.coalPrice, rublesUnit]);
   for (const bowl of d.bowls ?? []) {
     const label = bowl.name || "Чаши";
+    if (n(bowl.sum) > 0) {
+      if (!invalidAmount(bowl.months) && !n(bowl.months)) issues.push(`${label} · срок в месяцах (больше 0)`);
+      if (n(d.breakQty) > 0 && !invalidAmount(bowl.qty) && !n(bowl.qty)) issues.push(`${label} · штук в партии (больше 0)`);
+    }
     fields.push([`${label} · цена партии`, bowl.sum, rublesUnit], [`${label} · штук в партии`, bowl.qty], [`${label} · срок в месяцах`, bowl.months]);
   }
   for (const item of d.supplies ?? []) fields.push([item.name || "Расходники", item.cost, rublesUnit]);
-  return fields.filter(([, value, unit]) => invalidAmount(value, unit)).map(([label]) => label);
+  return issues.concat(fields.filter(([, value, unit]) => invalidAmount(value, unit)).map(([label]) => label));
 }
 
 /* Себестоимость одного кальяна */
@@ -248,7 +258,8 @@ export function computeCost(d, shelf) {
 
   const bowlSum = (d.bowls || []).reduce((s, b) => s + n(b.sum), 0);
   const bowlQty = (d.bowls || []).reduce((s, b) => s + n(b.qty), 0);
-  const bowlUnit = bowlQty > 0 ? bowlSum / bowlQty : 0;
+  const countsKnown = (d.bowls || []).every(b => n(b.sum) <= 0 || n(b.qty) > 0);
+  const bowlUnit = countsKnown && bowlQty > 0 ? bowlSum / bowlQty : 0;
   const bowlsPlanned = (d.bowls || []).reduce(
     (s, b) => s + (n(b.months) > 0 ? n(b.sum) / n(b.months) : 0), 0);
   const breakMonthly = n(d.breakQty) * bowlUnit;

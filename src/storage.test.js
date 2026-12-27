@@ -89,6 +89,58 @@ describe("сохранение склада", () => {
     expect((await createStationStorage(telegram(cloud), device()).load()).data.price).toBe("999,50");
   });
 
+  it.each(["данные", "ошибка"])("повтор после смены сети сохраняет более свежую цену, даже если позже пришли %s", async outcome => {
+    const cloud = new Map(), app = telegram(cloud);
+    const key = LEGACY_KEY + ":42";
+    const local = device({ [key]: JSON.stringify({ data: station("8"), dirty: false }) });
+    const store = createStationStorage(app, local);
+    expect((await store.load({ preferDevice: true })).status).toBe("cached");
+
+    cloud.set(manifestKey, JSON.stringify({ revision: "old", count: 1 }));
+    cloud.set(manifestKey + "_old_0", JSON.stringify(station("8")));
+    const get = app.CloudStorage.getItems;
+    let reads = 0;
+    const pending = new Promise(resolve => {
+      app.CloudStorage.getItems = (keys, done) => {
+        reads++;
+        if (reads > 1) return get(keys, done);
+        get(keys, (_, values) => resolve(() => done(outcome === "ошибка" ? "OFFLINE" : null, values)));
+      };
+    });
+    const first = store.load();
+    const release = await pending;
+    cloud.set(manifestKey, JSON.stringify({ revision: "new", count: 1 }));
+    cloud.set(manifestKey + "_new_0", JSON.stringify(station("12,5")));
+    expect(await store.load()).toMatchObject({ status: "cloud", data: { price: "12,5" } });
+    release();
+    expect(await first).toMatchObject({ superseded: true, data: { price: "12,5" } });
+    expect(reads).toBe(2);
+    expect(JSON.parse(local.getItem(key))).toMatchObject({ data: { price: "12,5" }, base: "new", dirty: false });
+    expect(await createStationStorage(app, local).load({ preferDevice: true }))
+      .toMatchObject({ status: "cached", data: { price: "12,5" } });
+  });
+
+  it("два повтора при пустом облаке не создают ложный конфликт с уже принятой копией", async () => {
+    const cloud = new Map(), app = telegram(cloud);
+    const local = device({ [LEGACY_KEY + ":42"]: JSON.stringify({ data: station("950"), dirty: false }) });
+    const store = createStationStorage(app, local);
+    await store.load({ preferDevice: true });
+    const get = app.CloudStorage.getItem;
+    let release;
+    app.CloudStorage.getItem = (key, done) => {
+      if (key === manifestKey && !release) release = () => done(null, null);
+      else get(key, done);
+    };
+    const first = store.load();
+    expect((await store.load()).status).toBe("pending");
+    expect(await store.sync()).toBe("cloud");
+    const published = cloud.get(manifestKey);
+    release();
+    expect(await first).toMatchObject({ superseded: true, status: "cloud" });
+    expect(await store.sync()).toBe("cloud");
+    expect(cloud.get(manifestKey)).toBe(published);
+  });
+
   it("читает прежний браузерный ключ и сохраняет туда новые данные", async () => {
     const local = device({ [LEGACY_KEY]: JSON.stringify(station("950", 0, null)) });
     const store = createStationStorage(null, local);
@@ -169,6 +221,24 @@ describe("сохранение склада", () => {
       data: { price: "1650" }, status: "conflict",
     });
     expect((await b.load({ useCloud: true })).data.price).toBe("2200");
+  });
+
+  it.each(["нет копии", "сбой чтения"])("при восстановлении из Telegram не удаляет единственный черновик, если %s", async cause => {
+    const key = LEGACY_KEY + ":42";
+    const local = device({ [key]: JSON.stringify({ data: station("9,75"), base: "old", known: true, dirty: true }) });
+    const cloud = new Map([[manifestKey, JSON.stringify({ revision: "new", count: 1 })],
+      [manifestKey + "_new_0", JSON.stringify(station("8"))]]);
+    const app = telegram(cloud, { fail: (_, name) => name === LEGACY_KEY && cause === "сбой чтения" });
+    const store = createStationStorage(app, local);
+    expect((await store.load()).status).toBe("conflict");
+    const saved = local.getItem(key);
+
+    cloud.clear();
+    expect((await store.load({ useCloud: true })).status).toBe("unavailable");
+    expect(local.getItem(key)).toBe(saved);
+    expect(await createStationStorage(app, local).load({ preferDevice: true }))
+      .toMatchObject({ status: "pending", data: { price: "9,75", profile: { tgId: 42 } } });
+    expect(cloud.size).toBe(0);
   });
 
   it("сохраняет копию первого устройства, даже если конкурирующая запись пришла после его подтверждения", async () => {

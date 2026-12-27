@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs } from "./calc.js";
+import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs } from "./calc.js";
 import { readBowl, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
@@ -60,6 +60,12 @@ const f = (v, d = 0) => {
     minimumFractionDigits: d, maximumFractionDigits: d,
   }));
   return rubleFormats.get(d).format(isFinite(v) ? v : 0);
+};
+// Keep the familiar one-digit cost where exact, but never drop a kopeck.
+const money = (value, min = 0) => {
+  const rounded = r2(value) || 0;
+  if (Number.isInteger(rounded)) return f(rounded, min);
+  return f(rounded, min === 1 && Number.isInteger(rounded * 10) ? 1 : 2);
 };
 const metricFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const weight = value => metricFormat.format(value);
@@ -369,7 +375,7 @@ function CostInputNotice({ fields, onEdit }) {
   return <Section>
     <div className="row alert" role="alert"><span className="lb two"><b>Проверьте поля расчёта</b>
       <small>{fields.slice(0, 4).join(" · ")}{fields.length > 4 && ` · ещё ${fields.length - 4}`}</small>
-      <small>В этих полях нужны числа от нуля.</small></span></div>
+      <small>Введите числа от нуля с учётом подсказок в списке.</small></span></div>
     {onEdit && <Tap onClick={onEdit}>Перейти к расчёту</Tap>}
   </Section>;
 }
@@ -552,7 +558,7 @@ function MenuFields({ initial = {}, usedNames, onSave, onClose, submit }) {
   </form>;
 }
 
-function RecipeMenu({ entries, shelf, cost, onChange, onRemove }) {
+function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(false);
@@ -572,12 +578,12 @@ function RecipeMenu({ entries, shelf, cost, onChange, onRemove }) {
       {chosen.lines.map(line => <Stat key={line.key} label={line.label} value={`${weight(line.weight)} г`}
         note={line.missing ? "Позиции нет на полке" : line.price === null ? "Нужна цена остатка" : undefined} />)}
       <Stat label="Себестоимость чаши" note="Табак, уголь, чаши и расходники" strong
-        value={chosen.cost === null ? "Цена нужна" : `${f(chosen.cost, 2)} ₽`} />
+        value={invalidCost ? "Проверьте расчёт" : chosen.cost === null ? "Цена нужна" : `${f(chosen.cost, 2)} ₽`} />
       {chosen.menuPrice !== null && <Stat label="Цена продажи" value={`${f(chosen.menuPrice, 2)} ₽`} />}
-      {chosen.remaining !== null && <Stat label="Остаётся после себестоимости" value={`${f(chosen.remaining, 2)} ₽`}
+      {!invalidCost && chosen.remaining !== null && <Stat label="Остаётся после себестоимости" value={`${f(chosen.remaining, 2)} ₽`}
         tone={chosen.remaining < 0 ? "warn" : undefined} />}
-      {chosen.foodCost !== null && <Stat label="Food cost" value={`${f(chosen.foodCost, 1)}%`} />}
-      {chosen.targetPrice !== null && <Stat label={`Цена при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(chosen.targetPrice)} ₽`} />}
+      {!invalidCost && chosen.foodCost !== null && <Stat label="Food cost" value={`${f(chosen.foodCost, 1)}%`} />}
+      {!invalidCost && chosen.targetPrice !== null && <Stat label={`Цена при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(chosen.targetPrice)} ₽`} />}
       {editing ? <MenuFields initial={chosen} submit="Сохранить изменения"
         usedNames={new Set(entries.filter(row => row.id !== chosen.id).map(row => menuNameKey(row.name)))}
         onSave={fields => { if (onChange(fields, chosen.id)) setEditing(false); }} onClose={() => setEditing(false)} />
@@ -590,7 +596,7 @@ function RecipeMenu({ entries, shelf, cost, onChange, onRemove }) {
       {matching.slice(0, limit).map(row => <button type="button" key={row.id} className="row tap quote-choice"
         aria-label={`Открыть чашу ${row.name}`} onClick={() => select(row.id)}>
         <span className="lb two"><strong>{row.name}</strong><small>{weight(row.grams)} г</small></span>
-        <span className="out">{row.cost === null ? "Цена нужна" : `${f(row.cost, 2)} ₽`}</span>
+        <span className="out">{invalidCost ? "Проверьте расчёт" : row.cost === null ? "Цена нужна" : `${f(row.cost, 2)} ₽`}</span>
       </button>)}
       {!matching.length && <div className="empty">С таким названием чаш нет</div>}
       {matching.length > limit && <Tap onClick={() => setLimit(current => current + SUMMARY_PAGE_SIZE)}>
@@ -696,10 +702,10 @@ function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onF
       {quote.lines.some(line => line.price === null && !line.missing) && <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
       {invalidCost && draft.length > 0 ? <div className="empty" role="status">Исправьте параметры расчёта, чтобы увидеть стоимость микса.</div>
       : quote.total !== null ? <>
-        <Stat label={`Табак · ${f(quote.grams, 1)} г`} value={`${f(quote.tobacco, 1)} ₽`} />
-        <Stat label="Уголь, чаши, расходники" value={`${f(quote.extras, 1)} ₽`} />
-        <Stat label="Один такой кальян" value={`${f(quote.total, 1)} ₽`} strong />
-        {quote.foodCost !== null && <Stat label={`Food cost при цене ${f(cost.price)} ₽`} value={`${f(quote.foodCost, 1)} %`} />}
+        <Stat label={`Табак · ${weight(quote.grams)} г`} value={`${money(quote.tobacco, 1)} ₽`} />
+        <Stat label="Уголь, чаши, расходники" value={`${money(quote.extras, 1)} ₽`} />
+        <Stat label="Один такой кальян" value={`${money(quote.total, 1)} ₽`} strong />
+        {quote.foodCost !== null && <Stat label={`Food cost при цене ${money(cost.price)} ₽`} value={`${f(quote.foodCost, 1)} %`} />}
         {quote.targetPrice !== null && <Stat label={`Цена в меню при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(quote.targetPrice)} ₽`} />}
       </> : quote.lines.length > 0 && <div className="empty" role="status">Для расчёта укажите вес и цену каждого аромата.</div>}
       {quote.lines.length > 0 && quote.lines.every(line => line.weight > 0) && (addingToMenu ?
@@ -803,8 +809,8 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest }
           <h3>{venue.name}</h3>
           {venue.status !== "Текущий расчёт" && <p className="venue-summary-note">{venue.status}</p>}
           <dl>
-            <div><dt>Себестоимость чаши</dt><dd>{venue.cost === null ? "—" : `${f(venue.cost, 1)} ₽`}</dd></div>
-            <div><dt>Цена в меню</dt><dd>{venue.menuPrice === null ? "—" : `${f(venue.menuPrice)} ₽`}</dd></div>
+            <div><dt>Себестоимость чаши</dt><dd>{venue.cost === null ? "—" : `${money(venue.cost, 1)} ₽`}</dd></div>
+            <div><dt>Цена в меню</dt><dd>{venue.menuPrice === null ? "—" : `${money(venue.menuPrice)} ₽`}</dd></div>
             <div><dt>Food cost</dt><dd>{venue.foodCost === null ? "—" : `${f(venue.foodCost, 1)}%`}</dd></div>
           </dl>
           <p className="venue-summary-note">Полка {f(venue.flavors)} · замерено {f(venue.counted)}
@@ -1471,7 +1477,9 @@ function FoodCostStation({ tg, current }) {
   };
   const prev = (d.history || [])[0] || null;
   const costChanges = useMemo(() => compareCostPeriods(prev, c), [prev, c]);
-  const dTotal = prev ? c.total - prev.total : 0;
+  const dTotal = costChanges?.delta ?? 0;
+  // Reconcile the displayed monthly amounts after scaling the unrounded costs.
+  const monthRemaining = unitMargin(c.monthRevenue, c.monthTotal);
 
   const seg = [
     { k: "Табак", v: c.tobacco, col: "var(--blue)" },
@@ -1739,26 +1747,26 @@ function FoodCostStation({ tg, current }) {
       `FOOD COST · период ${f(n(d.days))} дн.`,
       d.profile ? `${d.profile.venue} · ${d.profile.role} · ${d.profile.name}` : ``,
       ``,
-      `Себестоимость кальяна: ${f(c.total, 1)} ₽`,
+      `Себестоимость кальяна: ${money(c.total, 1)} ₽`,
       d.gramSource === "auto" && shelf.openingPricesMissing ? `Расчёт предварительный. Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : ``,
       c.autoPriceFallback ? `До первой учтённой цены используется ручная цена грамма.` : ``,
-      `  табак ${f(c.tobacco, 1)} · уголь ${f(c.coal, 1)} · чаши ${f(c.bowls, 2)} · расходники ${f(c.supplies, 2)}`,
-      `Цена грамма: ${f(c.avgGram, 2)} ₽ · в чашу ${weight(c.gramsPerBowl)} г`,
-      c.price > 0 ? `Цена ${f(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${f(c.margin, 1)} ₽` : `Цена не задана`,
+      `  табак ${money(c.tobacco, 1)} · уголь ${money(c.coal, 1)} · чаши ${money(c.bowls, 2)} · расходники ${money(c.supplies, 2)}`,
+      `Цена грамма: ${money(c.avgGram, 2)} ₽ · в чашу ${weight(c.gramsPerBowl)} г`,
+      c.price > 0 ? `Цена ${money(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${money(c.margin, 1)} ₽` : `Цена не задана`,
       ``,
       shelf.anyCounted ? `Реализация: ${f(shelf.usedG)} г / ${f(shelf.usedRub)} ₽` : `Инвентаризация не проведена`,
       shelf.anyCounted ? `Остаток полки: ${f(shelf.stockG)} г / ${f(shelf.stockRub)} ₽` : ``,
       c.factGrams > 0
         ? `Факт. закладка: ${f(c.factGrams, 1)} г при норме ${weight(c.gramsPerBowl)} г (${c.deltaG >= 0 ? "+" : ""}${f(c.deltaG, 1)} г → ${c.deltaRub >= 0 ? "+" : ""}${f(c.deltaRub)} ₽ за период)`
         : ``,
-      prev ? `\nПрошлый период: ${f(prev.total, 1)} ₽ · food cost ${f(prev.fc, 1)}% → сейчас ${f(c.total, 1)} ₽ · ${f(c.fc, 1)}%` : ``,
+      prev ? `\nПрошлый период: ${money(prev.total, 1)} ₽ · food cost ${f(prev.fc, 1)}% → сейчас ${money(c.total, 1)} ₽ · ${f(c.fc, 1)}%` : ``,
       costChanges?.changes.length ? `Разница по статьям · ${costChanges.changes.map(row => `${row.label} ${rubleChange(row.delta)}`).join(" · ")}` : ``,
       top ? `\nТоп реализации:\n${top}` : ``,
       ``,
-      `План месяца (${f(c.hookahs)} кальянов): бюджет ${f(c.monthTotal)} ₽` +
-      (c.price > 0 ? ` · выручка ${f(c.monthRevenue)} ₽ · остаток после себестоимости ${f(c.monthProfit)} ₽` : ``),
+      `План месяца (${weight(c.hookahs)} кальянов): бюджет ${money(c.monthTotal)} ₽` +
+      (c.price > 0 ? ` · выручка ${money(c.monthRevenue)} ₽ · остаток после себестоимости ${money(monthRemaining)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
-  }, [tab, d, shelf, c, prev, costChanges, needsCostFix]);
+  }, [tab, d, shelf, c, prev, costChanges, monthRemaining, needsCostFix]);
 
   const csv = useMemo(() => {
     if (tab !== "rep") return "";
@@ -2046,7 +2054,7 @@ function FoodCostStation({ tg, current }) {
           <span className="nav-t">Food Cost</span>
           <span className="nav-r">
             <span className={"nav-v" + (scrolled && !needsCostFix ? " on" : "")}
-              aria-hidden={needsCostFix || !scrolled}>{f(c.total, 1)} ₽</span>
+              aria-hidden={needsCostFix || !scrolled}>{money(c.total, 1)} ₽</span>
             <button ref={helpButton} type="button" className="food-guide-help" onClick={reopenGuide}
               aria-label="Знакомство с Food Cost" title="Знакомство с Food Cost"
               aria-controls={guide?.visible ? GUIDE_REGION : undefined} aria-expanded={!!guide?.visible}>?</button>
@@ -2074,7 +2082,7 @@ function FoodCostStation({ tg, current }) {
           <div className="fc-hero-head">
             <div>
               <div className="cap">Один кальян обходится вам в</div>
-              <div className="big">{needsCostFix ? "—" : <>{f(c.total, 1)}<em>₽</em></>}</div>
+              <div className="big">{needsCostFix ? "—" : <>{money(c.total, 1)}<em>₽</em></>}</div>
               {currentBowl && <small className="fc-selected">{currentBowl.brand} {currentBowl.model}</small>}
             </div>
             <button type="button" className="fc-hero-model" aria-haspopup="dialog" aria-label="Изменить чашу заведения"
@@ -2085,14 +2093,14 @@ function FoodCostStation({ tg, current }) {
           </div>
           <div className="meta">
             {needsCostFix ? "Проверьте параметры на вкладке «3 Расчёт»" : c.price > 0
-              ? <>При цене {f(c.price)} ₽ остаётся <b>{f(c.margin, 1)} ₽</b> после себестоимости чаши</>
+              ? <>При цене {money(c.price)} ₽ остаётся <b>{money(c.margin, 1)} ₽</b> после себестоимости чаши</>
               : <>Укажите цену в меню на вкладке «3 Расчёт»</>}
           </div>
           <div className="pills">
             {verdict && <span className={"pill-fc " + verdict.cl}>Food cost {f(c.fc, 1)}% — {verdict.t}</span>}
             {prev && !needsCostFix && (
-              <span className={"pill-fc " + (dTotal > 0.05 ? "warn" : dTotal < -0.05 ? "ok" : "")}>
-                {dTotal > 0.05 ? "↑" : dTotal < -0.05 ? "↓" : "="} {f(Math.abs(dTotal), 1)} ₽ к прошлому периоду
+              <span className={"pill-fc " + (dTotal > 0 ? "warn" : dTotal < 0 ? "ok" : "")}>
+                {dTotal > 0 ? "↑" : dTotal < 0 ? "↓" : "="} {money(Math.abs(dTotal), 1)} ₽ к прошлому периоду
               </span>
             )}
           </div>
@@ -2101,7 +2109,7 @@ function FoodCostStation({ tg, current }) {
               {seg.filter(s => s.v > 0).map(s => <div key={s.k} style={{ flexGrow: s.v, background: s.col }} />)}
             </div>
             <div className="legend">
-              {seg.map(s => <span key={s.k}><i style={{ background: s.col }} />{s.k} <b>{f(s.v, 1)} ₽</b>
+              {seg.map(s => <span key={s.k}><i style={{ background: s.col }} />{s.k} <b>{money(s.v, 1)} ₽</b>
                 <em>{portion(s.v, c.total)}</em></span>)}
             </div>
           </>}
@@ -2552,7 +2560,7 @@ function FoodCostStation({ tg, current }) {
           <>
             <Step num="3" title="Проверьте параметры станции"
               text="Четыре блока ниже — всё, из чего складывается кальян. Меняете цифру — сумма наверху пересчитывается сразу."
-              status={needsCostFix ? "Проверьте значения" : `Сейчас: ${f(c.total, 1)} ₽ за кальян`} />
+              status={needsCostFix ? "Проверьте значения" : `Сейчас: ${money(c.total, 1)} ₽ за кальян`} />
 
             <CostInputNotice fields={costInputIssues} />
 
@@ -2565,7 +2573,7 @@ function FoodCostStation({ tg, current }) {
                 <Tap onClick={() => go("inv")}>Уточнить цены остатков</Tap>
               </>}
               {c.autoPriceFallback && shelf.openingPricesMissing === 0 && <>
-                <div className="row alert" role="status">Пока берём ручную цену {f(c.avgGram, 2)} ₽/г. Она заменится после прихода или оценки остатка.</div>
+                <div className="row alert" role="status">Пока берём ручную цену {money(c.avgGram, 2)} ₽/г. Она заменится после прихода или оценки остатка.</div>
                 <Tap onClick={() => go("stock")}>Перейти к приходу</Tap>
               </>}
               <Pick label="Цена грамма" value={d.gramSource} onChange={selectGramSource}
@@ -2573,13 +2581,13 @@ function FoodCostStation({ tg, current }) {
               {d.gramSource === "manual"
                 ? <Field label="Сколько стоит грамм" unit="₽" value={d.manualGram} onChange={v => updateCost({ manualGram: v }, v)} />
                 : <Field label="Сколько стоит грамм" hint={c.autoPriceFallback ? "временная ручная цена" : "посчитано автоматически"}
-                  unit="₽" value={f(c.avgGram, 2)} readOnly />}
+                  unit="₽" value={money(c.avgGram, 2)} readOnly />}
               <CatalogButton title="Выбрать чашу" bowl onClick={event => openSheet(event, "station-bowl")}
                 note={currentBowl ? `${currentBowl.brand} ${currentBowl.model} · ${weight(c.gramsPerBowl)} г` : "Установить вес по модели"} />
               <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl}
                 onChange={v => updateCost({ gramsPerBowl: v, bowlModel: null }, v)} />
-              <Stat label="Табак на кальян" note={`${weight(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`}
-                value={`${f(c.tobacco, 1)} ₽`} strong />
+              <Stat label="Табак на кальян" note={`${weight(c.gramsPerBowl)} г × ${money(c.avgGram, 2)} ₽`}
+                value={`${money(c.tobacco, 1)} ₽`} strong />
             </Section>
 
             <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
@@ -2587,7 +2595,7 @@ function FoodCostStation({ tg, current }) {
               onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
               model={mixModel} invalidCost={needsCostFix}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
-            {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c}
+            {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
               onChange={saveMenuRecipe} onRemove={removeMenuRecipe} />}
 
             <Section title="Уголь">
@@ -2598,12 +2606,12 @@ function FoodCostStation({ tg, current }) {
                 : (<>
                     <Field label="Цена коробки" unit="₽" value={d.boxPrice} placeholder="1200" onChange={v => updateCost({ boxPrice: v }, v)} />
                     <Field label="Кубиков в коробке" unit="шт" value={d.boxCoals} placeholder="96" onChange={v => updateCost({ boxCoals: v }, v)} />
-                    <Stat label="Один кубик выходит в" note={`${f(n(d.boxPrice))} ₽ ÷ ${f(n(d.boxCoals))} шт`}
-                      value={`${f(c.coalUnit, 2)} ₽`} />
+                    {n(d.boxCoals) > 0 && <Stat label="Один кубик выходит в" note={`${money(n(d.boxPrice))} ₽ ÷ ${weight(n(d.boxCoals))} шт`}
+                      value={`${money(c.coalUnit, 2)} ₽`} />}
                   </>)}
               <Field label="Кубиков на чашу" unit="шт" value={d.coalsPerBowl} onChange={v => updateCost({ coalsPerBowl: v }, v)} />
-              <Stat label="Уголь на кальян" note={`${f(n(d.coalsPerBowl))} шт × ${f(c.coalUnit, 2)} ₽`}
-                value={`${f(c.coal, 1)} ₽`} strong />
+              {(d.coalMode !== "box" || n(d.boxCoals) > 0) && <Stat label="Уголь на кальян" note={`${weight(n(d.coalsPerBowl))} шт × ${money(c.coalUnit, 2)} ₽`}
+                value={`${money(c.coal, 1)} ₽`} strong />}
             </Section>
 
             <Section title="Сколько кальянов делаете">
@@ -2623,8 +2631,8 @@ function FoodCostStation({ tg, current }) {
                 <Field label="Партии хватает на" unit="мес" value={b.months} placeholder="1"
                   onChange={v => updateCost({ bowls: d.bowls.map(x => x.id === b.id ? { ...x, months: v } : x) }, v)} />
                 {n(b.sum) > 0 && n(b.months) > 0 && (
-                  <Stat label="В месяц это" note={`${f(n(b.sum))} ₽ ÷ ${f(n(b.months))} мес`}
-                    value={`${f(n(b.sum) / n(b.months))} ₽`} />
+                  <Stat label="В месяц это" note={`${money(n(b.sum))} ₽ ÷ ${weight(n(b.months))} мес`}
+                    value={`${money(n(b.sum) / n(b.months))} ₽`} />
                 )}
                 {d.bowls.length > 1 && (
                   <Tap tone="red" onClick={() => set({ bowls: d.bowls.filter((x) => x.id !== b.id) })}>
@@ -2637,12 +2645,14 @@ function FoodCostStation({ tg, current }) {
                 Добавить ещё один вид чаш</Tap>
               <Field label="Бьётся за месяц" unit="шт" value={d.breakQty} onChange={v => updateCost({ breakQty: v }, v)} />
               {n(d.breakQty) > 0 && (c.bowlUnit > 0
-                ? <Stat label="Бой в деньгах" note={`${f(n(d.breakQty))} шт × ${f(c.bowlUnit)} ₽`}
-                    value={`${f(c.breakMonthly)} ₽`} tone="warn" />
+                ? <Stat label="Бой в деньгах" note={`${weight(n(d.breakQty))} шт × ${money(c.bowlUnit)} ₽`}
+                    value={`${money(c.breakMonthly)} ₽`} tone="warn" />
                 : <Stat label="Бой не считается" value="нет числа штук" tone="warn" />)}
-              <Stat label="Все чаши в месяц" value={`${f(c.bowlsMonthly)} ₽`} />
-              <Stat label="Чаши на кальян" note={`${f(c.bowlsMonthly)} ₽ ÷ ${f(c.hookahs)} кальянов`}
-                value={`${f(c.bowls, 2)} ₽`} strong />
+              {!needsCostFix && <>
+                <Stat label="Все чаши в месяц" value={`${money(c.bowlsMonthly)} ₽`} />
+                <Stat label="Чаши на кальян" note={`${money(c.bowlsMonthly)} ₽ ÷ ${weight(c.hookahs)} кальянов`}
+                  value={`${money(c.bowls, 2)} ₽`} strong />
+              </>}
             </Section>
 
             <Section title="Расходники" footer="Всё, что тратится на станции за месяц: моющее, ершики, фольга, калауд, трубки.">
@@ -2661,51 +2671,53 @@ function FoodCostStation({ tg, current }) {
               ))}
               <Tap onClick={() => set({ supplies: [...d.supplies, { id: uid(), name: "", cost: "" }] })}>
                 Добавить расходник</Tap>
-              <Stat label="Всего за месяц" value={`${f(c.suppliesMonthly)} ₽`} />
-              <Stat label="Расходники на кальян" note={`${f(c.suppliesMonthly)} ₽ ÷ ${f(c.hookahs)} кальянов`}
-                value={`${f(c.supplies, 2)} ₽`} strong />
+              <Stat label="Всего за месяц" value={`${money(c.suppliesMonthly)} ₽`} />
+              {n(d.hookahs) >= 1 && <Stat label="Расходники на кальян" note={`${money(c.suppliesMonthly)} ₽ ÷ ${weight(c.hookahs)} кальянов`}
+                value={`${money(c.supplies, 2)} ₽`} strong />}
             </Section>
 
-            <Section title="Сложили всё вместе">
-              <Stat label="Табак" note={`${weight(c.gramsPerBowl)} г × ${f(c.avgGram, 2)} ₽`} value={`${f(c.tobacco, 1)} ₽`} />
-              <Stat label="Уголь" note={`${f(n(d.coalsPerBowl))} шт × ${f(c.coalUnit, 2)} ₽`} value={`${f(c.coal, 1)} ₽`} />
-              <Stat label="Чаши" note={`${f(c.bowlsMonthly)} ₽ ÷ ${f(c.hookahs)}`} value={`${f(c.bowls, 2)} ₽`} />
-              <Stat label="Расходники" note={`${f(c.suppliesMonthly)} ₽ ÷ ${f(c.hookahs)}`} value={`${f(c.supplies, 2)} ₽`} />
-              <Stat label="Один кальян стоит" value={`${f(c.total, 1)} ₽`} strong />
-            </Section>
+            {!needsCostFix && <Section title="Сложили всё вместе">
+              <Stat label="Табак" note={`${weight(c.gramsPerBowl)} г × ${money(c.avgGram, 2)} ₽`} value={`${money(c.tobacco, 1)} ₽`} />
+              <Stat label="Уголь" note={`${weight(n(d.coalsPerBowl))} шт × ${money(c.coalUnit, 2)} ₽`} value={`${money(c.coal, 1)} ₽`} />
+              <Stat label="Чаши" note={`${money(c.bowlsMonthly)} ₽ ÷ ${weight(c.hookahs)}`} value={`${money(c.bowls, 2)} ₽`} />
+              <Stat label="Расходники" note={`${money(c.suppliesMonthly)} ₽ ÷ ${weight(c.hookahs)}`} value={`${money(c.supplies, 2)} ₽`} />
+              <Stat label="Один кальян стоит" value={`${money(c.total, 1)} ₽`} strong />
+            </Section>}
 
             <Section title="Цена в меню"
               footer="Food cost показывает, какую долю цены занимает себестоимость чаши.">
               <Field label="Продаём за" unit="₽" value={d.price} onChange={(v) => set({ price: v })} />
-              <Stat label="Остаётся с кальяна" note={`${f(c.price)} ₽ − ${f(c.total, 1)} ₽`}
-                value={`${f(c.margin, 1)} ₽`} tone={c.margin >= 0 ? "ok" : "warn"} />
-              <Stat label="Food cost" note="себестоимость ÷ цена" value={`${f(c.fc, 1)} %`}
-                tone={verdict?.cl} />
-              <Stat label="Наценка" value={`${f(c.markup)} %`} />
+              {!needsCostFix && <>
+                <Stat label="Остаётся с кальяна" note={`${money(c.price)} ₽ − ${money(c.total, 1)} ₽`}
+                  value={`${money(c.margin, 1)} ₽`} tone={c.margin >= 0 ? "ok" : "warn"} />
+                <Stat label="Food cost" note="себестоимость ÷ цена" value={`${f(c.fc, 1)} %`}
+                  tone={verdict?.cl} />
+                <Stat label="Наценка" value={`${f(c.markup)} %`} />
+              </>}
             </Section>
 
             <Section id={guideTargets.target.id} title="Цель по себестоимости">
               <Field label="Целевой food cost" unit="%" value={d.targetFoodCost}
                 onChange={(v) => set({ targetFoodCost: v })} />
               {c.targetFoodCost === null ? <div className="row alert">Укажите долю больше 0 и не выше 100%.</div> : <>
-                <Stat label="Цена в меню для этой цели" value={c.targetPrice === null ? "—" : `${f(c.targetPrice)} ₽`} strong />
+                {!needsCostFix && <Stat label="Цена в меню для этой цели" value={c.targetPrice === null ? "—" : `${f(c.targetPrice)} ₽`} strong />}
                 <Stat label="Допустимая себестоимость при текущей цене"
-                  value={c.costBudget === null ? "—" : `${f(c.costBudget, 1)} ₽`} />
+                  value={c.costBudget === null ? "—" : `${money(c.costBudget, 1)} ₽`} />
               </>}
             </Section>
 
-            <Section title={`План на месяц · ${f(c.hookahs)} кальянов`}
+            {!needsCostFix && <Section title={`План на месяц · ${weight(c.hookahs)} кальянов`}
               footer="В учтённых расходах табак, уголь, амортизация чаш и расходники. Остаток покрывает аренду, зарплаты и другие затраты заведения.">
-              <Stat label="Табака уйдёт" value={`${f(c.monthTobaccoG / 1000, 1)} кг · ${f(c.monthTobaccoRub)} ₽`} />
-              <Stat label="Уголь" value={`${f(c.monthCoal)} ₽`} />
-              <Stat label="Чаши" value={`${f(c.bowlsMonthly)} ₽`} />
-              <Stat label="Расходники" value={`${f(c.suppliesMonthly)} ₽`} />
-              <Stat label="Нужно денег на станцию" value={`${f(c.monthTotal)} ₽`} strong />
+              <Stat label="Табака уйдёт" value={`${f(c.monthTobaccoG / 1000, 1)} кг · ${money(c.monthTobaccoRub)} ₽`} />
+              <Stat label="Уголь" value={`${money(c.monthCoal)} ₽`} />
+              <Stat label="Чаши" value={`${money(c.bowlsMonthly)} ₽`} />
+              <Stat label="Расходники" value={`${money(c.suppliesMonthly)} ₽`} />
+              <Stat label="Нужно денег на станцию" value={`${money(c.monthTotal)} ₽`} strong />
               {c.price > 0 && (<>
-                <Stat label="Выручка" value={`${f(c.monthRevenue)} ₽`} />
-                <Stat label="Остаток после себестоимости" value={`${f(c.monthProfit)} ₽`} tone={c.monthProfit >= 0 ? "ok" : "warn"} />
+                <Stat label="Выручка" value={`${money(c.monthRevenue)} ₽`} />
+                <Stat label="Остаток после себестоимости" value={`${money(monthRemaining)} ₽`} tone={monthRemaining >= 0 ? "ok" : "warn"} />
               </>)}
-            </Section>
+            </Section>}
             <SalesPlan key={d.venueId} id={guideTargets.sales.id} reward={salesReward} cost={needsCostFix ? null : c.total}
               menuPrice={c.price} example={!d.seenDemo} />
             <button className="cta go" onClick={() => { commitCostEdit(); reviewShelfCost(d, c, false); go("rep"); }}>Далее: собрать отчёт</button>
@@ -2738,9 +2750,9 @@ function FoodCostStation({ tg, current }) {
             <Section title="Отправить итоги в базу TBF"
               footer="Уходят только итоговые цифры и ваши контакты — без списка ароматов и накладных.">
               {!needsReportFix && <>
-                <Stat label="Себестоимость" value={`${f(c.total, 1)} ₽`} />
+                <Stat label="Себестоимость" value={`${money(c.total, 1)} ₽`} />
                 <Stat label="Food cost" value={`${f(c.fc, 1)} %`} />
-                <Stat label="Кальянов в месяц" value={f(c.hookahs)} />
+                <Stat label="Кальянов в месяц" value={weight(c.hookahs)} />
               </>}
               <Stat label="От кого" value={`${d.profile.venue} · ${d.profile.name}`} />
               <Tap onClick={() => sendReport()} disabled={sent === "wait" || deleting || needsReportFix}>
@@ -2793,7 +2805,7 @@ function FoodCostStation({ tg, current }) {
                     <span className="lb two"><b>{shortDate(h.closedAt)} · {f(h.days)} дн.</b>
                       <small>реализация {f(h.usedG / 1000, 1)} кг · food cost {f(h.fc, 1)}%
                         {h.factGrams > 0 ? ` · закладка ${f(h.factGrams, 1)} г` : ""}</small></span>
-                    <span className="out">{f(h.total, 1)} ₽</span>
+                    <span className="out">{money(h.total, 1)} ₽</span>
                     <button className="del" aria-label="Удалить период"
                       onClick={async () => { if (await ask("Удалить этот период из истории?"))
                         setD((p) => ({ ...p, history: p.history.filter((x) => x.id !== h.id) })); }}>✕</button>

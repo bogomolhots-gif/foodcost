@@ -77,7 +77,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     ? telegram.CloudStorage : null;
   const deviceKey = signed ? `${LEGACY_KEY}:${userId}` : LEGACY_KEY;
   let draft;
-  let localEdit = 0;
+  let readGeneration = 0;
   let deviceSaved = false;
   let status = "device";
   let queue = Promise.resolve();
@@ -145,6 +145,9 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   }
 
   async function load({ useCloud = false, preferDevice = false } = {}) {
+    // A second retry may have already restored or even uploaded a newer
+    // snapshot when the first reply arrives. Edits also retire older reads.
+    const atStart = ++readGeneration;
     const stored = readDevice(deviceKey);
     if (!signed) return { data: stored, status: "device" };
 
@@ -157,22 +160,24 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     if (preferDevice && !useCloud && local?.data?.profile?.consent &&
       String(local.data.profile.tgId) === String(userId)) return cached();
 
-    // A Telegram retry can finish after the next keystroke. Never let it
-    // replace the new draft, persist an old snapshot or cancel its pending sync.
-    const atStart = localEdit;
     const superseded = () => ({ data: draft?.data ?? null, status, superseded: true });
     try {
       let ref = await manifest();
-      if (localEdit !== atStart) return superseded();
+      if (readGeneration !== atStart) return superseded();
       let data;
       try { data = await readSnapshot(ref); }
       catch (error) {
+        if (readGeneration !== atStart) return superseded();
         const current = await manifest();
+        if (readGeneration !== atStart) return superseded();
         if (current?.revision === ref?.revision) throw error;
         ref = current;
         data = await readSnapshot(ref);
       }
-      if (localEdit !== atStart) return superseded();
+      if (readGeneration !== atStart) return superseded();
+      // A confirmed restore can arrive after the remote copy disappeared.
+      // Keep the device draft until Telegram returns an actual snapshot.
+      if (useCloud && !data) return { data: null, status: "unavailable" };
       if (!owned(data)) return cached();
       const base = ref?.revision ?? null;
       const ownCommit = !useCloud && sameRef(local?.pendingCommit?.ref, ref);
@@ -188,7 +193,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       if (local && !useCloud) return accept({ ...local, base, known: true, dirty: true }, pendingStatus(local.data));
       return accept({ data: null, base, known: true, dirty: false }, "cloud");
     } catch {
-      if (localEdit !== atStart) return superseded();
+      if (readGeneration !== atStart) return superseded();
       if (useCloud) return { data: null, status: "unavailable" };
       return cached();
     }
@@ -196,7 +201,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
 
   function saveLocal(data) {
     if (!isCurrent() || !owned(data)) return "failed";
-    localEdit++;
+    readGeneration++;
     draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud,
       pendingCommit: draft?.pendingCommit, lastWrite: draft?.lastWrite };
     deviceSaved = persist(draft);

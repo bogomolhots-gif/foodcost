@@ -1280,3 +1280,45 @@ describe("сохранение", () => {
     await screen.findByRole("button", { name: "Начать считать" });
   });
 });
+
+it("делители в расчёте временно скрывают неверный итог и блокируют отправку до исправления", async () => {
+  seed();
+  const { container } = await boot();
+  fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+  const change = value => fireEvent.change(fieldByLabel("Кальянов за месяц"), { target: { value } });
+  change("");
+  expect(container.querySelector(".big")).toHaveTextContent("—");
+  expect(screen.queryByText("Один кальян стоит")).toBeNull();
+  change("0");
+  fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+  expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Перейти к расчёту" }));
+  change("2000");
+  expect(container.querySelector(".big")).toHaveTextContent("256,5");
+  expect(screen.queryByText("Проверьте поля расчёта")).toBeNull();
+});
+
+it("копейки при удалении расходника, пересчёте и в отчёте совпадают с расчётом за чашу", async () => {
+  seed({ manualGram: "7,01", gramsPerBowl: "13,5", price: "900,07" });
+  const { container } = await boot();
+  fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+  expect(container.querySelector(".big")).toHaveTextContent("159,14");
+  expect(screen.getByText("Остаётся с кальяна").closest(".row")).toHaveTextContent("740,93 ₽");
+  fireEvent.click(screen.getAllByRole("button", { name: "Удалить строку" })[0]);
+  expect(container.querySelector(".big")).toHaveTextContent("158,64");
+  fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+  const text = container.querySelector("textarea.ta").value;
+  expect(text).toContain("Себестоимость кальяна: 158,64 ₽");
+  expect(text).toContain("Цена 900,07 ₽");
+  expect(text).toContain("маржа 741,43 ₽");
+});
+
+it("копейки округляются один раз для всего месяца и сходятся с выручкой", async () => {
+  seed({ manualGram: "7,01", gramsPerBowl: "13,5", price: "900,07", hookahs: "3",
+    bowls: [{ id: "one", sum: "0", qty: "", months: "", name: "Чаши" }], supplies: [] });
+  const { container } = await boot();
+  fireEvent.click(screen.getByRole("button", { name: "4 Отчёт" }));
+  const text = container.querySelector("textarea.ta").value.replace(/\s+/gu, " ");
+  // 3 × 150.635 = 451.905. Rounding each serving first would give 451.92.
+  expect(text).toContain("бюджет 451,91 ₽ · выручка 2 700,21 ₽ · остаток после себестоимости 2 248,30 ₽");
+});

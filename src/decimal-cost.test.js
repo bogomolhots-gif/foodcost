@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { computeCost, computeShelf, computeMixQuote, DEFAULTS, r2 } from "./calc.js";
+import { computeCost, computeShelf, computeMixQuote, DEFAULTS, invalidCostInputs, r2 } from "./calc.js";
 import { computeMenuRecipes } from "./menu.js";
 import { previewInvoice } from "./invoice.js";
 import { venueComparison, venueComparisonCsv } from "./stations.js";
@@ -59,4 +59,34 @@ it("себестоимость и остаток в меню и сравнени
   expect(r2(cost.margin)).toBe(840.86);
   const comparison=venueComparison(state);
   expect(venueComparisonCsv(comparison)).toContain("Зал;159,14;1000;15,91;840,86;");
+});
+
+it("делители проверяются только в активных статьях расчёта", () => {
+  const issues = patch => {
+    const d = { ...DEFAULTS, ...patch };
+    return invalidCostInputs(d, computeCost(d, computeShelf(d)));
+  };
+  for (const value of ["", "0", "0,5"]) expect(issues({ hookahs: value })).not.toHaveLength(0);
+  for (const value of ["", "0"]) {
+    expect(issues({ coalMode: "box", boxPrice: "1200", boxCoals: value })).not.toHaveLength(0);
+    expect(issues({ bowls: [{ sum: "100", months: value }] })).not.toHaveLength(0);
+  }
+  expect(issues({ coalMode: "unit", boxPrice: "1200", boxCoals: "" })).toEqual([]);
+  expect(issues({ coalMode: "box", boxPrice: "1200", coalsPerBowl: "0" })).toEqual([]);
+  expect(issues({ bowls: [{ sum: "1200", months: "0,5" }, { sum: "", months: "" }] })).toEqual([]);
+});
+
+it("делители боя учитывают каждую платную партию и обновляются при удалении строки", () => {
+  const first = { name: "Первая", sum: "30000", qty: "", months: "2" };
+  const last = { name: "Вторая", sum: "1200", qty: "3", months: "1" };
+  const calc = bowls => {
+    const d = { ...DEFAULTS, breakQty: "2", bowls };
+    const cost = computeCost(d, computeShelf(d));
+    return { errors: invalidCostInputs(d, cost), amount: cost.breakMonthly };
+  };
+  const partial = calc([first, last]);
+  expect(partial.errors.join(" ")).toContain("Первая");
+  expect(partial.amount).toBe(0);
+  expect(calc([last])).toEqual({ errors: [], amount: 800 });
+  expect(calc([{ ...first, qty: "49" }, last])).toEqual({ errors: [], amount: 1200 });
 });
