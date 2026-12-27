@@ -97,6 +97,71 @@ it("clears the route after the internal request timeout without replaying the op
   expect(urls().slice(2)).toEqual([backup + "/health", backup + "/food/" + path]);
 });
 
+it.each([502, 504])("rechecks the route after HTTP %i without replaying a write", async status => {
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return response(healthy);
+    return url.startsWith(main) ? response({}, status) : response();
+  });
+  await expect(request(signed, "activity", "POST")).rejects.toMatchObject({ status });
+  expect(urls()).toEqual([main + "/health", main + "/food/activity"]);
+  await request(signed, path);
+  expect(urls().slice(2)).toEqual([backup + "/health", backup + "/food/" + path]);
+});
+
+it.each(["headers", "body"])("bounds stalled %s even when the WebView ignores abort", async stage => {
+  vi.useFakeTimers();
+  const stall = vi.fn(() => new Promise(() => {}));
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return response(healthy);
+    if (!url.startsWith(main)) return response();
+    if (stage === "headers") return stall();
+    await new Promise(resolve => setTimeout(resolve, 750));
+    return { ok: true, status: 200, json: stall };
+  });
+  const settled = vi.fn();
+  const write = request(signed, "activity", "POST").then(settled, settled);
+  await vi.advanceTimersByTimeAsync(5999);
+  expect(stall).toHaveBeenCalledOnce();
+  expect(settled).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: "AbortError" }));
+  await write;
+  expect(urls()).toEqual([main + "/health", main + "/food/activity"]);
+  await request(signed, path);
+  expect(urls().slice(2)).toEqual([backup + "/health", backup + "/food/" + path]);
+});
+
+it("preserves the route when the user cancels a stalled HTTP 200 body", async () => {
+  vi.useFakeTimers();
+  const json = vi.fn(() => new Promise(() => {}));
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return response(healthy);
+    return url.endsWith("slow") ? { ok: true, status: 200, json } : response();
+  });
+  const controller = new AbortController();
+  const settled = vi.fn();
+  const pending = request(signed, "slow", "GET", undefined, controller.signal).then(settled, settled);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(json).toHaveBeenCalledOnce();
+  controller.abort();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(settled).toHaveBeenCalledWith(expect.objectContaining({ name: "AbortError" }));
+  await pending;
+  await request(signed, path);
+  expect(urls()).toEqual([main + "/health", main + "/food/slow", main + "/food/" + path]);
+});
+
+it("rechecks the route after a body stream disconnects", async () => {
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return response(healthy);
+    if (url.endsWith("broken")) return { ...response(), json: async () => { throw new TypeError("disconnected"); } };
+    return response();
+  });
+  await expect(request(signed, "broken")).rejects.toThrow("disconnected");
+  await request(signed, path);
+  expect(urls()).toEqual([main + "/health", main + "/food/broken", backup + "/health", backup + "/food/" + path]);
+});
+
 it("drops a cancelled query before the shared route resolves", async () => {
   let finish;
   const request = await setup(async url => url.endsWith("/health")

@@ -3,11 +3,14 @@
 export const PRODUCTION_ORIGIN = "https://v3340365.hosted-by-vdsina.ru";
 export const RESERVE_ORIGIN = "https://89.110.88.164";
 
-export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitMs = 120, limitMs = 1600 } = {}) {
+// A cold mobile handshake can outlast the first 2.2 s access attempt.
+// The next reader shares the probes, within the original login deadline.
+export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitMs = 120, limitMs = 3200 } = {}) {
   if (primary !== PRODUCTION_ORIGIN) return { choose: () => primary, failed() {} };
   let chosen = "";
   let pending;
   let preferred = primary;
+  let recovering = false;
   const other = origin => origin === primary ? RESERVE_ORIGIN : primary;
 
   function choose() {
@@ -22,7 +25,10 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
       let done = false;
       let startedSecond = false;
       let misses = 0;
-      const fallback = setTimeout(startSecond, waitMs);
+      // A broken session request can coexist with a fast /health response.
+      // Give its peer a head start on recovery. A hard error starts both immediately.
+      const delay = recovering ? Math.max(waitMs, Math.min(750, limitMs / 2)) : waitMs;
+      const fallback = setTimeout(startSecond, delay);
       const cutoff = setTimeout(() => finish(""), limitMs);
 
       function finish(origin) {
@@ -32,6 +38,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         clearTimeout(cutoff);
         control.abort();
         chosen = origin || primary;
+        recovering = false;
         // An unverified standby never receives credentials. The original
         // origin can still serve the request if health probes were blocked.
         resolve(chosen);
@@ -70,6 +77,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
       // Ignore a late failure of an older connection after a successful switch.
       if ((chosen && chosen !== origin) || pending) return;
       preferred = other(origin);
+      recovering = true;
       chosen = "";
     },
   };
