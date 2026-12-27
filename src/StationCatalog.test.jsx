@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubFoodFetch } from "./food-fetch.fixture.js";
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -36,22 +37,22 @@ it("вне приложения и при несовпадении аккаун�
 });
 
 it("отменяет предыдущий запрос при смене текста, не отправляет короткий", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockImplementationOnce(() => new Promise(() => {}))
+  const requests = stubFoodFetch(vi.fn().mockImplementationOnce(() => new Promise(() => {}))
     .mockResolvedValueOnce(success(result)));
   open();
   write("Поиск по Миксологу", "а");
   expect(fetch).not.toHaveBeenCalled();
   write("Поиск по Миксологу", "Малина");
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(requests).toHaveBeenCalledTimes(1));
   write("Поиск по Миксологу", "Космо");
-  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+  expect(requests.mock.calls[0][1].signal.aborted).toBe(true);
   await screen.findByText("Cosmo Flower");
   click("Очистить поиск");
   expect(screen.queryByText("Cosmo Flower")).toBeNull();
 });
 
 it("не списывает вторую поставку для позиции с полки", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(success(result)));
+  stubFoodFetch(async () => success(result));
   const pick = vi.fn(), purchase = vi.fn();
   const product = readFlavorPage(result, 0).items[0];
   open({ shelf: { rows: [product] }, onPick: pick, onPurchase: purchase });
@@ -63,7 +64,7 @@ it("не списывает вторую поставку для позиции 
 });
 
 it("не разрешает повторно добавить тот же аромат в состав", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(success(result)));
+  stubFoodFetch(async () => success(result));
   const rows = readFlavorPage(result, 0).items;
   open({ shelf: { rows }, selected: rows, onPick: vi.fn() });
   write("Поиск по Миксологу", "Космо");
@@ -71,7 +72,7 @@ it("не разрешает повторно добавить тот же аро
 });
 
 it("сохраняет только введённую сумму, не подставляет цену чужой линейки", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(success(result)));
+  stubFoodFetch(async () => success(result));
   const onPurchase = vi.fn();
   open({ initial: { packG: "100", packPrice: "300", brand: "Darkside · Base" }, onPurchase });
   write("Поиск по Миксологу", "Космо");
@@ -90,7 +91,7 @@ it("сохраняет только введённую сумму, не подс
 });
 
 it("ошибка сети оставляет выбор вручную и повторный поиск", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(success(result)));
+  stubFoodFetch(vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(success(result)));
   open();
   write("Поиск по Миксологу", "Космо");
   await screen.findByText(/Не удалось загрузить ароматы/);
@@ -101,7 +102,7 @@ it("ошибка сети оставляет выбор вручную и пов
 it.each(["аромат", "чаша"])("первый ввод остаётся в поле до следующего кадра, %s", async kind => {
   const frames = [];
   if (kind === "аромат") {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(success(result)));
+    stubFoodFetch(async () => success(result));
     open({ initial: { packG: "250" } });
     write("Поиск по Миксологу", "Космо");
     await screen.findByText("Cosmo Flower");

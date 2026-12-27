@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { foodRequests as requests, stubFoodFetch } from "./food-fetch.fixture.js";
+import { PRODUCTION_ORIGIN, RESERVE_ORIGIN } from "./tbf-route.js";
 import React, { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -26,7 +28,6 @@ const plan = () => within(screen.getByRole("region", { name: "План прод�
 const button = (name) => plan().getByRole("button", { name, exact: true });
 const click = name => fireEvent.click(button(name));
 const openPlan = () => click("Открыть план продаж");
-const requests = path => fetch.mock.calls.filter(([url]) => url === `${origin}${path}`);
 
 let status;
 let start;
@@ -38,14 +39,14 @@ beforeEach(() => {
   status = () => ready;
   start = attemptId => pending(attemptId);
   finish = attemptId => pending(attemptId, true);
-  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+  stubFoodFetch(async (url, options) => {
     const path = new URL(url).pathname;
     if (path === "/food/activity") return { ok: true, json: async () => ({ ok: true }) };
     if (path === "/food/adsgram/status") return { ok: true, json: status };
     const { attemptId } = JSON.parse(options.body);
     const result = await (path === "/food/adsgram/start" ? start : finish)(attemptId);
     return { ok: true, json: async () => result };
-  }));
+  });
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
 });
 
@@ -115,6 +116,9 @@ it("регистрирует подписанный запуск один раз
   const quantity = await plan().findByLabelText("Кальянов за смену", {}, { timeout: 4000 });
   const finishCalls = requests("/food/adsgram/finish");
   expect(finishCalls).toHaveLength(2);
+  if (origin === PRODUCTION_ORIGIN) {
+    expect(new Set(finishCalls.map(([url]) => new URL(url).origin))).toEqual(new Set([origin, RESERVE_ORIGIN]));
+  }
   for (const [, options] of finishCalls) expect(JSON.parse(options.body)).toEqual({ attemptId: startedId });
 
   fireEvent.change(quantity, { target: { value: "10" } });

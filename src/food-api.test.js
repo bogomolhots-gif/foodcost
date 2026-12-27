@@ -1,0 +1,130 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { PRODUCTION_ORIGIN as main, RESERVE_ORIGIN as backup } from "./tbf-route.js";
+
+const signed = "synthetic-webapp";
+const path = "catalog/flavors?q=synthetic";
+const healthy = { ok: true, db: true, items: 1 };
+const response = (result = { ok: true }, status = 200) =>
+  ({ ok: status === 200, status, json: async () => result });
+const urls = () => fetch.mock.calls.map(([url]) => url);
+
+async function setup(fetcher, origin = main) {
+  vi.resetModules();
+  vi.stubEnv("VITE_TBF_API_ORIGIN", origin);
+  vi.stubGlobal("fetch", vi.fn(fetcher));
+  return (await import("./food-api.js")).requestFoodApi;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
+
+it("probes only public health URLs once and signs concurrent requests only on the winner", async () => {
+  vi.useFakeTimers();
+  const request = await setup(async url => {
+    if (url === main + "/health") return new Promise(() => {});
+    return response(url.endsWith("/health") ? healthy : { ok: true });
+  });
+  const action = "0".repeat(32);
+  const completed = Promise.all([
+    request(signed, "activity/calculation", "POST", { action }),
+    request(signed, path),
+  ]);
+  expect(urls()).toEqual([main + "/health"]);
+  await vi.advanceTimersByTimeAsync(300);
+  await completed;
+  expect(urls()).toEqual([main + "/health", backup + "/health", backup + "/food/activity/calculation", backup + "/food/" + path]);
+  for (const [, options] of fetch.mock.calls.slice(0, 2)) {
+    expect(options).toMatchObject({ method: "GET", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" });
+    expect(options.headers).toBeUndefined();
+    expect(options.body).toBeUndefined();
+  }
+  expect(fetch.mock.calls[2][1]).toMatchObject({
+    method: "POST", body: JSON.stringify({ action }), redirect: "error", credentials: "omit",
+    headers: { "X-Telegram-Init-Data": signed },
+  });
+  expect(fetch.mock.calls[3][1].headers["X-Telegram-Init-Data"]).toBe(signed);
+});
+
+it("does not replay a failed POST and selects another healthy path only on the next operation", async () => {
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return response(healthy);
+    if (url.startsWith(main)) throw new TypeError("disconnected");
+    return response();
+  });
+  await expect(request(signed, "pilot/report-interest", "POST", { interested: true })).rejects.toThrow("disconnected");
+  expect(urls()).toEqual([main + "/health", main + "/food/pilot/report-interest"]);
+  await request(signed, path);
+  expect(urls().slice(2)).toEqual([backup + "/health", backup + "/food/" + path]);
+});
+
+it("keeps the active route on HTTP errors, invalid JSON and user cancellation", async () => {
+  const request = await setup(async (url, options) => {
+    if (url.endsWith("/health")) return response(healthy);
+    if (url.endsWith("forbidden")) return response({}, 403);
+    if (url.endsWith("invalid")) return { ok: true, json: async () => { throw new SyntaxError("bad JSON"); } };
+    if (url.endsWith("cancel")) return new Promise((_, reject) => {
+      options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    });
+    return response();
+  });
+  await expect(request(signed, "forbidden")).rejects.toMatchObject({ status: 403 });
+  await expect(request(signed, "invalid")).rejects.toThrow("bad JSON");
+  const controller = new AbortController();
+  const cancel = request(signed, "cancel", "GET", undefined, controller.signal);
+  controller.abort();
+  await expect(cancel).rejects.toMatchObject({ name: "AbortError" });
+  await request(signed, path);
+  expect(urls()).toEqual([main + "/health", main + "/food/forbidden", main + "/food/invalid", main + "/food/cancel", main + "/food/" + path]);
+});
+
+it("clears the route after the internal request timeout without replaying the operation", async () => {
+  vi.useFakeTimers();
+  const request = await setup(async (url, options) => {
+    if (url.endsWith("/health")) return response(healthy);
+    if (url.startsWith(main)) return new Promise((_, reject) => {
+      options.signal.addEventListener("abort", () => reject(new DOMException("Timed out", "AbortError")));
+    });
+    return response();
+  });
+  const timeout = expect(request(signed, "activity", "POST")).rejects.toMatchObject({ name: "AbortError" });
+  await vi.advanceTimersByTimeAsync(6000);
+  await timeout;
+  expect(urls()).toEqual([main + "/health", main + "/food/activity"]);
+  await request(signed, path);
+  expect(urls().slice(2)).toEqual([backup + "/health", backup + "/food/" + path]);
+});
+
+it("drops a cancelled query before the shared route resolves", async () => {
+  let finish;
+  const request = await setup(async url => url.endsWith("/health")
+    ? new Promise(resolve => { finish = resolve; }) : response());
+  const controller = new AbortController();
+  const pending = request(signed, path, "GET", undefined, controller.signal);
+  const current = request(signed, "activity", "POST");
+  controller.abort();
+  finish(response(healthy));
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await current;
+  expect(urls()).toEqual([main + "/health", main + "/food/activity"]);
+});
+
+it("never sends credentials to a standby whose health was not confirmed", async () => {
+  const request = await setup(async url => {
+    if (url === main + "/health") throw new TypeError("offline");
+    if (url === backup + "/health") return response({ ...healthy, staging: true });
+    return response();
+  });
+  await request(signed, path);
+  expect(urls()).toEqual([main + "/health", backup + "/health", main + "/food/" + path]);
+});
+
+it("leaves all other configured origins untouched without a health check", async () => {
+  const origin = "https://qa.example.org";
+  const request = await setup(async () => response(), origin);
+  const promise = request(signed, path);
+  expect(urls()).toEqual([origin + "/food/" + path]);
+  await promise;
+});

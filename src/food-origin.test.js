@@ -1,3 +1,4 @@
+import { stubFoodFetch } from "./food-fetch.fixture.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { defaultApiOrigin, foodApiOrigin } from "./food-origin.js";
 import { bowlCatalogUrl } from "./station-catalog.js";
@@ -20,7 +21,7 @@ it("accepts a canonical HTTPS origin or the temporary default for an empty Actio
 
 it("limits signed requests to the built Food API even with a conflicting launch query", async () => {
   vi.stubGlobal("location", new URL("https://example.invalid/foodcost/?api=https://else.invalid&VITE_TBF_API_ORIGIN=https://else.invalid"));
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) })));
+  const signed = stubFoodFetch(async () => ({ ok: true, json: async () => ({ ok: true }) }));
   vi.resetModules();
   const { requestFoodApi } = await import("./food-api.js");
   for (const path of ["../me", "%2e%2e/me", "adsgram/../../me", "/food/activity", "//else.invalid/",
@@ -30,8 +31,8 @@ it("limits signed requests to the built Food API even with a conflicting launch 
   expect(fetch).not.toHaveBeenCalled();
   const path = "catalog/flavors?" + new URLSearchParams({ q: "киви / лимон?" });
   await requestFoodApi("synthetic", path);
-  expect(fetch).toHaveBeenCalledOnce();
-  expect(fetch).toHaveBeenCalledWith(foodApiOrigin(process.env.VITE_TBF_API_ORIGIN) + "/food/" + path,
+  expect(signed).toHaveBeenCalledOnce();
+  expect(signed).toHaveBeenCalledWith(foodApiOrigin(process.env.VITE_TBF_API_ORIGIN) + "/food/" + path,
     expect.objectContaining({ credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
       cache: "no-store", headers: { "X-Telegram-Init-Data": "synthetic" } }));
 });

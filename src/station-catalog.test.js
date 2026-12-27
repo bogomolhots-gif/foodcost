@@ -1,3 +1,4 @@
+import { stubFoodFetch } from "./food-fetch.fixture.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { computeCost, computeMixQuote, computeShelf, DEFAULTS, invalidCostInputs } from "./calc.js";
 import {
@@ -117,13 +118,13 @@ describe("Связь с Миксологом", () => {
     expect(() => readFlavorPage({ ...variants, items: [bad] }, 0)).toThrow();
   });
   it("статический файл получает без подписи, запрос только адресно и с подписью", async () => {
-    vi.stubGlobal("fetch", vi.fn(async url => ({ ok: true, json: async () => url === bowlCatalogUrl ? [bowl] : variants })));
+    const requests = stubFoodFetch(async url => ({ ok: true, json: async () => url === bowlCatalogUrl ? [bowl] : variants }));
     await fetchBowls();
     await expect(searchFlavors(null, "Киви", 0)).rejects.toThrow();
     await searchFlavors({ raw: "fiction", userId: 1 }, "Киви", 0);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch.mock.calls[0][1].headers).toBeUndefined();
-    const [url, options] = fetch.mock.calls[1];
+    expect(requests).toHaveBeenCalledTimes(2);
+    expect(requests.mock.calls[0][1].headers).toBeUndefined();
+    const [url, options] = requests.mock.calls[1];
     expect(new URL(url).pathname).toBe("/food/catalog/flavors");
     expect([...new URL(url).searchParams.entries()]).toEqual([["q", "Киви"], ["limit", "12"], ["offset", "0"]]);
     expect(options).toMatchObject({ method: "GET", headers: { "X-Telegram-Init-Data": "fiction" },

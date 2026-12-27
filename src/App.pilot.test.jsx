@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
+import { foodRequests as requests, stubFoodFetch } from "./food-fetch.fixture.js";
 import React, { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import App from "./App.jsx";
-import { apiOrigin as origin } from "./food-api.js";
 import { DEFAULTS } from "./calc.js";
 
 const first = "/food/activity/first-cost";
@@ -25,8 +25,6 @@ let requestCalculation;
 let requestInterest;
 let interestedAccounts;
 const response = (result, ok = true) => ({ ok, json: async () => result });
-const requests = (path, method) => fetch.mock.calls
-  .filter(([url, options]) => url === origin + path && (!method || options.method === method));
 const click = (name, scope = screen) => fireEvent.click(scope.getByRole("button", { name, exact: true }));
 const change = (label, value, scope = screen) => fireEvent.change(scope.getByLabelText(label), { target: { value } });
 const edit = (label, value) => {
@@ -80,7 +78,7 @@ beforeEach(() => {
     return response({ interested: interestedAccounts.has(id) });
   };
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
-  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+  stubFoodFetch(async (url, options) => {
     const id = JSON.parse(new URLSearchParams(options.headers["X-Telegram-Init-Data"]).get("user")).id;
     const path = new URL(url).pathname;
     if (path === first) return await requestCost();
@@ -88,7 +86,7 @@ beforeEach(() => {
     if (path === interest) return await requestInterest(id, options);
     if (path === "/food/activity") return response({ ok: true });
     throw new Error(`Unexpected Food Cost request: ${path}`);
-  }));
+  });
 });
 
 afterEach(() => {
