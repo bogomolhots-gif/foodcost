@@ -69,7 +69,7 @@ function pendingStatus(data) {
   return exceeds ? "too-large" : "pending";
 }
 
-export function createStationStorage(telegram, storage = globalThis.localStorage) {
+export function createStationStorage(telegram, storage = globalThis.localStorage, isCurrent = () => true) {
   const userId = telegram?.initData ? telegram.initDataUnsafe?.user?.id : null;
   const signed = Number.isSafeInteger(userId) && userId > 0;
   const cloud = signed && telegram.CloudStorage?.getItem && telegram.CloudStorage?.setItem &&
@@ -82,13 +82,24 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   let status = "device";
   let queue = Promise.resolve();
 
+  // Every batch and its callback belong to one launch. This also covers
+  // cleanup after a failed write, which must never delete another user's data.
+  async function call(...args) {
+    if (!isCurrent()) throw new Error("Telegram session changed");
+    const result = await cloudCall(cloud, ...args);
+    if (!isCurrent()) throw new Error("Telegram session changed");
+    return result;
+  }
+
+  const owned = data => !signed || data?.profile?.tgId == null || String(data.profile.tgId) === String(userId);
+
   const readDevice = (key) => {
     try { return parse(storage?.getItem(key)); } catch { return null; }
   };
 
   const persist = (record) => {
     try {
-      if (!storage) return false;
+      if (!storage || !isCurrent() || !owned(record.data)) return false;
       storage.setItem(deviceKey, JSON.stringify(signed ? record : record.data));
       return true;
     } catch {
@@ -97,7 +108,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   };
 
   async function manifest() {
-    const raw = await cloudCall(cloud, "getItem", MANIFEST_KEY);
+    const raw = await call("getItem", MANIFEST_KEY);
     if (!raw) return null;
     const ref = parse(raw);
     if (!validRef(ref)) throw new Error("Invalid CloudStorage manifest");
@@ -106,7 +117,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
 
   async function readSnapshot(ref) {
     if (!ref) {
-      const legacy = await cloudCall(cloud, "getItem", LEGACY_KEY).catch(() => null);
+      const legacy = await call("getItem", LEGACY_KEY).catch(() => null);
       return parse(legacy);
     }
     const keys = chunkKeys(ref);
@@ -114,10 +125,10 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     for (let index = 0; index < keys.length; index += BATCH_SIZE) {
       const batch = keys.slice(index, index + BATCH_SIZE);
       if (cloud.getItems) {
-        const values = await cloudCall(cloud, "getItems", batch);
+        const values = await call("getItems", batch);
         parts.push(...batch.map(key => values?.[key]));
       } else {
-        parts.push(...await Promise.all(batch.map(key => cloudCall(cloud, "getItem", key))));
+        parts.push(...await Promise.all(batch.map(key => call("getItem", key))));
       }
     }
     const data = parts.every(part => typeof part === "string" && part.length) && parse(parts.join(""));
@@ -126,6 +137,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   }
 
   function accept(record, nextStatus) {
+    if (!isCurrent()) return { data: null, status: "unavailable", superseded: true };
     draft = record;
     deviceSaved = !!record && persist(record);
     status = nextStatus;
@@ -137,7 +149,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     if (!signed) return { data: stored, status: "device" };
 
     const legacy = readDevice(LEGACY_KEY);
-    const local = stored?.data ? stored : String(legacy?.profile?.tgId) === String(userId)
+    const local = stored?.data && owned(stored.data) ? stored : String(legacy?.profile?.tgId) === String(userId)
       ? { data: legacy, dirty: true, base: null, known: false } : null;
 
     if (!cloud) return accept(local, "device");
@@ -161,6 +173,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
         data = await readSnapshot(ref);
       }
       if (localEdit !== atStart) return superseded();
+      if (!owned(data)) return cached();
       const base = ref?.revision ?? null;
       const ownCommit = !useCloud && sameRef(local?.pendingCommit?.ref, ref);
       if (ownCommit) removeSnapshot(local.pendingCommit.previous);
@@ -182,6 +195,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   }
 
   function saveLocal(data) {
+    if (!isCurrent() || !owned(data)) return "failed";
     localEdit++;
     draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: !!cloud,
       pendingCommit: draft?.pendingCommit, lastWrite: draft?.lastWrite };
@@ -191,7 +205,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   }
 
   function remove(keys) {
-    if (keys.length && cloud.removeItems) void cloudCall(cloud, "removeItems", keys).catch(() => {});
+    if (keys.length && cloud.removeItems) void call("removeItems", keys).catch(() => {});
   }
 
   function removeSnapshot(ref) {
@@ -241,7 +255,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       const ref = { revision, count: parts.length, ancestors };
       staged = chunkKeys(ref);
       const set = async (key, value) => {
-        if (await cloudCall(cloud, "setItem", key, value) !== true) throw new Error("CloudStorage write failed");
+        if (await call("setItem", key, value) !== true) throw new Error("CloudStorage write failed");
       };
       for (let index = 0; index < staged.length; index += BATCH_SIZE) {
         const writes = await Promise.allSettled(staged.slice(index, index + BATCH_SIZE)
@@ -273,7 +287,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   }
 
   function clearLegacy() {
-    if (!signed) return;
+    if (!signed || !isCurrent()) return;
     if (String(readDevice(LEGACY_KEY)?.profile?.tgId) === String(userId)) {
       try { storage.removeItem(LEGACY_KEY); } catch { /* сохранение управляется отдельным ключом */ }
     }

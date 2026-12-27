@@ -95,14 +95,24 @@ export function useCalculationActivity(launch) {
   const raw = launch?.raw;
   const queue = useMemo(() => ({
     prefix: `foodcost:activity:calculation:v1:${userId}:`, pending: new Set(), sending: new Set(),
+    resumed: null,
   }), [userId]);
 
   const send = useCallback(async action => {
     const session = userId && currentLaunch(userId);
     if (!session || queue.sending.has(action)) return false;
+    const started = queue.resumed;
+    const post = () => requestFoodApi(session.raw, "activity/calculation", "POST", { action });
     queue.sending.add(action);
     try {
-      const result = await requestFoodApi(session.raw, "activity/calculation", "POST", { action });
+      // A reconnect may precede the rejection of a suspended WebView's fetch.
+      // Only this endpoint deduplicates by (user, action), even across days.
+      const result = await post().catch(error => {
+        if (!queue.resumed || queue.resumed === started || document.hidden ||
+            !["TypeError", "NetworkError", "AbortError"].includes(error?.name) ||
+            currentLaunch(userId)?.raw !== session.raw) throw error;
+        return post();
+      });
       if (result?.ok !== true) return false;
       queue.pending.delete(action);
       try { window.localStorage.removeItem(queue.prefix + action); } catch { /* Optional storage. */ }
@@ -123,10 +133,11 @@ export function useCalculationActivity(launch) {
       }
     } catch { /* Only in-memory retries on this device. */ }
     let active = true;
-    const retry = async () => {
-      if (document.hidden) return;
+    const retry = async event => {
+      if (!active || document.hidden || currentLaunch(userId)?.raw !== raw) return;
+      if (event) queue.resumed = Symbol();
       for (const action of queue.pending) {
-        if (!active) break;
+        if (!active || document.hidden || currentLaunch(userId)?.raw !== raw) break;
         if (!queue.sending.has(action) && !(await send(action))) break;
       }
     };
@@ -135,6 +146,7 @@ export function useCalculationActivity(launch) {
     document.addEventListener("visibilitychange", retry);
     return () => {
       active = false;
+      queue.resumed = null;
       window.removeEventListener("online", retry);
       document.removeEventListener("visibilitychange", retry);
     };

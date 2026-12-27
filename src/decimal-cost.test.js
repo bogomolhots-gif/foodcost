@@ -1,0 +1,62 @@
+import { expect, it } from "vitest";
+import { computeCost, computeShelf, computeMixQuote, DEFAULTS, r2 } from "./calc.js";
+import { computeMenuRecipes } from "./menu.js";
+import { previewInvoice } from "./invoice.js";
+import { venueComparison, venueComparisonCsv } from "./stations.js";
+import { purchasePlanCsv } from "./supplier-prices.js";
+
+it("округляет строку накладной до копеек после умножения веса на цену", () => {
+  const { items } = previewInvoice({
+    headerRow: 0, colName: "0", colQty: "1", colSum: "2", unit: "g", priceMode: "unit",
+    grid: [["Аромат", "Вес, г", "Цена"], ["Лайм", "13,5", "5,01"], ["Груша", "17,5", "5,39"]],
+  }, () => "row");
+  expect(items.map(row => row.price)).toEqual(["67.64", "94.33"]);
+  expect(computeShelf({ arrivals: items }).inRub).toBe(161.97);
+  expect(r2(67.6349999)).toBe(67.63);
+  expect(r2(1.005)).toBe(1.01);
+});
+
+it("замер равного остатка не означает перерасход при дробных поставках", () => {
+  const arrivals = Array.from({length: 23}, () => ({ name: "Лайм", grams: "125,1", price: "750,01" }));
+  const measure = end => computeShelf({ arrivals, inv: { Лайм: { end } } });
+  expect(measure("2877,3")).toMatchObject({ hasNegative: false, usedG: 0, usedRub: 0, stockG: 2877.3 });
+  expect(measure("2877,31").hasNegative).toBe(true);
+  expect(measure("2877,29").usedG).toBe(.01);
+});
+
+it("ровно 0,01 г дефицита попадает в заказ и CSV, меньший дефицит остаётся за порогом", () => {
+  const order = grams => computeShelf({ days: "1", purchaseDays: "1", purchaseMode: "packs",
+    arrivals: [{ name: "Лайм", grams, price: "799,92", packG: "33,33" }], inv: { Лайм: { end: "49,99" } } });
+  const result = order("99,99");
+  expect(result.rows[0]).toMatchObject({ toOrder: .01, orderPacks: 1, orderG: 33.33 });
+  expect(result.purchaseRub).toBeCloseTo(266.64, 9);
+  expect(purchasePlanCsv(result.rows, 1)).toContain(";0,01;33,33;1;33,33;266,64;");
+  expect(order("99,9899").purchaseRub).toBe(0);
+});
+
+it("оценивает вес из заказа и складывает экспортируемые суммы строк без потери точности прогноза", () => {
+  const arrivals = ["A", "B", "C"].map(name => ({ name, grams: "100", price: "1000" }));
+  const inv = Object.fromEntries(arrivals.map(({name}) => [name, {end:"0"}]));
+  const shelf = computeShelf({arrivals, inv, days:"3", purchaseDays:"1"});
+  const csv = purchasePlanCsv(shelf.rows, 1).split("\n").slice(1);
+  expect(shelf.rows[0].toOrder).toBeCloseTo(100 / 3, 10);
+  expect(shelf.rows[0].orderG).toBe(33.33);
+  expect(csv.map(line => line.split(";")[9])).toEqual(["333,3", "333,3", "333,3"]);
+  expect(shelf.purchaseRub).toBe(999.90);
+});
+
+it("себестоимость и остаток в меню и сравнении дают ровно цену, месяц сохраняет полную точность", () => {
+  const state = { ...DEFAULTS, profile:{ venue:"Зал" }, seenDemo:true, price:"1000", manualGram:"7,01",
+    hookahs:"2000", gramsPerBowl:"13,5", arrivals:[{ name:"Лайм", grams:"100", price:"701" }] };
+  const shelf=computeShelf(state), cost=computeCost(state,shelf);
+  const parts=[{key:"Лайм",grams:"13,5"}];
+  const quote=computeMixQuote(parts,shelf,cost);
+  expect(quote.total).toBeCloseTo(159.135,9);
+  expect(cost.monthTotal).toBeCloseTo(318270,8);
+  expect(cost.monthProfit).toBeCloseTo(1681730,8);
+  const dish = computeMenuRecipes([{price:state.price,parts}],shelf,cost)[0];
+  expect(dish).toMatchObject({cost:159.14,remaining:840.86});
+  expect(r2(cost.margin)).toBe(840.86);
+  const comparison=venueComparison(state);
+  expect(venueComparisonCsv(comparison)).toContain("Зал;159,14;1000;15,91;840,86;");
+});

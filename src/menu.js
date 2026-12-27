@@ -1,4 +1,4 @@
-import { nonnegativeDecimal, priceRecipe, r2 } from './calc.js';
+import { nonnegativeDecimal, priceRecipe, r2, unitMargin } from './calc.js';
 
 const cleanName = value => typeof value === 'string' ? value.trim().replace(/\s+/gu, ' ') : '';
 export const menuNameKey = value => cleanName(value).toLocaleLowerCase('ru').replaceAll('ё', 'е');
@@ -45,7 +45,7 @@ export function computeMenuRecipes(menu, shelf, cost) {
     const menuPrice = nonnegativeDecimal(recipe.price);
     const complete = quote.total !== null && menuPrice > 0;
     return { ...recipe, grams: quote.grams, cost: quote.total === null ? null : r2(quote.total),
-      remaining: complete ? r2(menuPrice - quote.total) : null,
+      remaining: complete ? unitMargin(menuPrice, quote.total) : null,
       foodCost: complete ? r2(100 * quote.total / menuPrice) : null, menuPrice,
       targetPrice: quote.total === null ? null : quote.targetPrice, lines: quote.lines };
   });

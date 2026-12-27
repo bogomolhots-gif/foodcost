@@ -18,7 +18,27 @@ const invalidAmount = (value, units = null) => {
 };
 const gramsUnit = /\s*г(?:р\.?)?$/iu;
 const rublesUnit = /\s*(?:₽|руб\.?)$/iu;
-export const r2 = (x) => Math.round((isFinite(x) ? x : 0) * 100) / 100;
+// Keep real fractions. Snap only the floating-point noise around a half cent
+// (e.g. 13.5 × 5.01 is represented as 67.63499999999999).
+export function r2(x) {
+  if (!isFinite(x)) return 0;
+  const cents = Math.abs(x) * 100;
+  const half = Math.floor(cents) + 0.5;
+  const tie = Math.abs(cents - half) <= Math.min(1e-7, Number.EPSILON * cents * 2);
+  return Math.sign(x) * Math.round(tie ? half : cents) / 100;
+}
+
+// Receipts are entered in hundredths. A long series of deliveries should
+// still equal the count entered by hand. Preserve finer imported quantities.
+function addAmount(a, b) {
+  const sum = a + b;
+  const nearest = Math.round(sum * 100) / 100;
+  const noise = Number.EPSILON * (Math.abs(a) + Math.abs(b)) * 2;
+  return Math.abs(sum - nearest) <= noise ? nearest : sum;
+}
+
+// Round the cost once. The rest of the selling price is the displayed margin.
+export const unitMargin = (price, total) => r2(r2(price) - r2(total));
 
 export function nonnegativeDecimal(value) {
   const text = String(value ?? "").replace(/\s/g, "").replace(",", ".");
@@ -80,8 +100,8 @@ export function computeShelf(d) {
     const cur = groups.get(key) || { key, name, brand, g: 0, rub: 0, inventoryKey: key };
     const grams = n(a.grams);
     const rubles = nonnegativeDecimal(a.price);
-    cur.g += grams;
-    cur.rub += n(a.price);
+    cur.g = addAmount(cur.g, grams);
+    cur.rub = addAmount(cur.rub, n(a.price));
     if (grams > 0 && rubles !== null && Number.isFinite(rubles / grams)) {
       const source = invoices.get(a.invoiceId) ?? a;
       const enteredDate = source.purchaseDate || String(source.importedAt ?? "").slice(0, 10);
@@ -122,13 +142,11 @@ export function computeShelf(d) {
     const hasPrice = enteredPrice !== null || a.g > 0;
     const prevPrice = enteredPrice ?? (a.g > 0 ? a.rub / a.g : 0);
 
-    const baseG = startG + a.g;
+    const baseG = addAmount(startG, a.g);
     const baseRub = startG * prevPrice + a.rub;
     const perG = baseG > 0 ? baseRub / baseG : prevPrice;
 
-    const rawUsage = counted ? baseG - endG : 0;
-    // Decimal deliveries can differ from a hand-entered total by one ULP.
-    const used = Math.abs(rawUsage) <= Number.EPSILON * Math.max(baseG, endG) * 2 ? 0 : rawUsage;
+    const used = counted ? addAmount(baseG, -endG) : 0;
     const invalidStart = invalidAmount(iv.start, gramsUnit);
     const invalidEnd = counted && (invalidAmount(iv.end, gramsUnit) || (!invalidStart && used < 0));
     const invalidCount = invalidStart || invalidEnd;
@@ -143,11 +161,14 @@ export function computeShelf(d) {
       ...(typeof previousTerms.supplier === "string" && previousTerms.supplier && { supplier: previousTerms.supplier }),
     };
     const latest = newestPurchase(a.latest, carried);
-    const toOrder = Math.max(perDay * purchaseDays - stockNow, 0);
+    const toOrder = Math.max(addAmount(perDay * purchaseDays, -stockNow), 0);
     const orderPacks = d.purchaseMode === "packs" && latest?.packG && toOrder >= 0.01
       ? Math.ceil(r2(toOrder) / latest.packG - 1e-10) : null;
-    const orderG = orderPacks === null ? toOrder : orderPacks * latest.packG;
+    // Keep the demand forecast exact. Price the quantity that is actually
+    // copied to the order, then sum the same cents as in the purchase CSV.
+    const orderG = orderPacks === null ? r2(toOrder) : orderPacks * latest.packG;
     const orderPrice = latest?.pricePerG ?? (hasPrice && !missingOpeningPrice ? perG : null);
+    const orderValue = orderPrice === null ? null : orderG * orderPrice;
 
     return {
       key: a.key, inventoryKey: a.inventoryKey, name: a.name, brand: a.brand,
@@ -160,18 +181,18 @@ export function computeShelf(d) {
       perDay,
       daysLeft: perDay > 0 ? stockNow / perDay : null,
       toOrder, orderG, orderPacks, latest,
-      orderRub: orderPrice === null ? null : orderG * orderPrice,
+      orderRub: Number.isFinite(orderValue) ? r2(orderValue) : null,
     };
   });
 
   rows.sort((x, y) => (y.used - x.used) || (y.inG - x.inG) || x.name.localeCompare(y.name));
 
   const countedRows = rows.filter((r) => r.counted && !r.invalidCount);
-  const usedG = countedRows.reduce((s, r) => s + r.used, 0);
+  const usedG = countedRows.reduce((s, r) => addAmount(s, r.used), 0);
   const usedRub = countedRows.reduce((s, r) => s + r.usedRub, 0);
   const pricedUsedG = countedRows.filter(row => row.hasPrice).reduce((sum, row) => sum + row.used, 0);
-  const inG = rows.reduce((s, r) => s + r.inG, 0);
-  const inRub = rows.reduce((s, r) => s + r.inRub, 0);
+  const inG = rows.reduce((s, r) => addAmount(s, r.inG), 0);
+  const inRub = rows.reduce((s, r) => addAmount(s, r.inRub), 0);
   const availableG = rows.filter(row => row.hasPrice).reduce((sum, row) => sum + row.baseG, 0);
   const availableRub = rows.reduce((s, r) => s + r.baseRub, 0);
 
@@ -180,7 +201,7 @@ export function computeShelf(d) {
     anyCounted: countedRows.length > 0,
     hasNegative: rows.some((r) => r.invalidCount),
     inG, inRub,
-    stockG: rows.reduce((s, r) => s + r.stockNow, 0),
+    stockG: rows.reduce((s, r) => addAmount(s, r.stockNow), 0),
     stockRub: rows.reduce((s, r) => s + r.stockRub, 0),
     usedG, usedRub,
     pricedUsedG, pricedAvailableG: availableG,
@@ -189,7 +210,7 @@ export function computeShelf(d) {
     avgStock: inG > 0 ? inRub / inG : 0,
     avgAvailable: availableG > 0 ? availableRub / availableG : 0,
     purchaseDays,
-    purchaseRub: rows.reduce((sum, row) => sum + (row.toOrder >= 0.01 ? row.orderRub ?? 0 : 0), 0),
+    purchaseRub: rows.reduce((sum, row) => row.toOrder >= 0.01 ? addAmount(sum, row.orderRub ?? 0) : sum, 0),
     purchaseQuoteMissing: rows.filter(row => row.toOrder >= 0.01 && row.orderRub === null).length,
   };
 }
@@ -256,7 +277,7 @@ export function computeCost(d, shelf) {
     tobacco, coal, bowls, supplies, total,
     price,
     targetFoodCost, targetPrice, costBudget,
-    margin: price - total,
+    margin: unitMargin(price, total),
     fc: price > 0 ? (total / price) * 100 : 0,
     markup: total > 0 && price > 0 ? (price / total - 1) * 100 : 0,
     factHookahs, factGrams, deltaG,
@@ -284,7 +305,7 @@ export function priceRecipe(parts, products, cost) {
     const label = product ? (product.brand ? `${product.brand} · ${product.name}` : product.name) : part.label;
     return { ...part, label, weight, price, missing: !product, subtotal: price !== null && weight > 0 ? weight * price : null };
   });
-  const grams = lines.reduce((sum, line) => sum + (line.weight ?? 0), 0);
+  const grams = lines.reduce((sum, line) => addAmount(sum, line.weight ?? 0), 0);
   const extras = cost.coal + cost.bowls + cost.supplies;
   const complete = lines.length > 0 && lines.every(line => Number.isFinite(line.subtotal)) &&
     [cost.coal, cost.bowls, cost.supplies].every(value => Number.isFinite(value) && value >= 0);

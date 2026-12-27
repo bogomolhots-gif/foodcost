@@ -14,7 +14,7 @@ function launchContext() {
   return { data, telegram };
 }
 
-function canOpenStation(context) {
+export function canOpenStation(context = launchContext()) {
   const tg = window.Telegram?.WebApp;
   if (!tg?.initData) {
     return !context.telegram && !tg?.initDataUnsafe?.user && (!tg?.platform || tg.platform === "unknown");

@@ -97,6 +97,97 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("показывает другой профиль при возврате из фона и не отдаёт ему незавершённую правку", async () => {
+  const values = new Map();
+  const setItem = vi.fn((key, value, done) => { values.set(key, value); done(null, true); });
+  telegram.CloudStorage = { getItem: (key, done) => done(null, values.get(key) ?? null), setItem };
+  saveStation(account, { seenDemo: true });
+  saveStation(other, { seenDemo: true, manualGram: "14" });
+  await boot();
+  change(/Сколько стоит грамм/, "9,75");
+  launch(other);
+  await act(async () => window.dispatchEvent(new Event("pageshow")));
+  await waitFor(() => expect(screen.getByLabelText(/Сколько стоит грамм/)).toHaveValue("14"));
+  await act(async () => new Promise(resolve => setTimeout(resolve, 750)));
+  expect(setItem).not.toHaveBeenCalled();
+  expect(requests(calculation)).toHaveLength(0);
+
+  launch(account, "new-session");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await waitFor(() => expect(screen.getByLabelText(/Сколько стоит грамм/)).toHaveValue("9,75"));
+});
+
+it("не записывает данные другого сеанса под прежним ключом после позднего ответа Telegram", async () => {
+  saveStation(account, { manualGram: "8" });
+  saveStation(other, { manualGram: "14" });
+  const old = localStorage.getItem(`foodcost:station:v3:${account}`);
+  const second = JSON.parse(localStorage.getItem(`foodcost:station:v3:${other}`)).data;
+  let finish;
+  const getItem = (key, done) => {
+    if (telegram.initDataUnsafe.user.id === account) {
+      finish = () => done(null, JSON.stringify({ revision: "a1", count: 1 }));
+      return;
+    }
+    const parts = {
+      foodcost_station_v4: JSON.stringify({ revision: "b2", count: 1 }),
+      foodcost_station_v4_b2_0: JSON.stringify(second),
+    };
+    done(null, parts[key] ?? null);
+  };
+  telegram.CloudStorage = { getItem, setItem: vi.fn() };
+  render(<App />);
+  launch(other);
+  await act(async () => finish());
+  await waitFor(() => expect(screen.getByLabelText(/Сколько стоит грамм/)).toHaveValue("14"));
+  expect(localStorage.getItem(`foodcost:station:v3:${account}`)).toEqual(old);
+  expect(telegram.CloudStorage.setItem).not.toHaveBeenCalled();
+});
+
+it("запоздавшая проверка версии не начинает запись под другим профилем даже без события активации", async () => {
+  const online = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+  const getItem = vi.fn();
+  const setItem = vi.fn((_key, _value, done) => done(null, true));
+  telegram.CloudStorage = { getItem, setItem };
+  saveStation();
+  saveStation(other, { manualGram: "14" });
+  await boot();
+  online.mockReturnValue(true);
+  change(/Сколько стоит грамм/, "10,25");
+  await waitFor(() => expect(getItem).toHaveBeenCalled(), { timeout: 2000 });
+  launch(other);
+  await act(async () => getItem.mock.calls[0][1](null, null));
+  expect(setItem).not.toHaveBeenCalled();
+  expect(JSON.parse(localStorage.getItem(`foodcost:station:v3:${account}`)).data.manualGram).toBe("10,25");
+});
+
+it("проверяет данные входа при смене аккаунта и не открывает прежний или анонимный профиль", async () => {
+  saveStation(account);
+  saveStation(other, { manualGram: "14" });
+  window.history.replaceState(null, "", "/#" + new URLSearchParams({ tgWebAppData: telegram.initData }));
+  await boot();
+  launch(other);
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  expect(screen.queryByLabelText(/Сколько стоит грамм/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Сеанс изменился/)).toBeVisible();
+
+  window.history.replaceState(null, "", "/");
+  launch(account);
+  await act(async () => window.dispatchEvent(new Event("pageshow")));
+  expect(await screen.findByLabelText(/Сколько стоит грамм/)).toHaveValue("8");
+  telegram.initData = "";
+  telegram.initDataUnsafe = {};
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(screen.getByText(/Сеанс изменился/)).toBeVisible();
+  expect(screen.queryByLabelText(/Сколько стоит грамм/)).not.toBeInTheDocument();
+});
+
+it("не открывает локальную копию чужого владельца, даже когда ключ указывает на текущий аккаунт", async () => {
+  saveStation(account, { profile: { ...profile, tgId: other }, manualGram: "14" });
+  render(<App />);
+  expect(await screen.findByRole("button", { name: "Начать считать" })).toBeVisible();
+  expect(screen.queryByLabelText(/Сколько стоит грамм/)).not.toBeInTheDocument();
+});
+
 it("открывает расчёт без ожидания сети и сохраняет дробные правки во время повторной загрузки", async () => {
   const online = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
   const getItem = vi.fn();
@@ -527,3 +618,45 @@ it("не дублирует ещё не подтверждённое дейст�
   expect(requests(calculation)).toHaveLength(1);
   verifyCost("328,5 ₽");
 });
+
+it("помнит восстановление сети до завершения зависшего расчёта и повторяет тот же ключ один раз", async () => {
+  saveStation();
+  await boot();
+  let disconnect;
+  requestCalculation = () => new Promise((_, reject) => { disconnect = reject; });
+  edit(/Сколько стоит грамм/, "11");
+  const body = requests(calculation)[0][1].body;
+  const key = "foodcost:activity:calculation:v1:" + account + ":" + JSON.parse(body).action;
+  window.dispatchEvent(new Event("online"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(requests(calculation)).toHaveLength(1);
+  requestCalculation = () => response({ ok: true });
+  await act(async () => disconnect(new TypeError("disconnected")));
+  expect(requests(calculation)).toHaveLength(2);
+  expect(requests(calculation)[1][1].body).toBe(body);
+  expect(requests(calculation)[1][1].headers["X-Telegram-Init-Data"]).toBe(telegram.initData);
+  expect(localStorage.getItem(key)).toBeNull();
+  await act(async () => window.dispatchEvent(new Event("online")));
+  expect(requests(calculation)).toHaveLength(2);
+});
+
+it.each(["другая учётка", "закрытие", "401", "429", "без восстановления", "повторный обрыв"])(
+  "ограничивает досылку расчёта после обрыва (%s)", async mode => {
+    saveStation();
+    const app = await boot();
+    let finish;
+    requestCalculation = () => new Promise((resolve, reject) => {
+      finish = () => Number(mode) ? resolve({ ok: false, status: Number(mode) }) :
+        reject(new DOMException("Aborted", "AbortError"));
+    });
+    edit(/Сколько стоит грамм/, "11");
+    if (mode !== "без восстановления") window.dispatchEvent(new Event("online"));
+    if (mode === "другая учётка") launch(other);
+    if (mode === "закрытие") app.unmount();
+    requestCalculation = () => { throw new TypeError("still offline"); };
+    await act(async () => finish());
+    expect(requests(calculation)).toHaveLength(mode === "повторный обрыв" ? 2 : 1);
+    const action = JSON.parse(requests(calculation)[0][1].body).action;
+    expect(localStorage.getItem("foodcost:activity:calculation:v1:" + account + ":" + action)).toBe("pending");
+  },
+);

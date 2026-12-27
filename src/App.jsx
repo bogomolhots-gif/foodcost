@@ -4,6 +4,7 @@ import { n, r2, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, pr
 import { readBowl, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
+import { canOpenStation } from "./food-start.js";
 import { createStationStorage } from "./storage.js";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
@@ -1009,11 +1010,42 @@ function Onboarding({ onDone, storageNotice, theme, tg }) {
 /* ══════════════════════════════════════════════════════════ */
 export default function FoodCost() {
   const tg = currentTelegram();
-  const userId = tg?.initData ? tg.initDataUnsafe?.user?.id : null;
-  return <FoodCostStation key={userId ?? "browser"} tg={tg} />;
+  const raw = tg?.initData;
+  const userId = tg?.initDataUnsafe?.user?.id;
+  const [signed] = useState(() => !!foodPilotLaunch(tg));
+  const [generation, restart] = useState(0);
+  // A restored WebView can reuse the same SDK object for another account.
+  // Retire the old station permanently, even if its user later returns.
+  const current = useMemo(() => {
+    let expired = false;
+    return () => {
+      if (!expired && (currentTelegram() !== tg || tg?.initData !== raw || tg?.initDataUnsafe?.user?.id !== userId)) {
+        expired = true;
+        restart(generation + 1);
+      }
+      return !expired;
+    };
+  }, [tg, raw, userId, generation]);
+  useEffect(() => {
+    window.addEventListener("pageshow", current);
+    window.addEventListener("focus", current);
+    document.addEventListener("visibilitychange", current);
+    tg?.onEvent?.("activated", current);
+    return () => {
+      window.removeEventListener("pageshow", current);
+      window.removeEventListener("focus", current);
+      document.removeEventListener("visibilitychange", current);
+      tg?.offEvent?.("activated", current);
+    };
+  }, [tg, current]);
+  if (generation && ((signed && !foodPilotLaunch(tg)) || !canOpenStation())) {
+    return <div id="food-start"><p role="status">Сеанс изменился. Откройте Food Cost заново через Telegram.</p>
+      <button onClick={() => window.location.reload()}>Повторить</button></div>;
+  }
+  return <FoodCostStation key={generation + ":" + (userId ?? "browser")} tg={tg} current={current} />;
 }
 
-function FoodCostStation({ tg }) {
+function FoodCostStation({ tg, current }) {
   const theme = useFoodTheme(tg);
   const support = useFoodCostSupport(tg);
   const salesReward = useFoodReward(tg);
@@ -1021,7 +1053,7 @@ function FoodCostStation({ tg }) {
   const recordFirstCost = useFirstCost(pilotLaunch);
   const recordCalculation = useCalculationActivity(pilotLaunch);
   const surfaceOpened = useRef(false);
-  const store = useMemo(() => createStationStorage(tg), [tg]);
+  const store = useMemo(() => createStationStorage(tg, undefined, current), [tg, current]);
   const savedState = useRef(null);
   const costEdit = useRef(null);
   const mixEdit = useRef(null);
@@ -1168,7 +1200,7 @@ function FoodCostStation({ tg }) {
     let active = true;
     (async () => {
       const loaded = await store.load({ preferDevice: navigator.onLine === false });
-      if (!active) return;
+      if (!active || loaded.superseded) return;
       const next = { ...DEFAULTS, ...loaded.data };
       savedState.current = next;
       setD(next);
