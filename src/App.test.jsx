@@ -1641,3 +1641,40 @@ describe("безопасный прогноз закупки", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+it("продажи по кассе — не отправляет ошибочный факт и возвращает к полю даже после удаления замера", async () => {
+  seed({ arrivals: [{ id: "one", name: "Лайм", grams: "1000", price: "8000" }], inv: { Лайм: { end: "0" } } });
+  const { container } = await boot();
+  const button = name => screen.getByRole("button", { name });
+  const sales = () => fieldByLabel("Кальянов продано за период");
+  const change = (field, value) => fireEvent.change(field, { target: { value } });
+  fireEvent.click(button("2 Остатки"));
+  change(sales(), "4о");
+  expect(screen.queryByText("За период это")).toBeNull();
+  expect(sales()).toHaveAttribute("aria-invalid", "true");
+  expect(button("Закрыть период и начать новый")).toBeDisabled();
+  change(screen.getByLabelText("Лайм: осталось"), "");
+  fireEvent.click(button("4 Отчёт"));
+  expect(container.querySelector("textarea.ta").value).toContain("по кассе");
+  expect(button("Отправить отчёт")).toBeDisabled();
+  fireEvent.click(button("Проверить продажи"));
+  expect(screen.getByRole("region", { name: "Сколько реально кладёте в чашу" })).toHaveFocus();
+  expect(sales()).toHaveValue("4о");
+  change(sales(), "40");
+  change(screen.getByLabelText("Лайм: осталось"), "0");
+  expect(sales()).not.toHaveAttribute("aria-invalid");
+  expect(screen.getByText("За период это").closest(".row")).toHaveTextContent("+320 ₽");
+  fireEvent.click(button("Закрыть период и начать новый"));
+  await screen.findByText("Закрытые периоды · 1");
+  expect(JSON.parse(localStorage.getItem(KEY)).history[0]).toMatchObject({ factHookahs: 40, factGrams: 25, deltaRub: 320 });
+});
+
+it("продажи по кассе — сверяет граммы за период без округления на чашу", async () => {
+  seed({ arrivals: [{ id: "one", name: "Лайм", grams: "48,01", price: "408,09" }], inv: { Лайм: { end: "0" } },
+    factHookahs: "2", manualGram: "8,50", gramSource: "manual" });
+  await boot();
+  fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+  const total = screen.getByText("За период это").closest(".row");
+  expect(total).toHaveTextContent("0,01 г × 8,50 ₽/г");
+  expect(total).toHaveTextContent("+0,09 ₽");
+});

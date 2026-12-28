@@ -1351,7 +1351,7 @@ function FoodCostStation({ tg, current }) {
   const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
   const tobaccoIssues = tobaccoInputIssues(d, c);
   const needsCostFix = costInputIssues.length > 0;
-  const needsReportFix = needsCostFix || shelf.hasNegative || shelf.invalidDays;
+  const needsReportFix = needsCostFix || shelf.hasNegative || shelf.invalidDays || c.invalidFactHookahs;
 
   const usableStationCost = (station, cost) => Number.isFinite(cost.total) && cost.total > 0 &&
     invalidCostInputs(station, cost).length === 0 &&
@@ -1842,6 +1842,7 @@ function FoodCostStation({ tg, current }) {
   const report = useMemo(() => {
     if (tab !== "rep") return "";
     if (needsCostFix) return "Проверьте поля на вкладке «3 Расчёт». После исправления здесь появится готовый отчёт.";
+    if (c.invalidFactHookahs) return "Проверьте количество кальянов по кассе на вкладке «2 Остатки».";
     if (shelf.invalidDays) return "Укажите, сколько дней прошло между пересчётами, на вкладке «2 Остатки».";
     if (shelf.hasNegative) return "Исправьте отмеченные веса на вкладке «2 Остатки», чтобы подготовить отчёт.";
     const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
@@ -2582,7 +2583,6 @@ function FoodCostStation({ tg, current }) {
             <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
 
             {shelf.anyCounted && (
-              <>
                 <Section title="Сколько выкурили">
                   {consumption.slice(0, usageLimit).map((r) => (
                     <div className="row bar" key={r.key}>
@@ -2602,17 +2602,22 @@ function FoodCostStation({ tg, current }) {
                   <Stat label="Грамм по реализации" note="По учтённой стоимости и весу"
                     value={shelf.pricedUsedG > 0 ? `${f(shelf.avgSold, 2)} ₽` : "—"} strong />
                 </Section>
+            )}
 
-                <Section title="Сколько реально кладёте в чашу"
-                  footer={shelf.unmeasuredCount || shelf.hasNegative
+            {(shelf.rows.length > 0 || !!d.factHookahs) && (
+                <Section id="food-sales-count" title="Сколько реально кладёте в чашу"
+                  footer={c.invalidFactHookahs ? null : !shelf.anyCounted || shelf.unmeasuredCount || shelf.hasNegative
                     ? "Фактическую закладку и разницу в рублях покажем после пересчёта всей полки. Если ничего не осталось, введите 0."
                     : tobaccoIssues.weight ? "Укажите закладку в разделе «3 Расчёт», чтобы сравнить её с фактическим расходом."
                     : c.factGrams > 0
                     ? "Плюс — кладёте больше нормы и платите за это. Минус — кладёте меньше, и это уже вопрос к гостю."
                     : "Введите количество кальянов по кассе — покажу, сколько граммов уходит на один кальян на самом деле."}>
                   <Field label="Кальянов продано за период" hint="по кассе" unit="шт" value={d.factHookahs}
-                    placeholder="0" onChange={(v) => set({ factHookahs: v })} />
-                  {!tobaccoIssues.weight && <Stat label="Табака хватило бы на" note={`${weight(shelf.usedG)} г ÷ ${weight(c.gramsPerBowl)} г`}
+                    inputMode="numeric" invalid={c.invalidFactHookahs} placeholder="0" onChange={(v) => set({ factHookahs: v })} />
+                  {c.invalidFactHookahs && <div className="row alert" role="alert">
+                    Введите целое число от 0 или оставьте поле пустым.
+                  </div>}
+                  {shelf.anyCounted && !tobaccoIssues.weight && <Stat label="Табака хватило бы на" note={`${weight(shelf.usedG)} г ÷ ${weight(c.gramsPerBowl)} г`}
                     value={bowlCount(c.hookahsByTobacco)} />}
                   {c.factGrams > 0 && (
                     <>
@@ -2621,13 +2626,19 @@ function FoodCostStation({ tg, current }) {
                       {!tobaccoIssues.weight && <Stat label={`Норма — ${weight(c.gramsPerBowl)} г, разница`}
                         value={`${r2(c.deltaG) > 0 ? "+" : ""}${dose(c.deltaG)} г`}
                         tone={c.deltaG > 0 ? "warn" : "ok"} />}
-                      {!tobaccoIssues.weight && !tobaccoIssues.price && <Stat label="За период это" note="разница × кальяны × цена грамма" strong
+                      {!tobaccoIssues.weight && !tobaccoIssues.price && <Stat label="За период это" strong
+                        note={r2(c.excessG) === c.excessG && r2(c.avgGram) === c.avgGram
+                          ? `${weight(c.excessG)} г × ${f(c.avgGram, 2)} ₽/г`
+                          : "По общему расходу без округления на чашу"}
                         tone={c.deltaRub > 0 ? "warn" : "ok"}
                         value={`${r2(c.deltaRub) > 0 ? "+" : ""}${money(c.deltaRub)} ₽`} />}
                     </>
                   )}
                 </Section>
+            )}
 
+            {shelf.anyCounted && (
+              <>
                 <Section id={guideTargets.purchasing.id} title="Что заказать"
                   footer={shelf.purchaseDays !== null && "Закупка рассчитана по расходу и цене самой свежей поставки. Для поставок без даты учитывается порядок внесения."}>
                   <Field label="Запас на" unit="дней" value={d.purchaseDays} invalid={shelf.invalidPurchaseDays}
@@ -2854,6 +2865,10 @@ function FoodCostStation({ tg, current }) {
 
             <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
             {shelf.hasNegative && <InventoryInputNotice onEdit={reviewInventory} />}
+            {c.invalidFactHookahs && <Section>
+              <div className="row alert" role="alert">Укажите целое число кальянов по кассе или оставьте поле пустым.</div>
+              <Tap onClick={() => { setGuideTarget({ id: "food-sales-count" }); setTab("inv"); }}>Проверить продажи</Tap>
+            </Section>}
             {shelf.invalidDays && <Section>
               <div className="row alert" role="alert">Проверьте число дней между пересчётами.</div>
               <Tap onClick={reviewPeriod}>Проверить период</Tap>

@@ -47,6 +47,17 @@ export function nonnegativeDecimal(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+// Till exports may contain grouped thousands, decimal zeros and a unit.
+// Never accept the numeric prefix of a malformed sale count.
+function readTillCount(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return 0;
+  const match = /^(\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[.,]0+)?(?:\s*шт\.?)?$/iu.exec(text);
+  if (!match) return null;
+  const count = Number(match[1].replace(/\s/g, ""));
+  return Number.isSafeInteger(count) ? count : null;
+}
+
 export function validPurchaseDate(date) {
   if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(date)) return false;
   const value = new Date(`${date}T00:00:00Z`);
@@ -324,12 +335,15 @@ export function computeCost(d, shelf) {
   const targetFoodCost = target > 0 && target <= 100 ? target : null;
   const targetPrice = menuPriceFor(total, targetFoodCost);
   const costBudget = targetFoodCost && price > 0 ? price * (targetFoodCost / 100) : null;
-  const factHookahs = n(d.factHookahs);
+  const sales = readTillCount(d.factHookahs);
+  const factHookahs = sales ?? 0;
   // The till covers the whole shelf. Comparing partial usage to all sales
   // would invent an apparent saving while the count is still in progress.
   const complete = shelf.anyCounted && !shelf.hasNegative && !shelf.unmeasuredCount;
   const factGrams = factHookahs > 0 && complete ? shelf.usedG / factHookahs : 0;
-  const deltaG = factGrams > 0 ? factGrams - gramsPerBowl : 0;
+  // Compare the period totals before dividing to preserve half-kopeck ties.
+  const excess = factGrams > 0 ? addAmount(shelf.usedG, -gramsPerBowl * factHookahs) : 0;
+  const deltaG = factGrams > 0 ? excess / factHookahs : 0;
 
   return {
     hookahs, gramsPerBowl, avgGram, avgAuto, autoPriceFallback, coalUnit, bowlUnit,
@@ -340,8 +354,8 @@ export function computeCost(d, shelf) {
     margin: unitMargin(price, total),
     fc: price > 0 ? (total / price) * 100 : 0,
     markup: total > 0 && price > 0 ? (price / total - 1) * 100 : 0,
-    factHookahs, factGrams, deltaG,
-    deltaRub: deltaG * factHookahs * avgGram,
+    factHookahs, invalidFactHookahs: sales === null, factGrams, deltaG,
+    excessG: excess, deltaRub: excess * avgGram,
     hookahsByTobacco: gramsPerBowl > 0 ? shelf.usedG / gramsPerBowl : 0,
     monthTobaccoG: hookahs * gramsPerBowl,
     monthTobaccoRub: hookahs * tobacco,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeShelf, computeCost, computeMixQuote, DEFAULTS, n } from "./calc.js";
+import { computeShelf, computeCost, computeMixQuote, DEFAULTS, n, r2 } from "./calc.js";
 
 /* Каждый тест собирает состояние приложения так же, как это делает интерфейс:
    все поля — строки, потому что приходят из <input>. */
@@ -608,5 +608,34 @@ describe("длительность пересчёта и заказа", () => {
     expect(measure({ purchaseDays: "" })).toMatchObject({ purchaseDays: 30, purchaseRub: 1600 });
     expect(measure({ days: "30,5", purchaseDays: "" })).toMatchObject({ purchaseDays: 30.5, purchaseRub: 1600 });
     expect(measure({ purchaseDays: "45,5" })).toMatchObject({ purchaseDays: 45.5, purchaseRub: 4800 });
+  });
+});
+
+describe("продажи по кассе", () => {
+  const sold = (factHookahs, grams = "1000", manualGram = "8") => both({
+    factHookahs, gramsPerBowl: "24", gramSource: "manual", manualGram,
+    arrivals: [{ name: "Лайм", grams, price: "8000" }], inv: { Лайм: { end: "0" } },
+  }).c;
+
+  it("не считает по обрывку числа, долям кальяна или отрицательному количеству", () => {
+    for (const raw of ["4о", "4/0", "40,5", "0,1", "-40", "4.4.4", "40 20", "9 007 199 254 740 992"]) {
+      expect(sold(raw), raw).toMatchObject({ invalidFactHookahs: true, factHookahs: 0, factGrams: 0, deltaRub: 0 });
+    }
+  });
+
+  it("разрешает пропуск, ноль и целое число из кассовой выгрузки", () => {
+    for (const raw of [undefined, "", " ", 0, "0"]) {
+      expect(sold(raw)).toMatchObject({ invalidFactHookahs: false, factHookahs: 0, factGrams: 0, deltaRub: 0 });
+    }
+    for (const raw of [40, "40", "40,00", "40 шт."]) {
+      expect(sold(raw)).toMatchObject({ invalidFactHookahs: false, factHookahs: 40, factGrams: 25, deltaRub: 320 });
+    }
+    expect(sold("1 000 шт").factHookahs).toBe(1000);
+  });
+
+  it("сверяет с общей нормой до деления и сохраняет копейку при расхождении в обе стороны", () => {
+    expect(r2(sold("2", "48,01", "8,50").deltaRub)).toBe(0.09);
+    expect(r2(sold("2", "47,99", "8,50").deltaRub)).toBe(-0.09);
+    expect(sold("2", "48,001", "8").deltaRub).toBeCloseTo(0.008, 10);
   });
 });
