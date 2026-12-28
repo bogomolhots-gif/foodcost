@@ -249,18 +249,27 @@ export function coalPurchasePlan(d) {
   return { required, boxes, left: quantity - required, cash: r2(cash) };
 }
 
+// Blanking a field to type a replacement must not turn a draft into
+// a free ingredient. An explicit zero or a priced shelf is still valid.
+export function tobaccoInputIssues(d, cost) {
+  const issues = {};
+  if (!filled(d.gramsPerBowl) || invalidAmount(d.gramsPerBowl, gramsUnit)) issues.weight = "Закладка в чашу";
+  if ((d.gramSource !== "auto" || cost.autoPriceFallback) &&
+      (!filled(d.manualGram) || invalidAmount(d.manualGram, rublesUnit))) issues.price = "Цена грамма";
+  return issues;
+}
+
 export function invalidCostInputs(d, cost) {
   // The calculator stays finite while the user is typing. Do not treat its
   // temporary division fallbacks as completed costs in the UI or a report.
   const issues = [];
   if (!invalidAmount(d.hookahs) && n(d.hookahs) < 1) issues.push("Кальянов за месяц (от 1)");
-  issues.push(...Object.values(coalInputIssues(d)));
+  issues.push(...Object.values(tobaccoInputIssues(d, cost)), ...Object.values(coalInputIssues(d)));
   const fields = [
-    ["Закладка в чашу", d.gramsPerBowl, gramsUnit], ["Кальянов за месяц", d.hookahs],
+    ["Кальянов за месяц", d.hookahs],
     ["Цена в меню", d.price, rublesUnit], ["Целевой food cost", d.targetFoodCost, /%$/u],
     ["Бой чаш", d.breakQty],
   ];
-  if (d.gramSource === "manual" || cost.autoPriceFallback) fields.push(["Цена грамма", d.manualGram, rublesUnit]);
   for (const bowl of d.bowls ?? []) {
     const label = bowl.name || "Чаши";
     if (n(bowl.sum) > 0) {

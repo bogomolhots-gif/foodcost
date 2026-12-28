@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs, coalInputIssues, coalPurchasePlan } from "./calc.js";
+import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
 import { readBowl, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
@@ -1349,6 +1349,7 @@ function FoodCostStation({ tg, current }) {
     };
   }, [shelf.rows]);
   const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
+  const tobaccoIssues = tobaccoInputIssues(d, c);
   const needsCostFix = costInputIssues.length > 0;
   const needsReportFix = needsCostFix || shelf.hasNegative;
 
@@ -1392,6 +1393,26 @@ function FoodCostStation({ tg, current }) {
     costEdit.current ??= { before: c };
     costEdit.current.valid = nonnegativeDecimal(value) !== null;
   };
+
+  // The totals and the notice above this section change height when a
+  // required number is cleared. Keep that input in place above the keyboard.
+  const tobaccoAnchor = useRef(null);
+  const editTobacco = (patch, value) => {
+    const field = document.activeElement;
+    const next = tobaccoInputIssues({ ...d, ...patch }, c);
+    if ((next.price !== tobaccoIssues.price || next.weight !== tobaccoIssues.weight) &&
+        field?.closest("#" + guideTargets.cost.id)) {
+      tobaccoAnchor.current = { field, top: field.getBoundingClientRect().top };
+    }
+    updateCost(patch, value);
+  };
+  React.useLayoutEffect(() => {
+    const anchor = tobaccoAnchor.current;
+    tobaccoAnchor.current = null;
+    if (!anchor || anchor.field !== document.activeElement) return;
+    const delta = anchor.field.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+  }, [d.manualGram, d.gramsPerBowl]);
 
   const commitCostEdit = event => {
     const edit = costEdit.current;
@@ -2577,23 +2598,24 @@ function FoodCostStation({ tg, current }) {
                 <Section title="Сколько реально кладёте в чашу"
                   footer={shelf.unmeasuredCount || shelf.hasNegative
                     ? "Фактическую закладку и разницу в рублях покажем после пересчёта всей полки. Если ничего не осталось, введите 0."
+                    : tobaccoIssues.weight ? "Укажите закладку в разделе «3 Расчёт», чтобы сравнить её с фактическим расходом."
                     : c.factGrams > 0
                     ? "Плюс — кладёте больше нормы и платите за это. Минус — кладёте меньше, и это уже вопрос к гостю."
                     : "Введите количество кальянов по кассе — покажу, сколько граммов уходит на один кальян на самом деле."}>
                   <Field label="Кальянов продано за период" hint="по кассе" unit="шт" value={d.factHookahs}
                     placeholder="0" onChange={(v) => set({ factHookahs: v })} />
-                  <Stat label="Табака хватило бы на" note={`${weight(shelf.usedG)} г ÷ ${weight(c.gramsPerBowl)} г`}
-                    value={bowlCount(c.hookahsByTobacco)} />
+                  {!tobaccoIssues.weight && <Stat label="Табака хватило бы на" note={`${weight(shelf.usedG)} г ÷ ${weight(c.gramsPerBowl)} г`}
+                    value={bowlCount(c.hookahsByTobacco)} />}
                   {c.factGrams > 0 && (
                     <>
                       <Stat label="Реально кладёте" note={`${weight(shelf.usedG)} г ÷ ${f(c.factHookahs)} кальянов`}
-                        value={`${dose(c.factGrams)} г`} tone={Math.abs(c.deltaG) > 1 ? "warn" : "ok"} />
-                      <Stat label={`Норма — ${weight(c.gramsPerBowl)} г, разница`}
+                        value={`${dose(c.factGrams)} г`} tone={tobaccoIssues.weight ? undefined : Math.abs(c.deltaG) > 1 ? "warn" : "ok"} />
+                      {!tobaccoIssues.weight && <Stat label={`Норма — ${weight(c.gramsPerBowl)} г, разница`}
                         value={`${r2(c.deltaG) > 0 ? "+" : ""}${dose(c.deltaG)} г`}
-                        tone={c.deltaG > 0 ? "warn" : "ok"} />
-                      <Stat label="За период это" note="разница × кальяны × цена грамма" strong
+                        tone={c.deltaG > 0 ? "warn" : "ok"} />}
+                      {!tobaccoIssues.weight && !tobaccoIssues.price && <Stat label="За период это" note="разница × кальяны × цена грамма" strong
                         tone={c.deltaRub > 0 ? "warn" : "ok"}
-                        value={`${r2(c.deltaRub) > 0 ? "+" : ""}${money(c.deltaRub)} ₽`} />
+                        value={`${r2(c.deltaRub) > 0 ? "+" : ""}${money(c.deltaRub)} ₽`} />}
                     </>
                   )}
                 </Section>
@@ -2665,21 +2687,28 @@ function FoodCostStation({ tg, current }) {
                 <Tap onClick={() => go("inv")}>Уточнить цены остатков</Tap>
               </>}
               {c.autoPriceFallback && shelf.openingPricesMissing === 0 && <>
-                <div className="row alert" role="status">Пока берём ручную цену {money(c.avgGram, 2)} ₽/г. Она заменится после прихода или оценки остатка.</div>
+                <div className="row alert" role="status">{tobaccoIssues.price
+                  ? "Пока нет цены на полке. Укажите временную цену ниже или внесите поставку."
+                  : `Пока берём ручную цену ${money(c.avgGram, 2)} ₽/г. Она заменится после прихода или оценки остатка.`}</div>
                 <Tap onClick={() => go("stock")}>Перейти к приходу</Tap>
               </>}
               <Pick label="Цена грамма" value={d.gramSource} onChange={selectGramSource}
                 options={[["manual", "Вписываю сам"], ["auto", "Считать из таблицы"]]} />
-              {d.gramSource === "manual"
-                ? <Field label="Сколько стоит грамм" unit="₽" value={d.manualGram} onChange={v => updateCost({ manualGram: v }, v)} />
-                : <Field label="Сколько стоит грамм" hint={c.autoPriceFallback ? "временная ручная цена" : "посчитано автоматически"}
+              {d.gramSource === "manual" || c.autoPriceFallback
+                ? <Field label="Сколько стоит грамм" hint={c.autoPriceFallback ? "временная ручная цена" : undefined}
+                  unit="₽" value={d.manualGram} invalid={!!tobaccoIssues.price} onChange={v => editTobacco({ manualGram: v }, v)} />
+                : <Field label="Сколько стоит грамм" hint="посчитано автоматически"
                   unit="₽" value={money(c.avgGram, 2)} readOnly />}
               <CatalogButton title="Выбрать чашу" bowl onClick={event => openSheet(event, "station-bowl")}
                 note={currentBowl ? `${currentBowl.brand} ${currentBowl.model} · ${weight(c.gramsPerBowl)} г` : "Установить вес по модели"} />
-              <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl}
-                onChange={v => updateCost({ gramsPerBowl: v, bowlModel: null }, v)} />
-              <Stat label="Табак на кальян" note={`${weight(c.gramsPerBowl)} г × ${money(c.avgGram, 2)} ₽`}
-                value={`${money(c.tobacco, 1)} ₽`} strong />
+              <Field label="Кладу в чашу" unit="г" value={d.gramsPerBowl} invalid={!!tobaccoIssues.weight}
+                onChange={v => editTobacco({ gramsPerBowl: v, bowlModel: null }, v)} />
+              {tobaccoIssues.weight || tobaccoIssues.price
+                ? <div className="row coal-hint" role="status">{tobaccoIssues.weight
+                  ? "Укажите вес в граммах или выберите чашу."
+                  : "Укажите цену грамма. Если партия бесплатная, введите 0."}</div>
+                : <Stat label="Табак на кальян" note={`${weight(c.gramsPerBowl)} г × ${money(c.avgGram, 2)} ₽`}
+                  value={`${money(c.tobacco, 1)} ₽`} strong />}
             </Section>
 
             <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
@@ -3175,6 +3204,7 @@ const CSS = `
 .val input[readonly] { color:var(--sec); }
 .val em { font-style:normal; font-size:15px; color:var(--sec); white-space:nowrap; }
 .val.sel { gap:3px; }
+#foodcost-cost .val.sel { max-width:68%; }
 .val.sel:after { content:"⌄"; font-size:14px; color:var(--sec); line-height:1; margin-top:-5px; }
 .val select { min-width:0; max-width:100%; background:none; border:0; outline:none; color:var(--blue); font-size:17px;
   text-align:right; text-align-last:right; appearance:none; -webkit-appearance:none; cursor:pointer; }

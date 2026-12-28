@@ -119,3 +119,20 @@ it("отдельно считает расход и закупку целыми 
   for (const patch of [{ boxPrice: "" }, { boxCoals: "0,5" }, { coalsPerBowl: "0" },
     { hookahs: "" }, { coalMode: "unit" }, { boxPrice: "1e10" }]) expect(coalPurchasePlan({ ...box, ...patch })).toBeNull();
 });
+
+it("отличает незавершённую закладку и цену от бесплатной партии и цены с полки", () => {
+  const issues = patch => {
+    const data = { ...DEFAULTS, ...patch };
+    return invalidCostInputs(data, computeCost(data, computeShelf(data)));
+  };
+  for (const empty of ["", "  ", null]) {
+    expect(issues({ manualGram: empty })).toEqual(["Цена грамма"]);
+    expect(issues({ gramSource: "auto", manualGram: empty })).toEqual(["Цена грамма"]);
+    expect(issues({ gramsPerBowl: empty })).toEqual(["Закладка в чашу"]);
+  }
+  expect(issues({ gramSource: "auto", manualGram: "", arrivals: [{ name: "Лайм", price: "0", grams: "50" }] })).toEqual([]);
+  expect(issues({ manualGram: "0" })).toEqual([]);
+  expect(issues({ manualGram: "8,50 ₽", gramsPerBowl: "19,5 г" })).toEqual([]);
+  const state = { ...DEFAULTS, profile: { venue: "Проверка" }, seenDemo: true, gramsPerBowl: "" };
+  expect(venueComparison(state)[0]).toMatchObject({ cost: null, margin: null, foodCost: null });
+});

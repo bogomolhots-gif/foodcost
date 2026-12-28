@@ -1531,3 +1531,55 @@ it("графики сохраняют сотые грамма реализаци
   const history = decodeURIComponent(screen.getByRole("link", { name: "Скачать историю CSV" }).getAttribute("href"));
   expect(history).toContain(";13,51;99,99;");
 });
+
+it("не переносит пустую цену или вес в отчёт, списание и историю при смене вкладки", async () => {
+  seed({ arrivals: [{ id: "one", name: "Лайм", grams: "100", price: "800" }],
+    inv: { Лайм: { end: "40" } }, factHookahs: "2" });
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  const change = (name, value) => fireEvent.change(fieldByLabel(name), { target: { value } });
+  const { container } = await boot();
+  click("3 Расчёт");
+  change("Сколько стоит грамм", "");
+  expect(fieldByLabel("Сколько стоит грамм")).toHaveAttribute("aria-invalid", "true");
+  expect(screen.queryByText("Табак на кальян")).toBeNull();
+  expect(container.querySelector(".big")).toHaveTextContent("—");
+  click("4 Отчёт");
+  expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeDisabled();
+  expect(container.querySelector("textarea.ta").value).not.toContain("64,5 ₽");
+  click("2 Остатки");
+  expect(screen.queryByText("За период это")).toBeNull();
+  expect(screen.getByText("Реально кладёте").closest(".row")).toHaveTextContent("30,0 г");
+  expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeDisabled();
+  click("3 Расчёт");
+  change("Цена грамма", "auto");
+  expect(container.querySelector(".big")).toHaveTextContent("256,5");
+  expect(fieldByLabel("Сколько стоит грамм")).toHaveAttribute("readonly");
+  change("Кладу в чашу", "");
+  expect(fieldByLabel("Кладу в чашу")).toHaveAttribute("aria-invalid", "true");
+  click("2 Остатки");
+  expect(screen.queryByText("Табака хватило бы на")).toBeNull();
+  expect(screen.queryByText("За период это")).toBeNull();
+  expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeDisabled();
+  click("3 Расчёт");
+  change("Кладу в чашу", "19,5");
+  click("2 Остатки");
+  click("Закрыть период и начать новый");
+  await screen.findByText("Закрытые периоды · 1");
+  expect(JSON.parse(localStorage.getItem(KEY)).history[0].total).toBe(220.5);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("даёт задать временную цену грамма без смены автоматического режима", async () => {
+  seed({ gramSource: "auto", manualGram: "" });
+  const { container } = await boot();
+  fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
+  const price = fieldByLabel("Сколько стоит грамм");
+  expect(price).not.toHaveAttribute("readonly");
+  expect(price).toHaveAttribute("aria-invalid", "true");
+  expect(screen.queryByText(/Пока берём ручную цену 0/)).toBeNull();
+  fireEvent.change(price, { target: { value: "8,5" } });
+  expect(container.querySelector(".big")).toHaveTextContent("268,5");
+  expect(price).not.toHaveAttribute("aria-invalid");
+  expect(JSON.parse(localStorage.getItem(KEY)).gramSource).toBe("auto");
+  expect(fetchMock).not.toHaveBeenCalled();
+});
