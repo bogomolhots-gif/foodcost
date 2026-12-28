@@ -1351,7 +1351,7 @@ function FoodCostStation({ tg, current }) {
   const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
   const tobaccoIssues = tobaccoInputIssues(d, c);
   const needsCostFix = costInputIssues.length > 0;
-  const needsReportFix = needsCostFix || shelf.hasNegative;
+  const needsReportFix = needsCostFix || shelf.hasNegative || shelf.invalidDays;
 
   const usableStationCost = (station, cost) => Number.isFinite(cost.total) && cost.total > 0 &&
     invalidCostInputs(station, cost).length === 0 &&
@@ -1564,6 +1564,10 @@ function FoodCostStation({ tg, current }) {
   }, [inventoryOrder, query]);
   const firstProblem = shelf.hasNegative && shelf.rows.find(row => row.invalidCount);
   const reviewTarget = firstProblem || (shelf.unmeasuredCount ? inventoryOrder.find(row => row.needsMeasurement) : null);
+  const reviewPeriod = () => {
+    setGuideTarget({ id: "food-period" });
+    setTab("inv");
+  };
   const reviewInventory = () => {
     if (!reviewTarget) return;
     // Search for the requested row instead of rendering an entire large
@@ -1683,7 +1687,7 @@ function FoodCostStation({ tg, current }) {
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
   const closePeriod = async () => {
-    if (shelf.hasNegative || needsCostFix) return;
+    if (needsReportFix) return;
     const missing = shelf.unmeasuredCount;
     const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
       (shelf.openingPricesMissing ? ` Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : "");
@@ -1838,11 +1842,12 @@ function FoodCostStation({ tg, current }) {
   const report = useMemo(() => {
     if (tab !== "rep") return "";
     if (needsCostFix) return "Проверьте поля на вкладке «3 Расчёт». После исправления здесь появится готовый отчёт.";
+    if (shelf.invalidDays) return "Укажите, сколько дней прошло между пересчётами, на вкладке «2 Остатки».";
     if (shelf.hasNegative) return "Исправьте отмеченные веса на вкладке «2 Остатки», чтобы подготовить отчёт.";
     const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
       .map((r, i) => `${i + 1}. ${r.label} — ${weight(r.used)} г / ${money(r.usedRub)} ₽`).join("\n");
     return [
-      `FOOD COST · период ${f(n(d.days))} дн.`,
+      `FOOD COST · период ${weight(n(d.days))} дн.`,
       [d.profile?.venue, d.profile?.role, d.profile?.name].filter(Boolean).join(" · "),
       ``,
       `Себестоимость кальяна: ${money(c.total, 1)} ₽`,
@@ -1875,7 +1880,7 @@ function FoodCostStation({ tg, current }) {
       invoiceCsvText(r.name), invoiceCsvText(r.brand), dec(r.inG), dec(r.inRub), r.invalidStart ? "" : dec(r.startG),
       r.counted && !r.invalidCount ? dec(r.endG) : "", r.counted && !r.invalidCount ? dec(r.used) : "", r.hasPrice ? dec(r.perG, 2) : "",
       r.counted && !r.invalidCount && r.hasPrice ? dec(r2(r.usedRub)) : "",
-      r.daysLeft === null ? "" : dec(r.daysLeft, 0),
+      shelf.invalidDays || r.daysLeft === null ? "" : dec(r2(r.daysLeft)),
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
   }, [tab, shelf]);
@@ -1888,7 +1893,7 @@ function FoodCostStation({ tg, current }) {
     const head = "Дата;Дней;Себестоимость ₽;Табак ₽;Уголь ₽;Чаши ₽;Расходники ₽;Цена ₽;Food cost %;Маржа ₽;Цена грамма ₽;Норма г;Факт закладка г;Реализация г;Реализация ₽;Остаток г;Остаток ₽";
     const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
     const lines = [...(d.history || [])].reverse().map((h) => [
-      new Date(h.closedAt).toLocaleDateString("ru-RU"), dec(h.days, 0),
+      new Date(h.closedAt).toLocaleDateString("ru-RU"), weight(n(h.days)).replace(/\s/g, ""),
       dec(h.total), dec(h.tobacco), dec(h.coal), dec(h.bowls), dec(h.supplies),
       dec(h.price), dec(h.fc), dec(h.margin), dec(h.avgGram),
       dec(h.gramsPerBowl), dec(h.factGrams),
@@ -2500,9 +2505,12 @@ function FoodCostStation({ tg, current }) {
             <OpeningStock key={`opening-${d.venueId}`} rows={shelf.rows} apply={changes =>
               setD(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current)} />
 
-            <Section title="Период">
+            <Section id="food-period" title="Период">
               <Field label="Сколько дней прошло" hint="между двумя пересчётами" unit="дней"
-                value={d.days} onChange={(v) => set({ days: v })} />
+                value={d.days} invalid={shelf.invalidDays} onChange={(v) => set({ days: v })} />
+              {shelf.invalidDays && <div className="row alert" role="alert">
+                Укажите срок от одного дня для расчёта закупки и закрытия периода.
+              </div>}
             </Section>
 
             {shelf.rows.length > 0 && <MeasurementCard csv={measurementCsv} state={measurements} plan={measurementPlan}
@@ -2621,9 +2629,17 @@ function FoodCostStation({ tg, current }) {
                 </Section>
 
                 <Section id={guideTargets.purchasing.id} title="Что заказать"
-                  footer="Закупка рассчитана по расходу и цене самой свежей поставки. Для поставок без даты учитывается порядок внесения.">
-                  <Field label="Запас на" unit="дней" value={d.purchaseDays}
-                    placeholder={String(shelf.purchaseDays)} onChange={(v) => set({ purchaseDays: v })} />
+                  footer={shelf.purchaseDays !== null && "Закупка рассчитана по расходу и цене самой свежей поставки. Для поставок без даты учитывается порядок внесения."}>
+                  <Field label="Запас на" unit="дней" value={d.purchaseDays} invalid={shelf.invalidPurchaseDays}
+                    placeholder={shelf.invalidDays ? "—" : weight(n(d.days))} onChange={(v) => set({ purchaseDays: v })} />
+                  {shelf.invalidDays && <>
+                    <div className="row alert" role="alert">Уточните, сколько дней прошло между пересчётами.</div>
+                    <Tap onClick={reviewPeriod}>Проверить период</Tap>
+                  </>}
+                  {!shelf.invalidDays && shelf.invalidPurchaseDays && <>
+                    <div className="row alert" role="alert">Укажите запас от одного дня или возьмите срок между пересчётами.</div>
+                    <Tap onClick={() => set({ purchaseDays: "" })}>Взять период · {weight(n(d.days))} дн.</Tap>
+                  </>}
                   {purchase.some(row => row.latest?.packG) && <Pick label="Формат заказа" value={d.purchaseMode}
                     onChange={purchaseMode => set({ purchaseMode })} options={[["grams", "Нужный вес"], ["packs", "Целые пачки"]]} />}
                   {purchase.slice(0, purchaseLimit).map((r) => (
@@ -2633,7 +2649,7 @@ function FoodCostStation({ tg, current }) {
                         {r.orderRub === null && <small className="warn">Цена закупки неизвестна</small>}</span>
                       <span className="out two">
                         <b className={r.daysLeft !== null && r.daysLeft < 7 ? "warn" : ""}>
-                          {r.daysLeft === null ? "—" : `хватит на ${f(r.daysLeft)} дн.`}</b>
+                          {r.daysLeft === null ? "—" : `хватит на ${weight(r.daysLeft)} дн.`}</b>
                         <small>{r.orderPacks === null ? `заказать ${weight(r.orderG)} г`
                           : `${f(r.orderPacks)} × ${weight(r.latest.packG)} г · ${weight(r.orderG)} г`}</small></span>
                     </div>
@@ -2641,11 +2657,11 @@ function FoodCostStation({ tg, current }) {
                   {purchase.length > purchaseLimit && <Tap onClick={() => setPurchaseLimit(limit => limit + SUMMARY_PAGE_SIZE)}>
                     Ещё {Math.min(SUMMARY_PAGE_SIZE, purchase.length - purchaseLimit)} позиций заказа
                   </Tap>}
-                  {purchase.length ? <>
+                  {shelf.purchaseDays === null ? null : purchase.length ? <>
                     <Stat label={shelf.purchaseQuoteMissing ? "Бюджет по известным ценам" : "Ориентир бюджета"}
                       note={shelf.purchaseQuoteMissing ? `Без цены у ${shelf.purchaseQuoteMissing} позиций` : undefined}
                       value={shelf.purchaseQuoteMissing === purchase.length ? "—" : `${money(shelf.purchaseRub)} ₽`} strong />
-                    <Tap onClick={() => copy(`Заказ на ${f(shelf.purchaseDays)} дн.\n${purchase
+                    <Tap onClick={() => copy(`Заказ на ${weight(shelf.purchaseDays)} дн.\n${purchase
                       .map(row => `${mixFlavorLabel(row)} — ${row.orderPacks === null ? `${weight(row.orderG)} г`
                         : `${f(row.orderPacks)} × ${weight(row.latest.packG)} г (${weight(row.orderG)} г)`}`).join("\n")}`,
                     "purchase")}>{copied === "purchase" ? "Список скопирован" : "Скопировать список закупки"}</Tap>
@@ -2654,13 +2670,13 @@ function FoodCostStation({ tg, current }) {
                       Скачать закупку CSV</a>
                   </> : <div className="empty">{shelf.unmeasuredCount || shelf.hasNegative
                     ? "Завершите замеры, чтобы проверить запас по всей полке."
-                    : shelf.usedG > 0 ? `Полки хватает на ${f(shelf.purchaseDays)} дн.`
+                    : shelf.usedG > 0 ? `Полки хватает на ${weight(shelf.purchaseDays)} дн.`
                     : "Внесите фактические остатки, чтобы рассчитать заказ."}</div>}
                 </Section>
 
                 <Section id={guideTargets.closing.id} label="Закрытие периода"
                   footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
-                  <Tap onClick={closePeriod} disabled={shelf.hasNegative || needsCostFix}>Закрыть период и начать новый</Tap>
+                  <Tap onClick={closePeriod} disabled={needsReportFix}>Закрыть период и начать новый</Tap>
                 </Section>
               </>
             )}
@@ -2838,6 +2854,10 @@ function FoodCostStation({ tg, current }) {
 
             <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
             {shelf.hasNegative && <InventoryInputNotice onEdit={reviewInventory} />}
+            {shelf.invalidDays && <Section>
+              <div className="row alert" role="alert">Проверьте число дней между пересчётами.</div>
+              <Tap onClick={reviewPeriod}>Проверить период</Tap>
+            </Section>}
             {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
 
             <Section id={guideTargets.report.id} title="Текст для управляющего">
@@ -2909,7 +2929,7 @@ function FoodCostStation({ tg, current }) {
                 {lastClosure(d) && <Tap onClick={reopenPeriod}>Вернуть последний период</Tap>}
                 {d.history.map((h) => (
                   <div className="row" key={h.id}>
-                    <span className="lb two"><b>{shortDate(h.closedAt)} · {f(h.days)} дн.</b>
+                    <span className="lb two"><b>{shortDate(h.closedAt)} · {weight(h.days)} дн.</b>
                       <small>реализация {f(h.usedG / 1000, 1)} кг · food cost {f(h.fc, 1)}%
                         {h.factGrams > 0 ? ` · закладка ${f(h.factGrams, 1)} г` : ""}</small></span>
                     <span className="out">{money(h.total, 1)} ₽</span>

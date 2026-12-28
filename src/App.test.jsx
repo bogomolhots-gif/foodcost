@@ -1583,3 +1583,61 @@ it("даёт задать временную цену грамма без сме
   expect(JSON.parse(localStorage.getItem(KEY)).gramSource).toBe("auto");
   expect(fetchMock).not.toHaveBeenCalled();
 });
+
+describe("безопасный прогноз закупки", () => {
+  const station = { days: "30", purchaseDays: "42", purchaseMode: "packs",
+    arrivals: [{ id: "one", name: "Лайм", grams: "1000", price: "8000", packG: "100",
+      supplier: "Учебный", purchaseDate: "2026-03-01" }], inv: { Лайм: { end: "400" } } };
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  const change = (name, value) => fireEvent.change(fieldByLabel(name), { target: { value } });
+  const csv = name => decodeURIComponent(screen.getByRole("link", { name }).getAttribute("href"));
+
+  it("не даёт скопировать заказ на 248 пачек, отправить или закрыть пустой период", async () => {
+    seed(station);
+    const { container } = await boot();
+    click("2 Остатки");
+    expect(screen.getByText("5 × 100 г · 500 г")).toBeVisible();
+    change("Сколько дней прошло", "");
+    expect(screen.queryByText(/248 × 100/)).toBeNull();
+    expect(fieldByLabel("Сколько дней прошло")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByText("Скопировать список закупки")).toBeNull();
+    expect(screen.queryByText("Скачать закупку CSV")).toBeNull();
+    expect(screen.queryByText(/В план закупки нужно/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeDisabled();
+    expect(container.querySelector(".big")).toHaveTextContent("256,5");
+    click("4 Отчёт");
+    expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeDisabled();
+    expect(csv("Скачать таблицу CSV").split("\n")[1].split(";").at(-1)).toBe("");
+    expect(container.querySelector("textarea.ta").value).not.toContain("период 0 дн.");
+    click("Проверить период");
+    expect(screen.getByRole("region", { name: "Период" })).toHaveFocus();
+    expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("400");
+    change("Сколько дней прошло", "30");
+    expect(csv("Скачать закупку CSV")).toContain(";42;440;500;5;100;4000;");
+    expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("отделяет ошибку срока закупки от факта пересчёта и сохраняет дробные дни", async () => {
+    seed({ ...station, days: "30,5", purchaseDays: "4/2" });
+    const { container } = await boot();
+    click("2 Остатки");
+    expect(fieldByLabel("Запас на")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByText(/Полки хватает на/)).toBeNull();
+    expect(screen.queryByText("Скачать закупку CSV")).toBeNull();
+    expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeEnabled();
+    click("Взять период · 30,5 дн.");
+    expect(fieldByLabel("Запас на")).toHaveValue("");
+    expect(csv("Скачать закупку CSV")).toContain(";30,5;200;200;2;100;1600;");
+    click("Скопировать список закупки");
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining("Заказ на 30,5 дн."));
+    click("4 Отчёт");
+    expect(container.querySelector("textarea.ta").value).toContain("период 30,5 дн.");
+    expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeEnabled();
+    click("2 Остатки");
+    click("Закрыть период и начать новый");
+    await screen.findByText("Закрытые периоды · 1");
+    expect(csv("Скачать историю CSV").split("\n")[1].split(";")[1]).toBe("30,5");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

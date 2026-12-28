@@ -581,3 +581,32 @@ describe("отрицательный расход", () => {
     expect(shelf.hasNegative).toBe(false);
   });
 });
+
+describe("длительность пересчёта и заказа", () => {
+  const input = {
+    days: "30", purchaseDays: "42", purchaseMode: "packs",
+    arrivals: [{ name: "Лайм", grams: "1000", price: "8000", packG: "100" }],
+    inv: { Лайм: { end: "400" } },
+  };
+  const measure = patch => computeShelf({ ...input, ...patch });
+
+  it("не выдаёт однодневный прогноз за пустой или ошибочный период", () => {
+    expect(measure({}).purchaseRub).toBe(4000);
+    for (const days of ["", " ", "0", "0,5", "3о", "3,0,0", "-2"]) {
+      const shelf = measure({ days });
+      expect(shelf).toMatchObject({ invalidDays: true, usedG: 600, stockG: 400, purchaseRub: null });
+      expect(shelf.rows[0]).toMatchObject({ toOrder: null, orderG: null, orderPacks: null, orderRub: null });
+    }
+  });
+
+  it("отличает пустой срок заказа от ошибочного и учитывает дробные сутки", () => {
+    for (const purchaseDays of ["-1", "0", "0,5", "2а", "4/2"]) {
+      const shelf = measure({ purchaseDays });
+      expect(shelf).toMatchObject({ invalidDays: false, invalidPurchaseDays: true, purchaseRub: null });
+      expect(shelf.rows[0]).toMatchObject({ daysLeft: 20, toOrder: null });
+    }
+    expect(measure({ purchaseDays: "" })).toMatchObject({ purchaseDays: 30, purchaseRub: 1600 });
+    expect(measure({ days: "30,5", purchaseDays: "" })).toMatchObject({ purchaseDays: 30.5, purchaseRub: 1600 });
+    expect(measure({ purchaseDays: "45,5" })).toMatchObject({ purchaseDays: 45.5, purchaseRub: 4800 });
+  });
+});

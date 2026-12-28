@@ -126,8 +126,14 @@ export function computeShelf(d) {
     groups.set(key, { ...group, inventoryKey });
   }
 
-  const days = Math.max(n(d.days), 1);
-  const purchaseDays = filled(d.purchaseDays) ? Math.max(n(d.purchaseDays), 1) : days;
+  // Keep the 1-day arithmetic guard, but never turn it into a real
+  // supplier order. Only the optional horizon may inherit the period.
+  const period = nonnegativeDecimal(d.days);
+  const horizon = filled(d.purchaseDays) ? nonnegativeDecimal(d.purchaseDays) : undefined;
+  const invalidDays = !(period >= 1);
+  const invalidPurchaseDays = horizon !== undefined && !(horizon >= 1);
+  const days = invalidDays ? 1 : period;
+  const purchaseDays = invalidDays || invalidPurchaseDays ? null : horizon ?? days;
   const nameCounts = new Map();
   for (const row of groups.values()) nameCounts.set(row.name, (nameCounts.get(row.name) ?? 0) + 1);
 
@@ -161,14 +167,14 @@ export function computeShelf(d) {
       ...(typeof previousTerms.supplier === "string" && previousTerms.supplier && { supplier: previousTerms.supplier }),
     };
     const latest = newestPurchase(a.latest, carried);
-    const toOrder = Math.max(addAmount(perDay * purchaseDays, -stockNow), 0);
+    const toOrder = purchaseDays === null ? null : Math.max(addAmount(perDay * purchaseDays, -stockNow), 0);
     const orderPacks = d.purchaseMode === "packs" && latest?.packG && toOrder >= 0.01
       ? Math.ceil(r2(toOrder) / latest.packG - 1e-10) : null;
     // Keep the demand forecast exact. Price the quantity that is actually
     // copied to the order, then sum the same cents as in the purchase CSV.
-    const orderG = orderPacks === null ? r2(toOrder) : orderPacks * latest.packG;
+    const orderG = toOrder === null ? null : orderPacks === null ? r2(toOrder) : orderPacks * latest.packG;
     const orderPrice = latest?.pricePerG ?? (hasPrice && !missingOpeningPrice ? perG : null);
-    const orderValue = orderPrice === null ? null : orderG * orderPrice;
+    const orderValue = orderPrice === null || orderG === null ? null : orderG * orderPrice;
 
     return {
       key: a.key, inventoryKey: a.inventoryKey, name: a.name, brand: a.brand,
@@ -211,8 +217,8 @@ export function computeShelf(d) {
     avgSold: pricedUsedG > 0 ? usedRub / pricedUsedG : 0,
     avgStock: inG > 0 ? inRub / inG : 0,
     avgAvailable: availableG > 0 ? availableRub / availableG : 0,
-    purchaseDays,
-    purchaseRub: rows.reduce((sum, row) => row.toOrder >= 0.01 ? addAmount(sum, row.orderRub ?? 0) : sum, 0),
+    purchaseDays, invalidDays, invalidPurchaseDays,
+    purchaseRub: purchaseDays === null ? null : rows.reduce((sum, row) => row.toOrder >= 0.01 ? addAmount(sum, row.orderRub ?? 0) : sum, 0),
     purchaseQuoteMissing: rows.filter(row => row.toOrder >= 0.01 && row.orderRub === null).length,
   };
 }
