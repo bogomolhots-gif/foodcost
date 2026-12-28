@@ -1313,6 +1313,22 @@ function FoodCostStation({ tg, current }) {
   }, [d, ready, store]);
 
   useEffect(() => {
+    if (storageStatus !== "failed" && storageStatus !== "unsaved-conflict") return;
+    // Resume only the latest local write. A visibility event must never upload a report or resolve a conflict.
+    const recover = () => {
+      if (current()) setStorageStatus(store.retryDevice());
+    };
+    document.addEventListener("visibilitychange", recover);
+    window.addEventListener("pageshow", recover);
+    tg?.onEvent?.("activated", recover);
+    return () => {
+      document.removeEventListener("visibilitychange", recover);
+      window.removeEventListener("pageshow", recover);
+      tg?.offEvent?.("activated", recover);
+    };
+  }, [storageStatus, store, current, tg]);
+
+  useEffect(() => {
     const onScroll = () => setScrolled((window.scrollY || 0) > 110);
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
@@ -1931,6 +1947,11 @@ function FoodCostStation({ tg, current }) {
   };
 
   const retryStorage = async () => {
+    if (storageStatus === "local-unavailable") return reloadStation();
+    if (!store.canSync || storageStatus === "unsaved-conflict") {
+      setStorageStatus(store.retryDevice());
+      return;
+    }
     if (storageStatus === "cached" || storageStatus === "unavailable") {
       const loaded = await reloadStation();
       // An empty cloud can leave the local copy pending. Finish this explicit
@@ -2033,13 +2054,16 @@ function FoodCostStation({ tg, current }) {
     "too-large": "Расчёты сохранены на устройстве. Объём превышает лимит копии Telegram.",
     cached: "Открыта копия с устройства. Хранилище Telegram недоступно.",
     conflict: "Есть две версии расчётов. Ваши правки сохранены на этом устройстве.",
+    "unsaved-conflict": "В Telegram другая версия. Последние правки пока только в этом окне.",
+    "local-unavailable": "Не удалось прочитать расчёты на устройстве. Проверьте доступ к хранилищу.",
     unavailable: "Не удалось открыть копию из Telegram. Попробуйте снова.",
     failed: "Не удалось сохранить последние правки.",
   }[storageStatus];
-  const storageNotice = ["pending", "too-large", "cached", "conflict", "unavailable", "failed"].includes(storageStatus) && (
+  const storageNotice = ["pending", "too-large", "cached", "conflict", "unsaved-conflict", "local-unavailable", "unavailable", "failed"].includes(storageStatus) && (
     <div className="storage-notice" role="status">
       <span>{storageLabel}</span>
-      {storageStatus === "conflict" ? <div className="storage-actions">
+      {storageStatus === "conflict" || storageStatus === "unsaved-conflict" ? <div className="storage-actions">
+        {storageStatus === "unsaved-conflict" && <button type="button" onClick={retryStorage}>Сохранить на устройстве</button>}
         <button type="button" onClick={exportBackup}>Скачать свои расчёты</button>
         <button type="button" onClick={() => reloadStation(true)}>Открыть копию Telegram</button>
         {pendingReportsHref && <>
@@ -2048,9 +2072,9 @@ function FoodCostStation({ tg, current }) {
         </>}
       </div> : ["too-large", "failed"].includes(storageStatus) ? <div className="storage-actions">
         <button type="button" onClick={exportBackup}>Скачать копию расчётов</button>
-        {storageStatus === "failed" && store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
+        {storageStatus === "failed" && <button type="button" onClick={retryStorage}>Повторить</button>}
       </div>
-        : store.canSync && <button type="button" onClick={retryStorage}>Повторить</button>}
+        : (store.canSync || storageStatus === "local-unavailable") && <button type="button" onClick={retryStorage}>Повторить</button>}
     </div>
   );
 

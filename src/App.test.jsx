@@ -1288,6 +1288,53 @@ describe("профиль", () => {
 /* ═══════════════════ 9. Сохранение между запусками ═══════════════════ */
 
 describe("сохранение", () => {
+  it("сохраняет последний замер при возврате после сбоя и восстанавливает его после закрытия периода", async () => {
+    seed({arrivals:[{ id:"a", name:"Лайм", grams:"100", price:"800" }], inv:{Лайм:{end:"40"}}});
+    await boot();
+    const click = title => fireEvent.click(screen.getByRole("button", { name:title }));
+    click("2 Остатки");
+    const field = screen.getByLabelText("Лайм: осталось");
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    fireEvent.change(field, { target:{value:"31"} });
+    fireEvent.change(field, { target:{value:"31,75"} });
+    expect(screen.getByRole("button", { name:"Повторить" })).toBeVisible();
+    expect(JSON.parse(localStorage.getItem(KEY)).inv.Лайм.end).toBe("40");
+    blocked.mockRestore();
+    fireEvent(window, new Event("pageshow"));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).inv.Лайм.end).toBe("31,75"));
+    expect(screen.queryByText("Не удалось сохранить последние правки.")).toBeNull();
+
+    const closing = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    click("Закрыть период и начать новый");
+    await screen.findByText("Закрытые периоды · 1");
+    const action = await screen.findByRole("button", { name:"Повторить" });
+    closing.mockRestore();
+    fireEvent.click(action);
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).history).toHaveLength(1));
+    cleanup();
+    await boot();
+    click("4 Отчёт");
+    click("Вернуть последний период");
+    expect(await screen.findByLabelText("Лайм: осталось")).toHaveValue("31,75");
+    expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("повторяет чтение сохранённого профиля без записи пустой станции после запрета хранилища", async () => {
+    seed({manualGram:"12,75"});
+    const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("denied"); });
+    render(<App/>);
+    const retry = await screen.findByRole("button", {name:"Повторить"});
+    blocked.mockRestore();
+    fireEvent.click(retry);
+    await screen.findByRole("button", {name:"Профиль"});
+    expect(screen.getByLabelText(/Сколько стоит грамм/)).toHaveValue("12,75");
+    expect(JSON.parse(localStorage.getItem(KEY)).manualGram).toBe("12,75");
+    fireEvent.change(screen.getByLabelText(/Сколько стоит грамм/), { target:{value:"11,25"} });
+    expect(JSON.parse(localStorage.getItem(KEY)).manualGram).toBe("11,25");
+  });
+
+
   it("предлагает скачать текущие расчёты, если браузер перестал их сохранять", async () => {
     seed();
     await boot();

@@ -69,7 +69,10 @@ function pendingStatus(data) {
   return exceeds ? "too-large" : "pending";
 }
 
-export function createStationStorage(telegram, storage = globalThis.localStorage, isCurrent = () => true) {
+export function createStationStorage(telegram, storage, isCurrent = () => true) {
+  // A restricted WebView can throw on the getter itself, before getItem.
+  // Resolve it inside each guarded operation so a later retry can recover.
+  const device = () => storage === undefined ? globalThis.localStorage : storage;
   const userId = telegram?.initData ? telegram.initDataUnsafe?.user?.id : null;
   const signed = Number.isSafeInteger(userId) && userId > 0;
   const cloud = signed && telegram.CloudStorage?.getItem && telegram.CloudStorage?.setItem &&
@@ -79,6 +82,9 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   let draft;
   let readGeneration = 0;
   let deviceSaved = false;
+  let previousValue = null;
+  let deviceBlocked = false;
+  const conflict = () => deviceSaved ? "conflict" : "unsaved-conflict";
   let status = "device";
   let queue = Promise.resolve();
 
@@ -94,15 +100,32 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   const owned = data => !signed || data?.profile?.tgId == null || String(data.profile.tgId) === String(userId);
 
   const readDevice = (key) => {
-    try { return parse(storage?.getItem(key)); } catch { return null; }
+    try {
+      const raw = device()?.getItem(key) ?? null;
+      if (key === deviceKey && (!deviceBlocked || !draft?.data)) {
+        previousValue = raw;
+        deviceBlocked = false;
+      }
+      return parse(raw);
+    } catch {
+      if (key === deviceKey) deviceBlocked = true;
+      return undefined;
+    }
   };
 
   const persist = (record) => {
     try {
-      if (!storage || !isCurrent() || !owned(record.data)) return false;
-      storage.setItem(deviceKey, JSON.stringify(signed ? record : record.data));
+      if (!isCurrent() || !owned(record.data)) return false;
+      const target = device();
+      // Never replay over a newer draft saved in another window while writes were blocked.
+      if (!target || (deviceBlocked && (target.getItem(deviceKey) ?? null) !== previousValue)) return false;
+      const raw = JSON.stringify(signed ? record : record.data);
+      target.setItem(deviceKey, raw);
+      previousValue = raw;
+      deviceBlocked = false;
       return true;
     } catch {
+      deviceBlocked = true;
       return false;
     }
   };
@@ -140,22 +163,29 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     if (!isCurrent()) return { data: null, status: "unavailable", superseded: true };
     draft = record;
     deviceSaved = !!record && persist(record);
-    status = nextStatus;
+    status = nextStatus === "conflict" ? conflict() : nextStatus;
     return { data: record?.data ?? null, status };
   }
 
   async function load({ useCloud = false, preferDevice = false } = {}) {
     // A second retry may have already restored or even uploaded a newer
     // snapshot when the first reply arrives. Edits also retire older reads.
+    if (!isCurrent()) return { data: null, status: "unavailable", superseded: true };
     const atStart = ++readGeneration;
+    // A failed attempt to open Telegram's copy must not turn a later read
+    // into an implicit rollback of the user's only in-memory edit.
+    if (!useCloud && draft?.data && !deviceSaved && (status === "failed" || status === "unsaved-conflict")) {
+      return { data: draft.data, status };
+    }
     const stored = readDevice(deviceKey);
-    if (!signed) return { data: stored, status: "device" };
+    const localStatus = stored === undefined ? "local-unavailable" : "device";
+    if (!signed) return { data: stored ?? null, status: localStatus };
 
     const legacy = readDevice(LEGACY_KEY);
     const local = stored?.data && owned(stored.data) ? stored : String(legacy?.profile?.tgId) === String(userId)
       ? { data: legacy, dirty: true, base: null, known: false } : null;
 
-    if (!cloud) return accept(local, "device");
+    if (!cloud) return accept(local, local ? "device" : localStatus);
     const cached = () => accept(local, local ? (local.dirty ? pendingStatus(local.data) : "cached") : "unavailable");
     if (preferDevice && !useCloud && local?.data?.profile?.consent &&
       String(local.data.profile.tgId) === String(userId)) return cached();
@@ -177,7 +207,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       if (readGeneration !== atStart) return superseded();
       // A confirmed restore can arrive after the remote copy disappeared.
       // Keep the device draft until Telegram returns an actual snapshot.
-      if (useCloud && !data) return { data: null, status: "unavailable" };
+      if (useCloud && (!data || !owned(data))) return { data: null, status: "unavailable" };
       if (!owned(data)) return cached();
       const base = ref?.revision ?? null;
       const ownCommit = !useCloud && sameRef(local?.pendingCommit?.ref, ref);
@@ -218,6 +248,14 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
     return status;
   }
 
+  function retryDevice() {
+    if (!draft || deviceSaved || !["failed", "unsaved-conflict"].includes(status)) return status;
+    if (!persist(draft)) return status;
+    deviceSaved = true;
+    if (status === "unsaved-conflict") return (status = "conflict");
+    return (status = cloud ? pendingStatus(draft.data) : "device");
+  }
+
   function remove(keys) {
     if (keys.length && cloud.removeItems) void call("removeItems", keys).catch(() => {});
   }
@@ -238,12 +276,13 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       return committed(commit, draft.data !== record.data);
     }
     if (observed !== undefined && (observed?.revision ?? null) !== (commit.previous?.revision ?? null)) {
-      return (status = "conflict");
+      return (status = conflict());
     }
     return (status = deviceSaved ? pendingStatus(draft.data) : "failed");
   }
 
   async function syncCurrent() {
+    if (status === "failed") retryDevice();
     if (!cloud || !draft?.dirty) return status;
     let record = draft;
     let staged = [];
@@ -258,7 +297,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
         if (!changed) return status;
         record = draft;
       }
-      if (record.base !== base && (record.known || base)) return (status = "conflict");
+      if (record.base !== base && (record.known || base)) return (status = conflict());
 
       const raw = JSON.stringify(record.data);
       const parts = split(raw);
@@ -278,7 +317,7 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
       }
       if (((await manifest())?.revision ?? null) !== base) {
         remove(staged);
-        return (status = "conflict");
+        return (status = conflict());
       }
       pendingCommit = { ref, previous: before };
       draft = { ...draft, pendingCommit };
@@ -303,10 +342,10 @@ export function createStationStorage(telegram, storage = globalThis.localStorage
   function clearLegacy() {
     if (!signed || !isCurrent()) return;
     if (String(readDevice(LEGACY_KEY)?.profile?.tgId) === String(userId)) {
-      try { storage.removeItem(LEGACY_KEY); } catch { /* сохранение управляется отдельным ключом */ }
+      try { device()?.removeItem(LEGACY_KEY); } catch { /* сохранение управляется отдельным ключом */ }
     }
     if (cloud?.removeItems) remove([LEGACY_KEY]);
   }
 
-  return { canSync: !!cloud, load, saveLocal, sync, clearLegacy };
+  return { canSync: !!cloud, load, saveLocal, retryDevice, sync, clearLegacy };
 }
