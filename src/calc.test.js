@@ -261,6 +261,19 @@ describe("контроль закладки", () => {
     inv: { Sebero: { start: "0", end: "0" } },                               // ушло 1000 г
   };
 
+  it("не сравнивает неполный расход со всей кассой и отличает пустую строку от нуля", () => {
+    const data = { factHookahs: "10", gramsPerBowl: "20", gramSource: "manual", manualGram: "10",
+      arrivals: [{ name: "Лайм", grams: "100,25", price: "1002,50" }] };
+    const count = end => both({ ...data, inv: { Лайм: { end: "50,25" }, Мята: { start: "150", end },
+      Пусто: { start: "0", end: "" } }, prices: { Мята: "10" } });
+    const partial = count("");
+    expect(partial.shelf).toMatchObject({ unmeasuredCount: 1, usedG: 50, usedRub: 500, stockG: 200.25 });
+    expect(partial.c).toMatchObject({ factGrams: 0, deltaG: 0, deltaRub: 0 });
+    expect(count("151").c).toMatchObject({ factGrams: 0, deltaG: 0, deltaRub: 0 });
+    expect(count("0").c).toMatchObject({ factGrams: 20, deltaG: 0, deltaRub: 0 });
+    expect(count("50").c).toMatchObject({ factGrams: 15, deltaG: -5, deltaRub: -500 });
+  });
+
   it("1000 г на 40 кальянов при норме 24 г даёт +1 г", () => {
     const { c } = both(control);
     expect(c.factGrams).toBeCloseTo(25, 9);     // 1000 ÷ 40

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { computeCost, computeShelf, computeMixQuote, DEFAULTS, invalidCostInputs, r2 } from "./calc.js";
+import { computeCost, computeShelf, computeMixQuote, DEFAULTS, invalidCostInputs, coalPurchasePlan, r2 } from "./calc.js";
 import { computeMenuRecipes } from "./menu.js";
 import { previewInvoice } from "./invoice.js";
 import { venueComparison, venueComparisonCsv } from "./stations.js";
@@ -89,4 +89,33 @@ it("делители боя учитывают каждую платную па�
   expect(partial.amount).toBe(0);
   expect(calc([last])).toEqual({ errors: [], amount: 800 });
   expect(calc([{ ...first, qty: "49" }, last])).toEqual({ errors: [], amount: 1200 });
+});
+
+it("не превращает незаполненную закупку в бесплатный уголь", () => {
+  const issues = patch => {
+    const data = { ...DEFAULTS, coalMode: "box", ...patch };
+    return invalidCostInputs(data, computeCost(data, computeShelf(data)));
+  };
+  expect(issues({})).toContain("Цена коробки");
+  expect(issues({ boxCoals: "72" })).toEqual(["Цена коробки"]);
+  expect(issues({ boxPrice: "950 ₽", boxCoals: "0,5" })).toEqual(["Кубиков в коробке (целое число от 1)"]);
+  expect(issues({ coalMode: "unit", coalPrice: "" })).toEqual(["Цена одного кубика"]);
+  expect(issues({ coalMode: "unit", coalsPerBowl: "" })).toEqual(["Кубиков на чашу"]);
+  expect(issues({ coalMode: "unit", coalPrice: "0" })).toEqual([]);
+  expect(issues({ coalsPerBowl: "0" })).toEqual([]);
+  expect(issues({ boxPrice: "950 ₽", boxCoals: "72", coalsPerBowl: "3,5" })).toEqual([]);
+});
+
+it("отдельно считает расход и закупку целыми коробками без двойного округления", () => {
+  const box = { ...DEFAULTS, coalMode: "box", boxCoals: "72", boxPrice: "1 200 ₽", hookahs: "10" };
+  const cost = computeCost(box, computeShelf(box));
+  expect(r2(cost.coal)).toBe(116.67);
+  expect(r2(cost.monthCoal)).toBe(1166.67);
+  expect(coalPurchasePlan(box)).toEqual({ required: 70, boxes: 1, left: 2, cash: 1200 });
+  expect(coalPurchasePlan({ ...box, boxPrice: "950,05", coalsPerBowl: "7,25" }))
+    .toEqual({ required: 73, boxes: 2, left: 71, cash: 1900.1 });
+  expect(coalPurchasePlan({ ...box, boxCoals: "7", coalsPerBowl: "0,07", hookahs: "100" }).boxes).toBe(1);
+  expect(coalPurchasePlan({ ...box, boxCoals: "7", coalsPerBowl: "0,070001", hookahs: "100" }).boxes).toBe(2);
+  for (const patch of [{ boxPrice: "" }, { boxCoals: "0,5" }, { coalsPerBowl: "0" },
+    { hookahs: "" }, { coalMode: "unit" }, { boxPrice: "1e10" }]) expect(coalPurchasePlan({ ...box, ...patch })).toBeNull();
 });

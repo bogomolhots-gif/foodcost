@@ -702,3 +702,36 @@ it("не передаёт отчёт старой станции при смен
   expect(fetch.mock.calls.filter(([, options]) => options.body && JSON.parse(options.body).type === "report")).toHaveLength(0);
   expect(await screen.findByLabelText(/Сколько стоит грамм/)).toHaveValue("14");
 });
+
+it("проверяет стоимость коробки до отчёта, быстрый выбор фасовки сохраняет точную долю угля", async () => {
+  saveStation(account, { seenDemo: true, hookahs: "10", bowls: [], supplies: [] });
+  await boot();
+  change(/Знаю цену/, "box");
+  expect(screen.queryByText("Один кальян стоит")).toBeNull();
+  click("4 Отчёт");
+  expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeDisabled();
+  click("3 Расчёт");
+  edit(/Цена коробки/, "1200");
+  edit(/Кубиков в коробке/, "0,5");
+  expect(screen.queryByText("Один кальян стоит")).toBeNull();
+  expect(requests(calculation)).toHaveLength(0);
+  const preset = screen.getByRole("radio", { name: "72 шт." });
+  fireEvent.click(preset);
+  fireEvent.blur(preset);
+  verifyCost("308,67 ₽");
+  expect(screen.getByLabelText(/Кубиков в коробке/)).toHaveValue("72");
+  expect(screen.getAllByText("1 200 ₽ ÷ 72 × 7")).toHaveLength(2);
+  expect(requests(calculation)).toHaveLength(1);
+  fireEvent.click(screen.getByText("Сколько коробок на месяц"));
+  expect(screen.getByText("Останется целых кубиков").closest(".row")).toHaveTextContent("2");
+  change(/Знаю цену/, "unit");
+  expect(screen.queryByText("Сколько коробок на месяц")).toBeNull();
+  verifyCost("248,0 ₽");
+  change(/Знаю цену/, "box");
+  expect(screen.getByRole("radio", { name: "72 шт." })).toBeChecked();
+  expect(screen.getByLabelText(/Цена коробки/)).toHaveValue("1200");
+  verifyCost("308,67 ₽");
+  click("4 Отчёт");
+  expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeEnabled();
+  expect(requests(calculation)).toHaveLength(1);
+});

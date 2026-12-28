@@ -174,6 +174,7 @@ export function computeShelf(d) {
       key: a.key, inventoryKey: a.inventoryKey, name: a.name, brand: a.brand,
       label: ambiguous ? `${a.name} · ${a.brand || "Бренд не указан"}` : a.name,
       inG: a.g, inRub: a.rub, startG, endG, counted, invalidCount, invalidStart, invalidEnd,
+      needsMeasurement: !counted && baseG > 0,
       startValue: iv.start ?? "", endValue: iv.end ?? "", baseG, baseRub,
       openingPrice, missingOpeningPrice, hasPrice,
       perG, used, usedRub: used * perG,
@@ -199,6 +200,7 @@ export function computeShelf(d) {
   return {
     rows,
     anyCounted: countedRows.length > 0,
+    unmeasuredCount: rows.reduce((count, row) => count + Number(row.needsMeasurement), 0),
     hasNegative: rows.some((r) => r.invalidCount),
     inG, inRub,
     stockG: rows.reduce((s, r) => addAmount(s, r.stockNow), 0),
@@ -215,21 +217,50 @@ export function computeShelf(d) {
   };
 }
 
+// An explicit zero may be intentional. An empty field while changing the
+// purchase unit must not silently turn the active expense into free charcoal.
+export function coalInputIssues(d) {
+  const box = d.coalMode === "box";
+  const price = box ? d.boxPrice : d.coalPrice;
+  const used = n(d.coalsPerBowl) > 0;
+  const errors = {};
+  if (!filled(d.coalsPerBowl) || invalidAmount(d.coalsPerBowl)) errors.amount = "Кубиков на чашу";
+  if ((used && !filled(price)) || invalidAmount(price, rublesUnit)) {
+    errors.price = box ? "Цена коробки" : "Цена одного кубика";
+  }
+  if (box && (invalidAmount(d.boxCoals) || (used && n(price) > 0 && n(d.boxCoals) < 1) ||
+      !Number.isSafeInteger(n(d.boxCoals)))) errors.size = "Кубиков в коробке (целое число от 1)";
+  return errors;
+}
+
+// A purchase needs whole boxes. Keep the existing monthly expense based on
+// consumption so that unused cubes do not inflate the cost of each bowl.
+export function coalPurchasePlan(d) {
+  if (d.coalMode !== "box" || Object.keys(coalInputIssues(d)).length ||
+      invalidAmount(d.hookahs) || n(d.hookahs) < 1 || n(d.boxCoals) < 1) return null;
+  const demand = n(d.coalsPerBowl) * n(d.hookahs);
+  if (!(demand > 0)) return null;
+  // Ignore binary noise at an integer boundary, e.g. 0.07 × 100.
+  const required = Math.ceil(demand - Math.min(1e-7, Number.EPSILON * demand * 2));
+  const boxes = Math.ceil(required / n(d.boxCoals));
+  const quantity = boxes * n(d.boxCoals);
+  const cash = boxes * n(d.boxPrice);
+  if (!Number.isSafeInteger(quantity) || !Number.isFinite(cash * 100)) return null;
+  return { required, boxes, left: quantity - required, cash: r2(cash) };
+}
+
 export function invalidCostInputs(d, cost) {
   // The calculator stays finite while the user is typing. Do not treat its
   // temporary division fallbacks as completed costs in the UI or a report.
   const issues = [];
   if (!invalidAmount(d.hookahs) && n(d.hookahs) < 1) issues.push("Кальянов за месяц (от 1)");
-  if (d.coalMode === "box" && n(d.boxPrice) > 0 && n(d.coalsPerBowl) > 0 &&
-      !invalidAmount(d.boxCoals) && !n(d.boxCoals)) issues.push("Кубиков в коробке (больше 0)");
+  issues.push(...Object.values(coalInputIssues(d)));
   const fields = [
-    ["Закладка в чашу", d.gramsPerBowl, gramsUnit], ["Кубиков на чашу", d.coalsPerBowl], ["Кальянов за месяц", d.hookahs],
+    ["Закладка в чашу", d.gramsPerBowl, gramsUnit], ["Кальянов за месяц", d.hookahs],
     ["Цена в меню", d.price, rublesUnit], ["Целевой food cost", d.targetFoodCost, /%$/u],
     ["Бой чаш", d.breakQty],
   ];
   if (d.gramSource === "manual" || cost.autoPriceFallback) fields.push(["Цена грамма", d.manualGram, rublesUnit]);
-  if (d.coalMode === "box") fields.push(["Цена коробки угля", d.boxPrice, rublesUnit], ["Кубиков в коробке", d.boxCoals]);
-  else fields.push(["Цена одного кубика", d.coalPrice, rublesUnit]);
   for (const bowl of d.bowls ?? []) {
     const label = bowl.name || "Чаши";
     if (n(bowl.sum) > 0) {
@@ -279,7 +310,10 @@ export function computeCost(d, shelf) {
   const targetPrice = menuPriceFor(total, targetFoodCost);
   const costBudget = targetFoodCost && price > 0 ? price * (targetFoodCost / 100) : null;
   const factHookahs = n(d.factHookahs);
-  const factGrams = factHookahs > 0 && shelf.anyCounted ? shelf.usedG / factHookahs : 0;
+  // The till covers the whole shelf. Comparing partial usage to all sales
+  // would invent an apparent saving while the count is still in progress.
+  const complete = shelf.anyCounted && !shelf.hasNegative && !shelf.unmeasuredCount;
+  const factGrams = factHookahs > 0 && complete ? shelf.usedG / factHookahs : 0;
   const deltaG = factGrams > 0 ? factGrams - gramsPerBowl : 0;
 
   return {

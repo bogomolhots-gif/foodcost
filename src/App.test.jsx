@@ -640,6 +640,46 @@ it("принимает скопированные граммы из Миксол
 });
 
 describe("инвентаризация", () => {
+  it("находит незамеренный остаток за первой страницей и не объявляет ложную экономию", async () => {
+    const rows = Array.from({ length: 50 }, (_, i) => ({ id: String(i), name: "Аромат " + i, grams: "50", price: "500" }));
+    const inv = Object.fromEntries(rows.map(row => [row.name, { end: "50" }]));
+    inv['flavor:["Ягода","Север"]'] = { end: "50,25" };
+    seed({ profile: { ...PROFILE, role: undefined }, inv, factHookahs: "10", gramsPerBowl: "20", gramSource: "manual", manualGram: "10",
+      arrivals: [...rows, { id: "n", name: "Ягода", brand: "Север", grams: "100,25", price: "1002,5" },
+        { id: "s", name: "Ягода", brand: "Юг", grams: "150", price: "1500" }] });
+    const {container} = await boot();
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    click("2 Остатки");
+    expect(screen.queryByText("Реально кладёте")).toBeNull();
+    expect(screen.queryByText("За период это")).toBeNull();
+    expect(screen.getByText("Всего ушло табака").closest(".row")).toHaveTextContent("50 г");
+    expect(screen.getByText("Табака хватило бы на").closest(".row")).toHaveTextContent("2,5 чаши");
+    expect(screen.queryByLabelText("Ягода · Юг: осталось")).toBeNull();
+    click("4 Отчёт");
+    expect(container.querySelector("textarea.ta").value).not.toContain("undefined");
+    expect(container.querySelector("textarea.ta").value).toContain("Без замера ещё 1 аромат");
+    expect(container.querySelector("textarea.ta").value).not.toContain("Факт. закладка");
+    click("2 Остатки");
+    fireEvent.change(screen.getByLabelText("Найти аромат или бренд"), { target: {value:"Север"} });
+    expect(screen.getByText("пришло 100,25 г · ушло 50 г")).toBeTruthy();
+    click("К замеру · осталось 1");
+    const input = screen.getByLabelText("Ягода · Юг: осталось");
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("");
+    fireEvent.change(input, { target: { value: "0,40" } });
+    expect(screen.getByText("Реально кладёте").closest(".row")).toHaveTextContent("19,96 г");
+    expect(screen.getByText("За период это").closest(".row")).toHaveTextContent("-4 ₽");
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(input).toHaveFocus();
+    expect(screen.getByText("Реально кладёте").closest(".row")).toHaveTextContent("20,0 г");
+    expect(screen.queryByText(/К замеру/)).toBeNull();
+    click("4 Отчёт");
+    expect(container.querySelector("textarea.ta").value).toContain("Факт. закладка: 20,0 г");
+    expect(container.querySelector("textarea.ta").value).not.toContain("Без замера ещё");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+
   it("не принимает буквенный остаток за ноль и сохраняет точный вес после исправления", async () => {
     seed({ seenDemo: true, arrivals: [{ id: "one", name: "Mint", grams: "250", price: "2000" },
       { id: "two", name: "Apple", grams: "200", price: "900" }] });
