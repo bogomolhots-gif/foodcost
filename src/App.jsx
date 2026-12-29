@@ -335,6 +335,29 @@ function InvoiceWarning({ match, grams, rub }) {
   </div>;
 }
 
+function InvoiceWeightWarning({ rows, accepted, onChange }) {
+  const issue = row => <small key={row.position}>
+    {row.position}. {row.name} · расчёт {weight(row.computed)} г, в файле {weight(row.declared)} г
+  </small>;
+  return <>
+    <div className="row alert" role="status">
+      <div className="lb invoice-name">
+        <b>Вес не совпадает</b>
+        {issue(rows[0])}
+        {rows.length > 1 && <details>
+          <summary>Другие позиции · {rows.length - 1}</summary>
+          {rows.slice(1).map(issue)}
+        </details>}
+        <small>Проверьте колонки или подтвердите вес по количеству.</small>
+      </div>
+    </div>
+    <button type="button" className="row check" role="checkbox" aria-checked={accepted} onClick={onChange}>
+      <span aria-hidden="true" className={"box-c" + (accepted ? " on" : "")}>{accepted ? "✓" : ""}</span>
+      <span className="lb">Использовать рассчитанный вес</span>
+    </button>
+  </>;
+}
+
 function PurchaseSource({ value, onChange }) {
   return <>
     <Text label="Поставщик" value={value.supplier ?? ""} placeholder="Необязательно" maxLength={80}
@@ -1894,8 +1917,9 @@ function FoodCostStation({ tg, current }) {
     }
   };
 
+  const needsWeightReview = !!imp?.weightWarnings?.length && !imp.weightAccepted;
   const commitImport = async () => {
-    if (committingInvoice.current) return;
+    if (committingInvoice.current || needsWeightReview) return;
     const commit = {};
     committingInvoice.current = commit;
     const staged = imp;
@@ -2423,6 +2447,9 @@ function FoodCostStation({ tg, current }) {
                     <small>Скидку отдельно не вычитаем. Сверьте итог с накладной.</small>
                   </span>
                 </div>}
+                {imp.weightWarnings && <InvoiceWeightWarning rows={imp.weightWarnings}
+                  accepted={!!imp.weightAccepted}
+                  onChange={() => setImp(current => ({ ...current, weightAccepted: !current.weightAccepted }))} />}
                 {duplicateInvoice && <InvoiceWarning match={duplicateInvoice} {...stagedTotals} />}
                 {imp.skipped > 0 && <div className="row alert" role="status">
                   {`Пропущено строк: ${imp.skipped}.`}
@@ -2440,7 +2467,7 @@ function FoodCostStation({ tg, current }) {
                 <PurchaseSource value={imp.mapping} onChange={patch =>
                   setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
                 <Tap onClick={() => { setImp(imp.mapping); setGuideTarget({ id: "food-invoice-map" }); }}>Изменить колонки</Tap>
-                <Tap onClick={commitImport}>{!duplicateInvoice ? "Добавить всё в приход"
+                <Tap onClick={commitImport} disabled={needsWeightReview}>{!duplicateInvoice ? "Добавить всё в приход"
                   : duplicateInvoice.previous ? "Добавить новую поставку"
                   : duplicateInvoice.sameRows ? "Добавить повторно" : "Добавить отдельно"}</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
@@ -3219,6 +3246,8 @@ const CSS = `
   font:inherit; font-weight:600; text-align:left; cursor:pointer; }
 .storage-actions a { display:inline-flex; align-items:center; text-decoration:none; }
 .invoice-name { min-width:0; overflow-wrap:anywhere; }
+.invoice-name summary { padding:12px 0; color:var(--blue); cursor:pointer; font-size:15px; }
+.invoice-name details small { display:block; font-size:13px; margin-bottom:6px; }
 .hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
 
 .nav { position:sticky; top:0; z-index:20; background:var(--bg); box-shadow:var(--shadow);

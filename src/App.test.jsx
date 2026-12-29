@@ -249,6 +249,35 @@ describe("импорт накладной .xlsx", () => {
     expect(preview).toHaveTextContent("539,98 ₽");
   });
 
+  it("просит проверить разный вес перед записью и сбрасывает согласие после смены колонок", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const text = "Товар;Кол-во, шт;Вес пачки, г;Цена;Вес, г\nМанго;2;125;610,25;240";
+    const file = new File([text], "test.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(container, ".xlsx,.xls,.csv", file);
+    const show = () => fireEvent.click(screen.getByText("Показать, что получилось"));
+    const approve = () => screen.getByRole("checkbox", { name: "Использовать рассчитанный вес" });
+    const add = () => screen.getByRole("button", { name: "Добавить всё в приход" });
+    await screen.findByText("Что в каких колонках");
+    show();
+    expect(screen.getByRole("status")).toHaveTextContent("Манго");
+    expect(screen.getByRole("status")).toHaveTextContent("250 г, в файле 240 г");
+    expect(add()).toBeDisabled();
+    fireEvent.click(approve());
+    expect(add()).toBeEnabled();
+    fireEvent.click(screen.getByText("Изменить колонки"));
+    show();
+    expect(add()).toBeDisabled();
+    expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toEqual([]);
+    fireEvent.click(approve());
+    fireEvent.click(add());
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toMatchObject([
+      { name: "Манго", grams: "250", packG: "125", price: "1220.5" },
+    ]));
+  });
+
   it("при переходе с итога на цену единицы выбирает количество и сохраняет ручную настройку", async () => {
     seed();
     const { container } = await boot();

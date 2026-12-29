@@ -218,10 +218,13 @@ export function previewInvoice(mapping, makeId) {
   const flags = labels.flatMap((label, i) => returnFlag.test(label) ? [i] : []);
   // A positive unit count must not hide a negative delivery weight. Do not
   // include packaging weights or unrelated columns such as «Вес возврата».
-  const weights = priceMode === "unit" && countHeader.test(labels[colQty])
-    ? labels.flatMap((label, i) => /^(?:(?:вес|масса)(?: нетто)?|нетто)(?: (?:кг|kg|г|гр|грамм|g))?$/u
-        .test(label.replace(/[.,()\s]+/g, " ").trim()) ? [i] : [])
+  const weights = priceMode !== "total" && countHeader.test(labels[colQty])
+    ? labels.flatMap((label, i) => /^(?:(?:вес|масса)(?: нетто)?|нетто|общий вес|общая масса)(?: (?:кг|kg|г|гр|грамм|g))?$/u
+        .test(label.replace(/[.,()\s]+/g, " ").trim()) && !selected.includes(String(i)) ? [i] : [])
     : [];
+  // Only an independent weight with explicit units can serve as a cross-check.
+  const masses = weights.filter(i => hasExplicitMass(labels[i]));
+  const weightWarnings = [];
   const items = [];
   let skipped = 0;
   let missingPackWeight = 0;
@@ -266,12 +269,20 @@ export function previewInvoice(mapping, makeId) {
       continue;
     }
     if (!(r2(sum) > 0)) { skipped++; continue; }
+    if (masses.length === 1 && (unit === "pcs" || unit === "kg")) {
+      const index = masses[0];
+      const declared = r2(packGrams(row[index], invoicePackUnit(labels[index])));
+      const computed = r2(grams);
+      if (declared > 0 && declared !== computed) {
+        weightWarnings.push({ position: items.length + skipped + 1, name, computed, declared });
+      }
+    }
     const brand = colBrand ? String(row[colBrand] ?? "").trim() : "";
     items.push({ id: makeId(), name, brand, grams: String(r2(grams)), price: String(r2(sum)),
       ...(pack > 0 ? { packG: String(pack) } : {}) });
     if (items.length > MAX_INVOICE_ITEMS) return { error: `В одной накладной поддерживается до ${MAX_INVOICE_ITEMS} позиций. Разделите таблицу на части.` };
   }
-  return { items, skipped, missingPackWeight };
+  return { items, skipped, missingPackWeight, ...(weightWarnings.length && { weightWarnings }) };
 }
 
 // Compare the rows still on the shelf. Re-saving a file changes its bytes;

@@ -77,3 +77,46 @@ describe("цена единицы при наличии отдельного о�
     expect(preview([...mixed, "Цена со скидкой"], lines, { unit: "g", colQty: "3", priceMode: "kg" }).items[0].price).toBe("1250");
   });
 });
+
+describe("сверка вычисленного веса с весом поставщика", () => {
+  const fields = ["Товар", "Ед.", "Количество", "Фасовка, г", "Цена", "Вес, г"];
+  const lines = [
+    ["Лайм", "кг", "0,125", "", "5000,04", 120],
+    ["Манго", "шт", 2, 125, "610,25", 240],
+  ];
+
+  it("предупреждает о каждом расхождении, не меняет вес, цену и сохраняемые поля", () => {
+    const result = preview(fields, lines);
+    expect(result.weightWarnings).toEqual([
+      { position: 1, name: "Лайм", computed: 125, declared: 120 },
+      { position: 2, name: "Манго", computed: 250, declared: 240 },
+    ]);
+    expect(result.items).toEqual([
+      { id: "1", name: "Лайм", grams: "125", price: "625.01", brand: "" },
+      { id: "2", name: "Манго", grams: "250", packG: "125", price: "1220.5", brand: "" },
+    ]);
+  });
+
+  it.each(["Масса нетто (кг)", "Вес, кг", "Общий вес, кг"])("разбирает «%s» и цену пачки", label => {
+    const headers = ["Товар", "Кол-во, шт", "Цена за пачку", label];
+    expect(preview(headers, [["А 62,5 г", 3, 112.31, "0,195"]]).weightWarnings)
+      .toEqual([{ position: 1, name: "А 62,5 г", computed: 187.5, declared: 195 }]);
+  });
+
+  it("не сравнивает со столбцами тары, возврата, фасовки и неявными единицами", () => {
+    for (const other of ["Вес тары, г", "Вес возврата, г", "Масса брутто, кг", "Вес пачки, г", "Вес"]) {
+      const result = preview(["Товар", "Кол-во, шт", "Цена за пачку", other],
+        [["А 125 г", 2, 610.25, 125]], { colPack: "" });
+      expect(result.items[0].grams).toBe("250");
+      expect(result.weightWarnings).toBeUndefined();
+    }
+  });
+
+  it("не тревожит при совпадении после округления, пустом поле и двух источниках веса", () => {
+    for (const declared of ["0,125 кг", "125,001", "125 г", "", 0]) {
+      expect(preview(fields, [[...lines[0].slice(0, 5), declared]]).weightWarnings).toBeUndefined();
+    }
+    expect(preview([...fields, "Масса, кг"], [[...lines[1], "0,25"]]).weightWarnings).toBeUndefined();
+    expect(preview(fields, lines, { unit: "g", colQty: "5", priceMode: "total" }).items[0].grams).toBe("120");
+  });
+});
