@@ -8,19 +8,28 @@ function scanHeader(cells) {
   const headers = cells.map(cell => inventoryLabelKey(cell).replace(/[.,()]/g, " ").replace(/\s+/g, " ").trim());
   const flavor = headers.findIndex(header => /^(аромат|вкус|товар|наименование|название)$/u.test(header));
   const brand = headers.findIndex(header => /^(бренд|марка|производитель)$/u.test(header));
-  const amount = headers.findIndex(header => /^(?:(?:фактический )?остаток|осталось|факт|вес остатка)(?: (?:г|гр|грамм(?:ы|ов)?|кг|g|kg))?$/u.test(header));
-  return flavor < 0 || amount < 0 ? null : { flavor, brand, amount, unit: invoiceUnit(headers[amount]) };
+  const isAmount = header => /^(?:(?:фактический )?остаток|осталось|факт|вес остатка)(?: (?:г|гр|грамм(?:ы|ов)?|кг|g|kg))?$/u.test(header);
+  const amount = headers.findIndex(isAmount);
+  if (flavor < 0 || amount < 0) return null;
+  if (headers.some((header, index) => index > amount && isAmount(header))) {
+    return { error: "В таблице несколько замеров. Оставьте один столбец фактического остатка, например «Осталось г»." };
+  }
+  return { flavor, brand, amount, unit: invoiceUnit(headers[amount]) };
 }
 
 export function stockMeasurementCsv(rows) {
-  return "\uFEFF" + ["Аромат;Бренд;Осталось г", ...rows.map(row =>
-    [row.name, row.brand, String(row.endValue ?? "").replace(".", ",")].map(invoiceCsvText).join(";"))].join("\n");
+  return "\uFEFF" + ["Аромат;Бренд;Осталось г", ...rows.map(row => {
+    const value = row.counted && !row.invalidEnd ? row.endG : row.endValue;
+    return [row.name, row.brand, String(value ?? "").replace(".", ",")].map(invoiceCsvText).join(";");
+  })].join("\n");
 }
 
 export function previewMeasurements(grid, inventory) {
   const headerRow = grid.findIndex(row => scanHeader(row));
   if (headerRow < 0) return { error: "В таблице нужны колонки «Аромат» и «Осталось г». Для одноимённых вкусов добавьте «Бренд»." };
-  const { flavor, brand, amount, unit } = scanHeader(grid[headerRow]);
+  const header = scanHeader(grid[headerRow]);
+  if (header.error) return header;
+  const { flavor, brand, amount, unit } = header;
   const scale = unit === "kg" ? 1000 : 1;
   const byName = new Map();
   for (const row of inventory) {
@@ -57,7 +66,7 @@ export function previewMeasurements(grid, inventory) {
     else if (!Number.isFinite(grams) || !Number.isFinite(r2(grams))) problems.push({ line, name, reason: "weight" });
     else if (row.invalidStart || row.startG < 0) problems.push({ line, name, reason: "start" });
     else if (r2(grams) > r2(row.baseG)) problems.push({ line, name, reason: "exceeds" });
-    else if (row.counted && r2(row.endG) === r2(grams)) unchanged++;
+    else if (row.counted && !row.invalidEnd && r2(row.endG) === r2(grams)) unchanged++;
     else changes.push({ row, quantities: { end: String(r2(grams)) } });
   }
   return { changes, unchanged, problems: problems.sort((left, right) => left.line - right.line) };

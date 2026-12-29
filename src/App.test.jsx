@@ -705,6 +705,28 @@ describe("инвентаризация", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("отклоняет неоднозначный файл замеров, затем исправляет ошибочный остаток нулём", async () => {
+    seed({ arrivals: [{ id: "a1", name: "Лайм", grams: "100", price: "800" }], inv: { Лайм: { end: "нет" } } });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    const upload = csv => {
+      const raw = new TextEncoder().encode(csv);
+      const file = new File([raw], "shelf.csv", { type: "text/csv" });
+      file.arrayBuffer = () => Promise.resolve(raw.buffer);
+      fireEvent.change(screen.getByLabelText("Файл замеров"), { target: { files: [file] } });
+    };
+    upload("Аромат;Остаток г;Факт кг\nЛайм;90;0\n");
+    expect(await screen.findByText(/один столбец.*остатк/iu)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Применить замеры" })).toBeNull();
+    upload("Аромат;Факт кг\nЛайм;0\n");
+    expect(await screen.findByText("Исправление ошибочного замера")).toBeVisible();
+    expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("нет");
+    fireEvent.click(screen.getByRole("button", { name: "Применить замеры" }));
+    expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("0");
+    expect(screen.getByLabelText("Лайм: осталось")).not.toHaveAttribute("aria-invalid");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("проверяет замеры из CSV до записи и применяет только подходящие строки", async () => {
     seed({ arrivals: [{ id: "a1", name: "Мята", brand: "Север", grams: "200", price: "1600" }] });
     await boot();

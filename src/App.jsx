@@ -993,7 +993,7 @@ function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
       <Stat label="Будет обновлено" value={f(plan.changes.length)} strong />
       {plan.unchanged > 0 && <Stat label="Совпало с полкой" value={f(plan.unchanged)} />}
       {plan.changes.slice(0, 4).map(({ row, quantities }) => <Stat key={row.key} label={row.label}
-        note={row.counted ? `Текущий замер ${weight(row.endG)} г` : "Первый замер"}
+        note={row.invalidEnd ? "Исправление ошибочного замера" : row.counted ? `Текущий замер ${weight(row.endG)} г` : "Первый замер"}
         value={`${weight(Number(quantities.end))} г`} />)}
       {plan.problems.length > 0 && <div className="row block alert">
         <b>Проверьте строки файла ({f(plan.problems.length)})</b>

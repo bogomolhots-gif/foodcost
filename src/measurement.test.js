@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { computeShelf, DEFAULTS } from "./calc.js";
+import { readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 
 const state = {
@@ -61,4 +62,36 @@ it("просит поправить неверный начальный вес �
   expect(previewMeasurements(grid, before.rows).problems).toMatchObject([{ line: 2, reason: "start" }]);
   const ready = computeShelf({ ...state, inv: { Мята: { start: "25", end: "не взвешено" } } });
   expect(previewMeasurements(grid, ready.rows).changes[0].quantities.end).toBe("50");
+});
+
+it("не принимает остаток по учёту за фактический при двух столбцах замера", () => {
+  const rows = computeShelf(state).rows;
+  for (const [first, second] of [["Остаток, г", "Факт (кг)"], ["Осталось г", "Осталось г"]]) {
+    const plan = previewMeasurements([["Аромат", first, "Бренд", second], ["Мята", 200, "Север", "0,05"]], rows);
+    expect(plan.error).toMatch(/один столбец.*остатк/iu);
+    expect(plan.changes).toBeUndefined();
+  }
+});
+
+it.each([["ошибка", 0], ["40х", 40]])("исправляет ошибочный замер %s даже при совпадении числовой части", (end, actual) => {
+  const before = { ...state, inv: { Мята: { start: "25", end } } };
+  const rows = computeShelf(before).rows;
+  const grid = [["Аромат", "Осталось г"], ["Мята", actual]];
+  const plan = previewMeasurements(grid, rows);
+  expect(plan.unchanged).toBe(0);
+  expect(plan.changes).toHaveLength(1);
+  const updated = computeShelf(updateMeasurements(before, plan.changes)).rows;
+  expect(updated.find(row => row.name === "Мята")).toMatchObject({
+    invalidEnd: false, counted: true, endG: actual, stockNow: actual, used: 225 - actual,
+  });
+  expect(previewMeasurements(grid, updated)).toMatchObject({ unchanged: 1, changes: [], problems: [] });
+});
+
+it("выгружает введённый вручную вес с единицей как число и не подменяет ошибку нулём", async () => {
+  const d = { ...state, inv: { Мята: { end: "40,5 гр." }, Лимон: { end: "нет" } } };
+  const csv = stockMeasurementCsv(computeShelf(d).rows);
+  const grid = await readSpreadsheet(new TextEncoder().encode(csv).buffer, "stock.csv");
+  const plan = previewMeasurements(grid, computeShelf(state).rows);
+  expect(plan.changes.map(({ row, quantities }) => [row.name, quantities.end])).toEqual([["Мята", "40.5"]]);
+  expect(plan.problems).toMatchObject([{ name: "Лимон", reason: "weight" }]);
 });
