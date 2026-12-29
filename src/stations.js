@@ -1,10 +1,10 @@
 import { computeCost, computeShelf, DEFAULTS, invalidCostInputs, r2 } from "./calc.js";
-import { invoiceCsvText } from "./invoice.js";
+import { compareInvoiceImport, invoiceCsvText } from "./invoice.js";
 import { collectSupplierPrices } from "./supplier-prices.js";
 import { readMenuRecipes } from "./menu.js";
 import { acceptsGrams, readBowl } from "./station-catalog.js";
 
-export const PERIOD_FIELDS = ["arrivals", "invoices", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs"];
+export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs"];
 
 const ACCOUNT_FIELDS = ["profile", "queue", "venueId", "venueArchives"];
 const CALCULATION_FIELDS = Object.keys(DEFAULTS).filter(key => !ACCOUNT_FIELDS.includes(key));
@@ -13,6 +13,27 @@ const rowsOf = rows => Array.isArray(rows) && rows.every(records);
 
 export const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?.id === station.periodUndo.id
   ? station.periodUndo : null;
+
+// Retain only the last period's file digests once the first new edit
+// releases the detailed undo snapshot. A matching file is a warning, not a ban.
+export function rememberInvoiceFiles(id, invoices) {
+  const fingerprints = [...new Set(invoices.map(invoice => invoice.fingerprint)
+    .filter(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))];
+  return fingerprints.length ? { id, fingerprints } : null;
+}
+
+export function previousInvoiceMatch(station, rows, file) {
+  if (!rows?.length || !file) return null;
+  const previous = station.previousInvoiceFiles;
+  if (file.fingerprint && previous?.id && station.history?.[0]?.id === previous.id &&
+      Array.isArray(previous.fingerprints) && previous.fingerprints.includes(file.fingerprint)) {
+    return { previous: true, sameFile: true };
+  }
+  const before = lastClosure(station)?.before;
+  if (!Array.isArray(before?.arrivals) || !Array.isArray(before.invoices)) return null;
+  const match = compareInvoiceImport(rows, file, before.invoices, before.arrivals);
+  return match?.sameRows || match?.sameFile ? { previous: true, sameFile: match.sameFile } : null;
+}
 
 function calculationData(state) {
   return Object.fromEntries(CALCULATION_FIELDS.filter(key => Object.hasOwn(state, key)).map(key => [key, state[key]]));

@@ -1889,4 +1889,176 @@ describe("защита от повторного прихода", () => {
     expect(data().invoices).toHaveLength(1);
     expect(data().arrivals).toMatchObject([{ grams: "375", price: "1830.75" }]);
   });
+  describe("накладные на границе периодов", () => {
+    const original = "Товар;Фасовка, г;Количество;Цена за шт\nЛайм;125;3;610,25";
+    const click = label => fireEvent.click(screen.getByText(label));
+    const close = async () => {
+      click("2 Остатки");
+      click("Закрыть период и начать новый");
+      await screen.findByText("Закрытые периоды · 1");
+    };
+    const accepted = async () => {
+      vi.stubGlobal("crypto", webcrypto);
+      seed({ inv: { Лайм: { start: "0", end: "375" } } });
+      const { container } = await boot();
+      click("1 Приход");
+      await csvPreview(container, original);
+      click("Добавить всё в приход");
+      await screen.findByText("Накладные за период · 1");
+      return container;
+    };
+
+    it("считает средний грамм по складу из начального остатка и новых закупок", async () => {
+      const container = await accepted();
+      await close();
+      click("1 Приход");
+      const average = () => screen.getByText("Средний грамм по складу").closest(".row").querySelector(".out");
+      expect(average()).toHaveTextContent("4,88 ₽");
+      await csvPreview(container, "Товар;Фасовка, г;Количество;Цена за шт\nЛайм;125;1;1220,75", "Вторая.csv");
+      click("Добавить всё в приход");
+      await screen.findByText("Накладные за период · 1");
+      expect(average()).toHaveTextContent("6,10 ₽");
+      expect(screen.getByText("Всего на полке").closest(".row")).toHaveTextContent(/500 г · 3\s?051,50 ₽/);
+    });
+
+    it("не выдаёт неизвестную цену начального остатка за ноль", async () => {
+      seed({ inv: { Лайм: { start: "375", end: "" } } });
+      await boot();
+      click("1 Приход");
+      const average = screen.getByText("Средний грамм по складу").closest(".row");
+      expect(average).toHaveTextContent("Укажите цену начального остатка");
+      expect(average.querySelector(".out")).toHaveTextContent("—");
+      expect(screen.getByText("Всего на полке").closest(".row").querySelector(".out")).toHaveTextContent(/^375 г$/);
+    });
+
+    it("при отказе сохраняет сверку, при закрытии убирает её вместе с риском повторного прихода", async () => {
+      const container = await accepted();
+      await csvPreview(container, original);
+      expect(screen.getByText("Добавить повторно")).toBeVisible();
+      click("2 Остатки");
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Закрыть период и начать новый"));
+      click("1 Приход");
+      expect(screen.getByText("Добавить повторно")).toBeVisible();
+      await close();
+      click("1 Приход");
+      expect(screen.queryByText("Добавить всё в приход")).toBeNull();
+      expect(screen.queryByText("Нашлось позиций: 1")).toBeNull();
+      expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Открытая накладная"));
+      expect(data().inv.Лайм.start).toBe("375");
+      expect(data().arrivals).toEqual([]);
+    });
+
+    it("после перезапуска узнаёт накладную прошлого периода, новый приход только по подтверждению", async () => {
+      await accepted();
+      await close();
+      cleanup();
+      const { container } = await boot();
+      click("1 Приход");
+      const preview = await csvPreview(container, original, "Снова.csv");
+      expect(within(preview).getByRole("status")).toHaveTextContent("Этот файл уже был в прошлом периоде.");
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Добавить новую поставку"));
+      expect(data().arrivals).toEqual([]);
+      expect(data().periodUndo).not.toBeNull();
+      click("Добавить новую поставку");
+      await screen.findByText("Накладные за период · 1");
+      expect(screen.getByText("на полке 750 г")).toBeVisible();
+      expect(data().arrivals).toHaveLength(1);
+      expect(data().periodUndo).toBeNull();
+      await csvPreview(container, original);
+      expect(screen.getByText("Добавить повторно")).toBeVisible();
+      expect(screen.queryByText("Добавить новую поставку")).toBeNull();
+    });
+
+    it("сверяет пересохранённые строки до первого изменения и отменяет выбор файла при возврате периода", async () => {
+      const container = await accepted();
+      await close();
+      click("1 Приход");
+      const preview = await csvPreview(container, "Товар;Фасовка, кг;Количество;Цена за кг\nЛайм;0,125;3;4882", "Новый.csv");
+      expect(within(preview).getByRole("status")).toHaveTextContent("Такие же позиции были в прошлом периоде.");
+      click("4 Отчёт");
+      click("Вернуть последний период");
+      await screen.findByText("Пересчитайте полку");
+      click("1 Приход");
+      expect(screen.queryByText("Нашлось позиций: 1")).toBeNull();
+      expect(data().arrivals).toHaveLength(1);
+      expect(data().previousInvoiceFiles).toBeNull();
+      await csvPreview(container, original);
+      expect(screen.getByText("Добавить повторно")).toBeVisible();
+    });
+
+    it("не принимает запоздалый результат чтения из закрытого периода", async () => {
+      existing();
+      const { container } = await boot();
+      click("1 Приход");
+      let reject;
+      const file = new File([], "Файл.csv");
+      file.arrayBuffer = () => new Promise((_, no) => { reject = no; });
+      upload(container, ".xlsx,.xls,.csv", file);
+      expect(screen.getByText("Читаю файл…")).toBeVisible();
+      await close();
+      await act(async () => reject(new Error("late read")));
+      click("1 Приход");
+      expect(screen.queryByText("Не вышло")).toBeNull();
+      expect(screen.queryByText("Читаю файл…")).toBeNull();
+    });
+
+    it("помнит отпечаток прошлой накладной после новой закупки и перезапуска", async () => {
+      const container = await accepted();
+      const file = data().invoices[0].fingerprint;
+      await close();
+      click("1 Приход");
+      await csvPreview(container, original.replace("Лайм", "Слива"), "Другая.csv");
+      click("Добавить всё в приход");
+      await screen.findByText("Накладные за период · 1");
+      expect(data().periodUndo).toBeNull();
+      cleanup();
+      const loaded = await boot();
+      click("1 Приход");
+      await csvPreview(loaded.container, original, "Копия.csv");
+      expect(screen.getByText("Добавить новую поставку")).toBeVisible();
+      expect(data().previousInvoiceFiles).toEqual({ id: data().history[0].id, fingerprints: [file] });
+      expect(data().arrivals).toMatchObject([{ name: "Слива" }]);
+    });
+
+    it("игнорирует ответ на старый вопрос о закрытии после перехода к новой накладной", async () => {
+      const container = await accepted();
+      click("2 Остатки");
+      let answer;
+      window.confirm.mockReturnValueOnce(new Promise(done => { answer = done; }));
+      click("Закрыть период и начать новый");
+      click("1 Приход");
+      await csvPreview(container, original.replace("Лайм", "Слива"), "Новая.csv");
+      await act(async () => answer(true));
+      expect(data().history).toHaveLength(0);
+      expect(data().arrivals).toHaveLength(1);
+      expect(screen.getByText("Добавить всё в приход")).toBeVisible();
+    });
+
+    it("напоминает про несохранённую правку и оставляет черновик при отказе от закрытия", async () => {
+      await accepted();
+      click("Исправить");
+      fireEvent.change(fieldByLabel("Сумма поставки"), { target: { value: "1730,15" } });
+      click("2 Остатки");
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Закрыть период и начать новый"));
+      expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Правки поставки"));
+      click("1 Приход");
+      expect(fieldByLabel("Сумма поставки")).toHaveValue("1730,15");
+      click("Сохранить поставку");
+      expect(data().arrivals).toMatchObject([{ price: "1730.15" }]);
+    });
+
+    it("убирает отпечаток удалённого периода и не мешает новой поставке", async () => {
+      const container = await accepted();
+      await close();
+      expect(data().previousInvoiceFiles?.fingerprints).toHaveLength(1);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Удалить период" })));
+      expect(data().previousInvoiceFiles).toBeNull();
+      click("1 Приход");
+      await csvPreview(container, original);
+      expect(screen.getByText("Добавить всё в приход")).toBeVisible();
+    });
+  });
 });

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { DEFAULTS } from "./calc.js";
-import { appendVenueCalculations, exportCalculations, readCalculations, restoreCalculations, switchVenue, venueComparison, venueComparisonCsv } from "./stations.js";
+import { appendVenueCalculations, exportCalculations, rememberInvoiceFiles, previousInvoiceMatch, readCalculations, restoreCalculations, switchVenue, venueComparison, venueComparisonCsv } from "./stations.js";
 
 const primary = {
   ...DEFAULTS, profile: { venue: "Основной зал", name: "Мастер", phone: "+70000000000", consent: true },
@@ -96,4 +96,32 @@ it("добавляет расчёты из резервной копии как 
   const withOld = appendVenueCalculations(result, readCalculations(oldFile), "venue_import");
   expect(withOld.venueArchives[0].name).toBe("Восстановленное заведение");
   expect(new Set(withOld.venueArchives.map(({ id }) => id)).size).toBe(4);
+});
+
+it("хранит только уникальные отпечатки учтённых файлов и не копирует названия или поставщика", () => {
+  const fingerprint = "b".repeat(64);
+  expect(rememberInvoiceFiles("p", [{ name: "Файл", supplier: "Мастер", fingerprint }, { fingerprint },
+    { fingerprint: "" }, {}, { fingerprint: "Накладная" }])).toEqual({ id: "p", fingerprints: [fingerprint] });
+  expect(rememberInvoiceFiles("p", [])).toBeNull();
+});
+
+it("привязывает отпечатки к заведению и прошлому периоду при восстановлении из файла", () => {
+  const file = { fingerprint: "a".repeat(64) };
+  const saved = { ...primary, history: [{ id: "period" }], previousInvoiceFiles: rememberInvoiceFiles("period", [file]) };
+  const other = switchVenue(saved, "venue_2", "Набережная");
+  const restored = restoreCalculations(other, readCalculations(exportCalculations(other)));
+  expect(previousInvoiceMatch(restored, primary.arrivals, file)).toBeNull();
+  const first = switchVenue(restored, primary.venueId);
+  expect(previousInvoiceMatch(first, primary.arrivals, file)).toEqual({ previous: true, sameFile: true });
+  expect(previousInvoiceMatch({ ...first, history: [{ id: "другой" }] }, primary.arrivals, file)).toBeNull();
+  expect(previousInvoiceMatch({ ...first, history: [] }, primary.arrivals, file)).toBeNull();
+  expect(previousInvoiceMatch(first, primary.arrivals, { fingerprint: "" })).toBeNull();
+});
+
+it("сверяет строки из старой копии до начала нового учёта и пропускает отдельную закупку", () => {
+  const before = { invoices: [{ id: "old", name: "приход.csv" }], arrivals: [{ ...primary.arrivals[0], invoiceId: "old" }] };
+  const state = { ...primary, history: [{ id: "period" }], periodUndo: { id: "period", before } };
+  expect(previousInvoiceMatch(state, primary.arrivals, { name: "Новая.csv" })).toEqual({ previous: true, sameFile: false });
+  expect(previousInvoiceMatch(state, [{ ...primary.arrivals[0], price: "999" }], { name: "приход.csv" })).toBeNull();
+  expect(previousInvoiceMatch({ ...state, periodUndo: null }, primary.arrivals, { name: "Новая.csv" })).toBeNull();
 });

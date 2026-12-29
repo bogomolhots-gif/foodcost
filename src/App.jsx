@@ -6,7 +6,7 @@ import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
 import { canOpenStation } from "./food-start.js";
 import { createStationStorage } from "./storage.js";
-import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
+import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, rememberInvoiceFiles, previousInvoiceMatch, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
 import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
@@ -309,6 +309,12 @@ function purchaseSource({ supplier: name, purchaseDate }, dateByDefault = true) 
 }
 
 function InvoiceWarning({ match, grams, rub }) {
+  if (match.previous) return <div className="row alert" role="status">
+    <span className="lb invoice-name">
+      <b>{match.sameFile ? "Этот файл уже был в прошлом периоде." : "Такие же позиции были в прошлом периоде."}</b>
+      <small>Остатки уже перенесены. Добавляйте накладную, только если товар поступил снова.</small>
+    </span>
+  </div>;
   const { invoice, sameRows, sameFile } = match;
   const deltaG = r2(grams - invoice.grams), deltaRub = r2(rub - invoice.rub);
   const changes = [];
@@ -1579,8 +1585,9 @@ function FoodCostStation({ tg, current }) {
   const draftPrice = r2(nonnegativeDecimal(receiptDraft?.price) ?? 0);
   const canSaveReceipt = [draftGrams, draftPrice].every(value => Number.isFinite(value) && value > 0);
   const stagedRows = imp?.items, stagedFile = imp?.mapping?.file;
-  const duplicateInvoice = useMemo(() => compareInvoiceImport(stagedRows, stagedFile, invoices, d.arrivals),
-    [stagedRows, stagedFile, invoices, d.arrivals]);
+  const duplicateInvoice = useMemo(() => compareInvoiceImport(stagedRows, stagedFile, invoices, d.arrivals)
+    ?? previousInvoiceMatch(d, stagedRows, stagedFile),
+    [stagedRows, stagedFile, invoices, d.arrivals, d.history, d.periodUndo, d.previousInvoiceFiles]);
   const stagedTotals = useMemo(() => stagedRows && ({
     grams: r2(stagedRows.reduce((total, row) => total + n(row.grams), 0)),
     rub: r2(stagedRows.reduce((total, row) => total + n(row.price), 0)),
@@ -1732,12 +1739,34 @@ function FoodCostStation({ tg, current }) {
   const updateInventory = (row, quantities, openingPrice) => setD(p => updateMeasurements(p, [{ row, quantities, openingPrice }]));
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
+  const clearPeriodDrafts = () => {
+    invoiceRead.current++;
+    setImp(null);
+    clearMeasurements();
+    setInvoiceQuery("");
+    setInvoiceLimit(SUMMARY_PAGE_SIZE);
+    setReceiptQuery("");
+    setReceiptLimit(RECEIPT_PAGE_SIZE);
+    setReceiptDraft(null);
+    setReceiptNote("");
+    setSession([]);
+  };
+  const periodRequest = useRef(null);
+  React.useLayoutEffect(() => { periodRequest.current = null; }, [d, tab]);
+  const confirmPeriod = async question => {
+    const pending = {};
+    periodRequest.current = pending;
+    const warning = (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
+      + (receiptDraft ? " Правки поставки не сохранятся." : "");
+    return await ask(question + warning) && periodRequest.current === pending;
+  };
+
   const closePeriod = async () => {
     if (needsReportFix) return;
     const missing = shelf.unmeasuredCount;
     const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
       (shelf.openingPricesMissing ? ` Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : "");
-    if (!(await ask("Закрыть период? Цифры уйдут в историю, остаток «осталось» станет новым «было», накладные обнулятся." + note))) return;
+    if (!(await confirmPeriod("Закрыть период? Перенесём остатки, обнулим поставки." + note))) return;
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
@@ -1755,26 +1784,25 @@ function FoodCostStation({ tg, current }) {
     setD((p) => p === d ? ({
       ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "",
       history: [snap, ...(p.history || [])].slice(0, 24),
+      previousInvoiceFiles: rememberInvoiceFiles(snap.id, invoices),
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
         previousTail: p.history?.[23] ?? null },
     }) : p);
-    clearMeasurements();
-    setReceiptDraft(null);
-    setReceiptNote("");
+    clearPeriodDrafts();
     buzz("success");
     go("rep");
   };
 
   const reopenPeriod = async () => {
     const closure = lastClosure(d);
-    if (!closure || !(await ask("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать."))) return;
+    if (!closure || !(await confirmPeriod("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать."))) return;
     setD((current) => {
       if (lastClosure(current) !== closure) return current;
       const history = current.history.slice(1);
       if (closure.previousTail) history.push(closure.previousTail);
       return { ...current, ...closure.before, periodUndo: null, history };
     });
-    clearMeasurements();
+    clearPeriodDrafts();
     buzz("success");
     go("inv");
   };
@@ -1793,6 +1821,7 @@ function FoodCostStation({ tg, current }) {
     if (!request) return;
     try {
       const buf = await file.arrayBuffer();
+      if (request !== invoiceRead.current) return;
       const [fingerprint, grid] = await Promise.all([invoiceFingerprint(buf), readSpreadsheet(buf, file.name)]);
       if (request !== invoiceRead.current) return;
       if (!grid.length) throw new Error("пусто");
@@ -1841,7 +1870,9 @@ function FoodCostStation({ tg, current }) {
     if (!request) return;
     try {
       const buffer = await file.arrayBuffer();
+      if (request !== invoiceRead.current) return;
       const fingerprint = await invoiceFingerprint(buffer);
+      if (request !== invoiceRead.current) return;
       const g = await pdfToGrid(buffer);
       if (request !== invoiceRead.current) return;
       setImp({ stage: "map", grid: g.grid, headers: g.headers, headerRow: 0,
@@ -1869,8 +1900,9 @@ function FoodCostStation({ tg, current }) {
     try {
       if (duplicateInvoice) {
         const { grams, rub } = stagedTotals;
-        const confirmed = await ask("Прежняя накладная останется в приходе. " +
-          "Добавить ещё " + weight(grams) + " г на " + money(rub) + " ₽ отдельной поставкой?");
+        const reason = duplicateInvoice.previous ? "Такая накладная была в прошлом периоде. "
+          : "Прежняя накладная останется в приходе. ";
+        const confirmed = await ask(reason + "Добавить ещё " + weight(grams) + " г на " + money(rub) + " ₽ отдельной поставкой?");
         if (!confirmed || committingInvoice.current !== commit) return;
       }
       const invoice = { id: uid(), ...staged.mapping.file, ...purchaseSource(staged.mapping), importedAt: new Date().toISOString() };
@@ -2093,21 +2125,12 @@ function FoodCostStation({ tg, current }) {
   };
 
   const clearVenueView = () => {
-    invoiceRead.current++;
+    clearPeriodDrafts();
     backupRead.current++;
     setBackupPreview(null);
-    clearMeasurements();
-    setImp(null);
     setEntry(NEW_RECEIPT);
-    setReceiptDraft(null);
     setArrivalShelfQuery("");
     setArrivalShelfLimit(SUMMARY_PAGE_SIZE);
-    setInvoiceQuery("");
-    setInvoiceLimit(SUMMARY_PAGE_SIZE);
-    setReceiptQuery("");
-    setReceiptLimit(RECEIPT_PAGE_SIZE);
-    setReceiptNote("");
-    setSession([]);
     setShelfQuery("");
     setShelfLimit(STOCK_PAGE_SIZE);
     setUsageLimit(SUMMARY_PAGE_SIZE);
@@ -2402,6 +2425,7 @@ function FoodCostStation({ tg, current }) {
                   setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
                 <Tap onClick={() => { setImp(imp.mapping); setGuideTarget({ id: "food-invoice-map" }); }}>Изменить колонки</Tap>
                 <Tap onClick={commitImport}>{!duplicateInvoice ? "Добавить всё в приход"
+                  : duplicateInvoice.previous ? "Добавить новую поставку"
                   : duplicateInvoice.sameRows ? "Добавить повторно" : "Добавить отдельно"}</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
               </Section>
@@ -2517,9 +2541,11 @@ function FoodCostStation({ tg, current }) {
                   {arrivalShelfRows.length > arrivalShelfLimit && <Tap onClick={() => setArrivalShelfLimit(current => current + SUMMARY_PAGE_SIZE)}>
                     Ещё {aromas(Math.min(SUMMARY_PAGE_SIZE, arrivalShelfRows.length - arrivalShelfLimit))} на полке
                   </Tap>}
-                  <Stat label="Всего на полке" value={`${weight(shelf.stockG)} г · ${weight(r2(shelf.stockRub))} ₽`} />
-                  <Stat label="Средний грамм по складу" note="вся сумма закупки ÷ все граммы"
-                    value={`${f(shelf.avgStock, 2)} ₽`} strong />
+                  <Stat label="Всего на полке" value={shelf.openingPricesMissing ? `${weight(shelf.stockG)} г`
+                    : `${weight(shelf.stockG)} г · ${money(shelf.stockRub)} ₽`} />
+                  <Stat label="Средний грамм по складу"
+                    note={shelf.openingPricesMissing ? "Укажите цену начального остатка" : "С учётом начального остатка и всех поставок"}
+                    value={shelf.pricedAvailableG > 0 && !shelf.openingPricesMissing ? `${f(shelf.avgAvailable, 2)} ₽` : "—"} strong />
                 </>
               )}
             </Section>
@@ -3030,7 +3056,8 @@ function FoodCostStation({ tg, current }) {
                     <span className="out">{money(h.total, 1)} ₽</span>
                     <button className="del" aria-label="Удалить период"
                       onClick={async () => { if (await ask("Удалить этот период из истории?"))
-                        setD((p) => ({ ...p, history: p.history.filter((x) => x.id !== h.id) })); }}>✕</button>
+                        setD((p) => ({ ...p, history: p.history.filter((x) => x.id !== h.id),
+                          previousInvoiceFiles: p.previousInvoiceFiles?.id === h.id ? null : p.previousInvoiceFiles })); }}>✕</button>
                   </div>
                 ))}
                 <a className="row tap" download="foodcost-history.csv"

@@ -424,6 +424,7 @@ export const DEFAULTS = {
   mixQuote: [], menuRecipes: [],
   seenDemo: false,
   history: [],            // закрытые периоды, свежие сверху
+  previousInvoiceFiles: null, // отпечатки файлов только за прошлый период
   periodUndo: null,        // данные последнего закрытия до начала нового учёта
   queue: [],              // отчёты, которые не ушли в админку
 };
