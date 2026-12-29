@@ -1828,8 +1828,8 @@ function FoodCostStation({ tg, current }) {
       if (request !== invoiceRead.current) return;
       if (!grid.length) throw new Error("пусто");
       const recognized = grid.findIndex(row => {
-        const { colName, colQty, colSum } = inferInvoiceColumns(row);
-        return !!(colName && colQty && colSum);
+        const { colName, colQty, colSum, hasDiscount } = inferInvoiceColumns(row);
+        return !!(colName && colQty && (colSum || hasDiscount));
       });
       const width = grid.reduce((largest, row) => Math.max(largest, row.length), 0);
       if (width < 3) throw new Error("short table");
@@ -2367,7 +2367,7 @@ function FoodCostStation({ tg, current }) {
                 <Pick label="Вес или количество" value={imp.colQty}
                   onChange={(v) => setImp({ ...imp, colQty: v, unit: invoiceUnit(imp.headers[v], imp.colPack !== "", imp.colUnit), error: null })}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
-                <Pick label="Сумма или цена" value={imp.colSum}
+                <Pick label="Сумма или цена" value={imp.colSum} hint={imp.hasDiscount ? "после скидки" : undefined}
                   onChange={(v) => setImp({ ...imp, colSum: v, priceMode: invoicePriceMode(imp.headers[v]), error: null })}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Единицы" hint={imp.unit === "row" ? imp.headers[imp.colUnit] : undefined}
@@ -2413,6 +2413,12 @@ function FoodCostStation({ tg, current }) {
                     <span>{f(stagedTotals.rub, 2)} ₽</span>
                   </span>
                 </div>
+                {imp.mapping.hasDiscount && <div className="row">
+                  <span className="lb invoice-name">
+                    <b>По колонке «{imp.mapping.headers[imp.mapping.colSum]}»</b>
+                    <small>Скидку отдельно не вычитаем. Сверьте итог с накладной.</small>
+                  </span>
+                </div>}
                 {duplicateInvoice && <InvoiceWarning match={duplicateInvoice} {...stagedTotals} />}
                 {imp.skipped > 0 && <div className="row alert" role="status">
                   {`Пропущено строк: ${imp.skipped}.`}

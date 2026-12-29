@@ -202,6 +202,29 @@ describe("навигация", () => {
 /* ═══════════════════ 2. Импорт накладной Excel ═══════════════════ */
 
 describe("импорт накладной .xlsx", () => {
+  it("скидки в накладной оставляют ручной выбор неизвестного итога и показывают его источник", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const text = "Товар;Вес, г;Сумма скидки;Оплачено, ₽\nЛайм;125;59,99;539,98";
+    const file = new File([text], "test.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(container, ".xlsx,.xls,.csv", file);
+    await screen.findByText("Что в каких колонках");
+    const amount = fieldByLabel("Сумма или цена");
+    expect(amount).toHaveValue("");
+    expect(fieldByLabel("Название")).toHaveValue("0");
+    fireEvent.change(amount, { target: { value: "2" } });
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    expect(screen.getByRole("status")).toHaveTextContent("после скидки");
+    expect(screen.queryByText("Добавить всё в приход")).toBeNull();
+    fireEvent.change(amount, { target: { value: "3" } });
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    const preview = await screen.findByRole("region", { name: "Нашлось позиций: 1" });
+    expect(preview).toHaveTextContent("«Оплачено, ₽»");
+    expect(preview).toHaveTextContent("539,98 ₽");
+  });
+
   it("единицы по строкам можно проверить, исправить вручную и вернуть до сохранения", async () => {
     seed();
     const { container } = await boot();

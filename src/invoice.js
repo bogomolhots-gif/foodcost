@@ -93,9 +93,16 @@ export function invoiceUsesPacks(mapping) {
     mapping.grid.some((row, i) => i > mapping.headerRow && rowUnit(row[mapping.colUnit]) === "pcs"));
 }
 
+const priceHeader = /цена|unit price|^price(?:$|[\s,/])/;
+const totalHeader = /^(?:сумма|итого|стоимость)(?!\s+ндс)|line total|^total(?:\s|$)/;
+const payableHeader = /^(?:(?:сумма|итого|стоимость|всего)\s+)?к оплате(?:$|[\s,./])/;
+const discountHeader = /(?:^|[^а-я])скид(?:к|ок)/;
+const netHeader = /(?:^|[^а-я])(?:со|после|с уч(?:етом|\.)|за вычетом)\s+скид(?:к|ок)/;
+const discountAmount = /^(?:(?:сумма|размер|итого|всего|стоимость|процент|%)\s+)?(?:(?:ручн|автоматическ|дополнительн)[а-я]*\s+)?скид(?:к|ок)/;
+
 export function invoicePriceMode(header) {
   const label = plain(header).replace(/\s+/g, " ");
-  if (!/цена|unit price|^price(?:$|[\s,/])/.test(label)) return "total";
+  if (!priceHeader.test(label)) return "total";
   // The invoice may price a pack by weight, independently of the quantity column.
   const basis = label.match(/(?:\/|за |per ) ?(100|1)? ?(кг|kg|г|гр|грамм|g|шт|pcs|упак|упаковку|пачку)(?![\p{L}\d])/u);
   if (!basis) return "unit";
@@ -115,8 +122,15 @@ export function inferInvoiceColumns(headers, samples = []) {
   // Empty selects name/manual fallback. Two possible columns require an explicit choice.
   const colPack = packs.length > 1 ? null : packs[0] ?? "";
   const colBrand = findColumn(headers, [/бренд|производител|^brand$|^марка$/]);
-  const colTotal = findColumn(headers, [/^(?:сумма|итого|стоимость)(?!\s+ндс)|line total|^total(?:\s|$)/]);
-  const colSum = colTotal || findColumn(headers, [/цена|unit price|^price(?:$|[\s,/])/]);
+  // Keep the supplier's line total to the cent. Never subtract a discount again
+  // or infer a net unit price from a gross price and an adjustment column.
+  const labels = headers.map(header => plain(header).replace(/\s+/g, " "));
+  const hasDiscount = labels.some(label => discountHeader.test(label));
+  const net = labels.map(label => netHeader.test(label) ? label : "");
+  const regular = labels.map(label => discountHeader.test(label) ? "" : label);
+  const colTotal = findColumn(regular, [payableHeader])
+    || findColumn(net, [payableHeader, totalHeader]) || findColumn(regular, [totalHeader]);
+  const colSum = colTotal || findColumn(hasDiscount ? net : regular, [priceHeader]);
   const priceMode = colTotal ? "total" : invoicePriceMode(headers[colSum]);
   const colQty = findColumn(quantities, priceMode === "pcs" ? [countHeader, massHeader] : [massHeader, countHeader]);
   const colUnit = findColumn(headers, [/^(?:(?:ед\.?|единиц[аы])(?:\s*изм(?:ерения)?\.?)?|unit|uom)$/]);
@@ -130,7 +144,7 @@ export function inferInvoiceColumns(headers, samples = []) {
       return Number.isInteger(qty) && qty <= 60 && qty < grams;
     })) unit = "pcs";
   }
-  return { colName, colQty, colBrand, colSum, colUnit,
+  return { colName, colQty, colBrand, colSum, colUnit, hasDiscount,
     unit, priceMode, packG: "",
     colPack, packUnit: invoicePackUnit(headers[colPack]) };
 }
@@ -159,6 +173,10 @@ export function previewInvoice(mapping, makeId) {
   const perRow = mapping.unit === "row";
   const needsPacks = invoiceUsesPacks(mapping);
   if (needsPacks && mapping.colPack === null) return { error: "Выберите колонку с фасовкой или вес из названия." };
+  const amountLabel = plain((mapping.headers || grid[headerRow])?.[colSum]);
+  if ((mapping.hasDiscount && !colSum) || discountAmount.test(amountLabel)) {
+    return { error: "Выберите сумму или цену после скидки. Размер скидки нельзя использовать как стоимость товара." };
+  }
   const selected = [colName, colQty, colSum, ...(colBrand ? [colBrand] : []), ...(perRow ? [colUnit] : []),
     ...(needsPacks && mapping.colPack ? [mapping.colPack] : [])];
   if (!selected.every(column => /^\d+$/.test(column)) || new Set(selected).size !== selected.length) {
