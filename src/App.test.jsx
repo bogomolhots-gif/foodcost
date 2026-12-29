@@ -249,6 +249,36 @@ describe("импорт накладной .xlsx", () => {
     expect(preview).toHaveTextContent("539,98 ₽");
   });
 
+  it("при переходе с итога на цену единицы выбирает количество и сохраняет ручную настройку", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const text = "Товар;Ед.;Количество;Вес, г;Цена;Сумма\nЛайм;кг;0,125;125;5000,04;625,02";
+    const file = new File([text], "test.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(container, ".xlsx,.xls,.csv", file);
+    await screen.findByText("Что в каких колонках");
+    const select = (name, value) => fireEvent.change(fieldByLabel(name), { target: { value } });
+    expect(fieldByLabel("Сумма или цена")).toHaveValue("5");
+    expect(fieldByLabel("Вес или количество")).toHaveValue("3");
+    select("Сумма или цена", "4");
+    expect(fieldByLabel("Вес или количество")).toHaveValue("2");
+    expect(fieldByLabel("Единицы")).toHaveValue("row");
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    expect(await screen.findByRole("region", { name: "Нашлось позиций: 1" })).toHaveTextContent("625,01 ₽");
+    fireEvent.click(screen.getByText("Изменить колонки"));
+    select("Сумма или цена", "5");
+    expect(fieldByLabel("Вес или количество")).toHaveValue("3");
+    select("Вес или количество", "2");
+    select("Единицы", "kg");
+    select("Сумма или цена", "4");
+    select("Сумма или цена", "5");
+    expect(fieldByLabel("Вес или количество")).toHaveValue("2");
+    expect(fieldByLabel("Единицы")).toHaveValue("kg");
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    expect(await screen.findByRole("region", { name: "Нашлось позиций: 1" })).toHaveTextContent("625,02 ₽");
+  });
+
   it("единицы по строкам можно проверить, исправить вручную и вернуть до сохранения", async () => {
     seed();
     const { container } = await boot();

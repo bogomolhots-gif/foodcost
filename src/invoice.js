@@ -102,16 +102,21 @@ const discountAmount = /^(?:(?:сумма|размер|итого|всего|с�
 
 export function invoicePriceMode(header) {
   const label = plain(header).replace(/\s+/g, " ");
-  if (!priceHeader.test(label)) return "total";
+  const cost = /^стоимость(?:$|[\s,./(])/.test(label);
+  if (!cost && (!priceHeader.test(label) || totalHeader.test(label))) return "total";
   // The invoice may price a pack by weight, independently of the quantity column.
-  const basis = label.match(/(?:\/|за |per ) ?(100|1)? ?(кг|kg|г|гр|грамм|g|шт|pcs|упак|упаковку|пачку)(?![\p{L}\d])/u);
-  if (!basis) return "unit";
-  if (isPacks(basis[2])) return "pcs";
-  if (isKg(basis[2])) return "kg";
-  return basis[1] === "100" ? "100g" : "g";
+  const basis = label.match(/(?:\/|за |per ) ?(100|1)? ?(кг|kg|килограмм|гр?|грамм(?:ов|а)?|g|шт|штуку|pcs|упак|упаковку|пачку)(?![\p{L}\d])/u);
+  if (basis) {
+    if (/^(?:кг|kg|килограмм)$/.test(basis[2])) return "kg";
+    if (/^[гg]/.test(basis[2])) return basis[1] === "100" ? "100g" : "g";
+    return "pcs";
+  }
+  // «Стоимость» is a line amount unless the supplier explicitly names a unit.
+  if (cost && !/ (?:за )?(?:1 )?(?:ед|единицы|единицу)(?=$|[\s,./(])/.test(label)) return "total";
+  return "unit";
 }
 
-export function inferInvoiceColumns(headers, samples = []) {
+export function inferInvoiceColumns(headers, samples = [], selectedAmount) {
   const colName = findColumn(headers, [/наименован|названи|аромат|^name$/, /^товар$|^продукци|^product/]);
   const packs = [];
   const quantities = headers.map((header, i) => {
@@ -126,14 +131,21 @@ export function inferInvoiceColumns(headers, samples = []) {
   // or infer a net unit price from a gross price and an adjustment column.
   const labels = headers.map(header => plain(header).replace(/\s+/g, " "));
   const hasDiscount = labels.some(label => discountHeader.test(label));
-  const net = labels.map(label => netHeader.test(label) ? label : "");
-  const regular = labels.map(label => discountHeader.test(label) ? "" : label);
+  const modes = labels.map(invoicePriceMode);
+  const net = labels.map((label, i) => modes[i] === "total" && netHeader.test(label) ? label : "");
+  const regular = labels.map((label, i) => modes[i] === "total" && !discountHeader.test(label) ? label : "");
   const colTotal = findColumn(regular, [payableHeader])
     || findColumn(net, [payableHeader, totalHeader]) || findColumn(regular, [totalHeader]);
-  const colSum = colTotal || findColumn(hasDiscount ? net : regular, [priceHeader]);
-  const priceMode = colTotal ? "total" : invoicePriceMode(headers[colSum]);
-  const colQty = findColumn(quantities, priceMode === "pcs" ? [countHeader, massHeader] : [massHeader, countHeader]);
+  const price = modes.findIndex((mode, i) => mode !== "total" && (!hasDiscount || netHeader.test(labels[i])));
+  const colSum = selectedAmount ?? (colTotal || (price < 0 ? "" : String(price)));
+  const priceMode = modes[colSum] ?? "total";
   const colUnit = findColumn(headers, [/^(?:(?:ед\.?|единиц[аы])(?:\s*изм(?:ерения)?\.?)?|unit|uom)$/]);
+  // A generic unit price follows the sales quantity (e.g. 0.125 kg or 2 packs).
+  // The separate total mass in grams is not a multiplier for that price.
+  const count = findColumn(quantities, [countHeader]);
+  const mass = findColumn(quantities, [massHeader]);
+  const countHasUnit = colUnit || packs.length || isPacks(headers[count]) || hasExplicitMass(headers[count]);
+  const colQty = priceMode === "pcs" || (priceMode === "unit" && countHasUnit) ? count || mass : mass || count;
   const qtyHeader = plain(headers[colQty]);
   let unit = invoiceUnit(qtyHeader, packs.length > 0 || priceMode === "pcs", colUnit);
   if (unit === "g" && !hasExplicitMass(qtyHeader) && /кол-во|количеств|qty/i.test(qtyHeader) && colName && colQty) {
@@ -204,6 +216,12 @@ export function previewInvoice(mapping, makeId) {
   }
   const operations = labels.flatMap((label, i) => operationHeader.test(label) ? [i] : []);
   const flags = labels.flatMap((label, i) => returnFlag.test(label) ? [i] : []);
+  // A positive unit count must not hide a negative delivery weight. Do not
+  // include packaging weights or unrelated columns such as «Вес возврата».
+  const weights = priceMode === "unit" && countHeader.test(labels[colQty])
+    ? labels.flatMap((label, i) => /^(?:(?:вес|масса)(?: нетто)?|нетто)(?: (?:кг|kg|г|гр|грамм|g))?$/u
+        .test(label.replace(/[.,()\s]+/g, " ").trim()) ? [i] : [])
+    : [];
   const items = [];
   let skipped = 0;
   let missingPackWeight = 0;
@@ -215,7 +233,7 @@ export function previewInvoice(mapping, makeId) {
     const marked = operations.some(i => returnOperation.test(plain(row[i])))
       || flags.some(i => /^(?:да|истина|true|yes|1|\+|возврат|сторно)$/.test(plain(row[i])));
     const problem = marked ? "отмечена как возврат или сторно"
-      : negativeValue(row[colQty]) ? "содержит отрицательный вес или количество"
+      : negativeValue(row[colQty]) || weights.some(i => negativeValue(row[i])) ? "содержит отрицательный вес или количество"
       : negativeValue(row[colSum]) ? "содержит отрицательную сумму или цену" : "";
     if (problem) {
       return { error: `Позиция ${items.length + skipped + 1} «${name.slice(0, 60)}» ${problem}. Проверьте колонки и загрузите поставки без возвратов.` };

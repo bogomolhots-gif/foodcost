@@ -8,7 +8,7 @@ import { canOpenStation } from "./food-start.js";
 import { createStationStorage } from "./storage.js";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, rememberInvoiceFiles, previousInvoiceMatch, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
-import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceMode, invoiceUnit, invoiceUsesPacks, previewInvoice, readSpreadsheet } from "./invoice.js";
+import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoiceUnit, invoiceUsesPacks, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
@@ -2365,13 +2365,17 @@ function FoodCostStation({ tg, current }) {
                 <Pick label="Бренд" value={imp.colBrand} onChange={(v) => setImp({ ...imp, colBrand: v, error: null })}
                   options={[["", "Нет колонки"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Вес или количество" value={imp.colQty}
-                  onChange={(v) => setImp({ ...imp, colQty: v, unit: invoiceUnit(imp.headers[v], imp.colPack !== "", imp.colUnit), error: null })}
+                  onChange={(v) => setImp({ ...imp, manualQty: true, colQty: v, unit: invoiceUnit(imp.headers[v], imp.colPack !== "", imp.colUnit), error: null })}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Сумма или цена" value={imp.colSum} hint={imp.hasDiscount ? "после скидки" : undefined}
-                  onChange={(v) => setImp({ ...imp, colSum: v, priceMode: invoicePriceMode(imp.headers[v]), error: null })}
+                  onChange={(colSum) => {
+                    const samples = imp.grid.slice(imp.headerRow + 1, imp.headerRow + 26);
+                    const { colQty, unit, priceMode } = inferInvoiceColumns(imp.headers, samples, colSum);
+                    setImp({ ...imp, colSum, priceMode, ...(imp.manualQty ? {} : { colQty, unit }), error: null });
+                  }}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Единицы" hint={imp.unit === "row" ? imp.headers[imp.colUnit] : undefined}
-                  value={imp.unit} onChange={(v) => setImp({ ...imp, unit: v, error: null })}
+                  value={imp.unit} onChange={(v) => setImp({ ...imp, manualQty: true, unit: v, error: null })}
                   options={[...(imp.colUnit ? [["row", "По строкам"]] : []), ["g", "Граммы"], ["kg", "Килограммы"], ["pcs", "Пачки"]]} />
                 <Pick label="Как указана цена" value={imp.priceMode === "unit" && imp.unit !== "row" ? imp.unit : imp.priceMode}
                   onChange={(v) => setImp({ ...imp, priceMode: v, error: null })}
