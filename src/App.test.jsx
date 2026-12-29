@@ -202,6 +202,30 @@ describe("навигация", () => {
 /* ═══════════════════ 2. Импорт накладной Excel ═══════════════════ */
 
 describe("импорт накладной .xlsx", () => {
+  it("возвраты в накладной не попадают в приход и не меняют сохранённую поставку", async () => {
+    seed({ arrivals: [{ id: "original", name: "Лайм", grams: "50", price: "100" }] });
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const load = async (rows) => {
+      const text = "Товар;Операция;Вес, кг;Скидка, %;Сумма со скидкой\n" + rows;
+      const file = new File([text], "test.csv", { type: "text/csv" });
+      file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+      upload(container, ".xlsx,.xls,.csv", file);
+      await screen.findByText("Что в каких колонках");
+      fireEvent.click(screen.getByText("Показать, что получилось"));
+    };
+    await load("Яблоко;Приход;0,1875;10;337,50\nЯблоко;Возврат поставщику;0,0625;10;112,50");
+    expect(screen.getByRole("status")).toHaveTextContent("Позиция 2 «Яблоко»");
+    expect(screen.queryByText("Добавить всё в приход")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toMatchObject([{ id: "original" }]);
+    fireEvent.click(screen.getByText("Отменить"));
+    await load("Яблоко;Приход;0,125;10;225");
+    fireEvent.click(screen.getByText("Добавить всё в приход"));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toMatchObject([
+      { name: "Яблоко", grams: "125", price: "225" }, { id: "original" },
+    ]));
+  });
+
   it("скидки в накладной оставляют ручной выбор неизвестного итога и показывают его источник", async () => {
     seed();
     const { container } = await boot();

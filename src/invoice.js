@@ -155,6 +155,23 @@ function numeric(value) {
   return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) ? Number(raw) : NaN;
 }
 
+// Numeric XLSX cells keep their sign. CSV also uses a trailing minus or
+// accounting parentheses. Detect these before a row can be skipped.
+function negativeValue(value) {
+  if (typeof value === "number") return value < 0;
+  const text = String(value ?? "");
+  if (!/[-−–(]/.test(text)) return false;
+  const raw = text.replace(/\s/g, "").replace(/(?:₽|руб\.?|кг|гр?\.?|шт\.?|kg|g|pcs)(?=\)?$)/i, "");
+  const unsigned = raw.replace(/^[-−–]|[-−–]$/, "");
+  if (raw !== unsigned) return numeric(unsigned) > 0;
+  return raw.startsWith("(") && raw.endsWith(")") && numeric(raw.slice(1, -1)) > 0;
+}
+
+const returnColumn = /^(?:(?:вес|масса|количество|кол-во|сумма|стоимость|цена) )?(?:возврат(?:а|ы|ов)?|сторно)(?:$|[\s,./(])/;
+const operationHeader = /^(?:(?:(?:хоз\.?|хозяйственная) )?операция|документ|(?:тип|вид) (?:операции|документа|движения)|operation|transaction type)$/;
+const returnOperation = /^(?:возврат|возвратная накладная|сторно|сторнирование|return|refund|reversal)(?:$|[^\p{L}])/u;
+const returnFlag = /^(?:возврат|признак возврата|сторно)$/;
+
 function packWeight(name) {
   const parts = [...name.matchAll(/(?:^|[^\p{L}\p{N}])(\d+(?:[.,]\d+)?)\s*(кг|kg|грамм(?:ов|а)?|гр?\.?|g)(?![\p{L}\p{N}])/giu)];
   const match = parts[parts.length - 1];
@@ -173,21 +190,36 @@ export function previewInvoice(mapping, makeId) {
   const perRow = mapping.unit === "row";
   const needsPacks = invoiceUsesPacks(mapping);
   if (needsPacks && mapping.colPack === null) return { error: "Выберите колонку с фасовкой или вес из названия." };
-  const amountLabel = plain((mapping.headers || grid[headerRow])?.[colSum]);
-  if ((mapping.hasDiscount && !colSum) || discountAmount.test(amountLabel)) {
+  const labels = (mapping.headers || grid[headerRow] || []).map(header => plain(header).replace(/\s+/g, " "));
+  if ((mapping.hasDiscount && !colSum) || discountAmount.test(labels[colSum])) {
     return { error: "Выберите сумму или цену после скидки. Размер скидки нельзя использовать как стоимость товара." };
+  }
+  if (returnColumn.test(labels[colQty]) || returnColumn.test(labels[colSum])) {
+    return { error: "Выбрана колонка возврата. Укажите количество и стоимость поставки." };
   }
   const selected = [colName, colQty, colSum, ...(colBrand ? [colBrand] : []), ...(perRow ? [colUnit] : []),
     ...(needsPacks && mapping.colPack ? [mapping.colPack] : [])];
   if (!selected.every(column => /^\d+$/.test(column)) || new Set(selected).size !== selected.length) {
     return { error: "Выберите разные колонки для названия, количества, единиц, суммы, бренда и фасовки." };
   }
+  const operations = labels.flatMap((label, i) => operationHeader.test(label) ? [i] : []);
+  const flags = labels.flatMap((label, i) => returnFlag.test(label) ? [i] : []);
   const items = [];
   let skipped = 0;
   let missingPackWeight = 0;
   for (const row of grid.slice(headerRow + 1)) {
     const name = String(row[colName] ?? "").trim();
     if (!name || isSummary(name)) continue;
+    // The shelf only stores purchases. Do not book a positive return as a
+    // receipt or accept just the positive part of a mixed document.
+    const marked = operations.some(i => returnOperation.test(plain(row[i])))
+      || flags.some(i => /^(?:да|истина|true|yes|1|\+|возврат|сторно)$/.test(plain(row[i])));
+    const problem = marked ? "отмечена как возврат или сторно"
+      : negativeValue(row[colQty]) ? "содержит отрицательный вес или количество"
+      : negativeValue(row[colSum]) ? "содержит отрицательную сумму или цену" : "";
+    if (problem) {
+      return { error: `Позиция ${items.length + skipped + 1} «${name.slice(0, 60)}» ${problem}. Проверьте колонки и загрузите поставки без возвратов.` };
+    }
     const linePrice = numeric(row[colSum]);
     if (!(linePrice > 0)) { skipped++; continue; }
     const unit = perRow ? rowUnit(row[colUnit]) : mapping.unit;
