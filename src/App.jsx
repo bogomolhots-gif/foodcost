@@ -8,7 +8,7 @@ import { canOpenStation } from "./food-start.js";
 import { createStationStorage } from "./storage.js";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
-import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
+import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
@@ -308,6 +308,27 @@ function purchaseSource({ supplier: name, purchaseDate }, dateByDefault = true) 
   return { supplier: supplierName(name), purchaseDate: purchaseDate || (dateByDefault ? dateForPurchaseForm() : "") };
 }
 
+function InvoiceWarning({ match, grams, rub }) {
+  const { invoice, sameRows, sameFile } = match;
+  const deltaG = r2(grams - invoice.grams), deltaRub = r2(rub - invoice.rub);
+  const changes = [];
+  if (deltaG) changes.push((deltaG > 0 ? "+" : "") + weight(deltaG) + " г");
+  if (deltaRub) changes.push(rubleChange(deltaRub));
+  const date = String(invoice.purchaseDate || "").replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3.$2.$1");
+  const title = sameRows ? "Накладная с таким содержимым уже есть в этом периоде."
+    : sameFile ? "Этот файл уже загружен. Строки отличаются." : "Похожая накладная уже есть в этом периоде.";
+  return <div className="row alert" role="status">
+    <span className="lb invoice-name">
+      <b>{title}</b>
+      <small>{[invoice.name, invoice.supplier, date].filter(Boolean).join(" · ")}</small>
+      <small>Уже учтено {weight(invoice.grams)} г · {money(invoice.rub)} ₽</small>
+      {!sameRows && <small>{changes.length ? "Разница " + changes.join(" · ")
+        : "Итоги совпадают, но строки отличаются."}</small>}
+      <small>При добавлении учтутся обе накладные.</small>
+    </span>
+  </div>;
+}
+
 function PurchaseSource({ value, onChange }) {
   return <>
     <Text label="Поставщик" value={value.supplier ?? ""} placeholder="Необязательно" maxLength={80}
@@ -331,8 +352,8 @@ const Pick = ({ label, hint, value, onChange, options, disabled }) => (
   </label>
 );
 
-const Stat = ({ label, note, value, tone, strong }) => (
-  <div className={"row" + (strong ? " strong" : "")}>
+const Stat = ({ label, note, value, tone, strong, stacked }) => (
+  <div className={"row" + (strong ? " strong" : "") + (stacked ? " stat-stacked" : "")}>
     <span className="lb">{label}{note && <small>{note}</small>}</span>
     <span className={"out " + (tone || "")}>{value}</span>
   </div>
@@ -1138,7 +1159,7 @@ function FoodCostStation({ tg, current }) {
   const invoiceRead = useRef(0);
   const measurementRead = useRef(0);
   const backupRead = useRef(0);
-  const committingInvoice = useRef(false);
+  const committingInvoice = useRef(null);
   const [d, setStation] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
@@ -1557,8 +1578,15 @@ function FoodCostStation({ tg, current }) {
   const draftGrams = r2(nonnegativeDecimal(receiptDraft?.grams) ?? 0);
   const draftPrice = r2(nonnegativeDecimal(receiptDraft?.price) ?? 0);
   const canSaveReceipt = [draftGrams, draftPrice].every(value => Number.isFinite(value) && value > 0);
-  const fingerprint = imp?.mapping?.file?.fingerprint;
-  const duplicateInvoice = !!fingerprint && invoices.some(invoice => invoice.fingerprint === fingerprint);
+  const stagedRows = imp?.items, stagedFile = imp?.mapping?.file;
+  const duplicateInvoice = useMemo(() => compareInvoiceImport(stagedRows, stagedFile, invoices, d.arrivals),
+    [stagedRows, stagedFile, invoices, d.arrivals]);
+  const stagedTotals = useMemo(() => stagedRows && ({
+    grams: r2(stagedRows.reduce((total, row) => total + n(row.grams), 0)),
+    rub: r2(stagedRows.reduce((total, row) => total + n(row.price), 0)),
+  }), [stagedRows]);
+  // An answer to a native dialog is only valid for the preview and shelf shown.
+  React.useLayoutEffect(() => { committingInvoice.current = null; }, [imp, d.arrivals, d.invoices, d.venueId, tab]);
   const purchase = useMemo(() => tab === "inv" ? shelf.rows.filter(row => row.toOrder >= 0.01)
     .sort((a, b) => a.daysLeft - b.daysLeft) : [], [tab, shelf.rows]);
   const purchaseCsv = useMemo(() => tab === "inv" ? purchasePlanCsv(purchase, shelf.purchaseDays) : "",
@@ -1835,10 +1863,16 @@ function FoodCostStation({ tg, current }) {
 
   const commitImport = async () => {
     if (committingInvoice.current) return;
-    committingInvoice.current = true;
+    const commit = {};
+    committingInvoice.current = commit;
     const staged = imp;
     try {
-      if (duplicateInvoice && !(await ask("Этот файл уже внесён. Добавить его повторно отдельной накладной?"))) return;
+      if (duplicateInvoice) {
+        const { grams, rub } = stagedTotals;
+        const confirmed = await ask("Прежняя накладная останется в приходе. " +
+          "Добавить ещё " + weight(grams) + " г на " + money(rub) + " ₽ отдельной поставкой?");
+        if (!confirmed || committingInvoice.current !== commit) return;
+      }
       const invoice = { id: uid(), ...staged.mapping.file, ...purchaseSource(staged.mapping), importedAt: new Date().toISOString() };
       const items = staged.items.map(row => ({ ...row, invoiceId: invoice.id }));
       setD(p => p.venueId === d.venueId ? ({ ...p, arrivals: [...items, ...p.arrivals], invoices: [invoice, ...(p.invoices || [])],
@@ -1846,7 +1880,7 @@ function FoodCostStation({ tg, current }) {
       buzz("light");
       setImp(current => current === staged ? null : current);
     } finally {
-      committingInvoice.current = false;
+      if (committingInvoice.current === commit) committingInvoice.current = null;
     }
   };
 
@@ -2343,14 +2377,14 @@ function FoodCostStation({ tg, current }) {
             {imp?.stage === "preview" && (
               <Section id="food-invoice-preview" title={`Нашлось позиций: ${imp.items.length}`}
                 footer="Сверьте общий вес и сумму с накладной перед добавлением.">
-                <div className="row strong invoice-total">
+                <div className="row strong stat-stacked invoice-total">
                   <span className="lb">Всего к приходу</span>
                   <span className="out">
-                    <span>{f(imp.items.reduce((sum, row) => sum + n(row.grams), 0), 2)} г</span>
-                    <span>{f(imp.items.reduce((sum, row) => sum + n(row.price), 0), 2)} ₽</span>
+                    <span>{f(stagedTotals.grams, 2)} г</span>
+                    <span>{f(stagedTotals.rub, 2)} ₽</span>
                   </span>
                 </div>
-                {duplicateInvoice && <div className="row alert" role="status">Накладная с таким содержимым уже есть в этом периоде.</div>}
+                {duplicateInvoice && <InvoiceWarning match={duplicateInvoice} {...stagedTotals} />}
                 {imp.skipped > 0 && <div className="row alert" role="status">
                   {`Пропущено строк: ${imp.skipped}.`}
                   {imp.missingPackWeight > 0 && ` Для ${imp.missingPackWeight} строк укажите вес пачки.`}
@@ -2367,7 +2401,8 @@ function FoodCostStation({ tg, current }) {
                 <PurchaseSource value={imp.mapping} onChange={patch =>
                   setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
                 <Tap onClick={() => { setImp(imp.mapping); setGuideTarget({ id: "food-invoice-map" }); }}>Изменить колонки</Tap>
-                <Tap onClick={commitImport}>{duplicateInvoice ? "Добавить повторно" : "Добавить всё в приход"}</Tap>
+                <Tap onClick={commitImport}>{!duplicateInvoice ? "Добавить всё в приход"
+                  : duplicateInvoice.sameRows ? "Добавить повторно" : "Добавить отдельно"}</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
               </Section>
             )}
@@ -2454,7 +2489,7 @@ function FoodCostStation({ tg, current }) {
                     </div>
                   ))}
                   <Stat label={`Внесено сейчас · ${sessionRows.length}`}
-                    value={`${weight(sessionG)} г · ${weight(sessionRub)} ₽`} strong />
+                    value={`${weight(sessionG)} г · ${weight(sessionRub)} ₽`} strong stacked />
                 </>
               )}
             </Section>
@@ -2524,7 +2559,7 @@ function FoodCostStation({ tg, current }) {
                 {receiptRows.length > receiptLimit && <Tap onClick={() => setReceiptLimit(limit => limit + RECEIPT_PAGE_SIZE)}>
                   Ещё {Math.min(RECEIPT_PAGE_SIZE, receiptRows.length - receiptLimit)} поставок
                 </Tap>}
-                <Stat label="Всего закуплено" value={`${weight(shelf.inG)} г · ${money(shelf.inRub)} ₽`} strong />
+                <Stat label="Всего закуплено" value={`${weight(shelf.inG)} г · ${money(shelf.inRub)} ₽`} strong stacked />
               </Section>
             )}
             <button className="cta go" onClick={() => go("inv")}>Далее: пересчитать полку</button>
@@ -3297,8 +3332,8 @@ const CSS = `
 .row.strong .out { color:var(--label); font-size:21px; font-weight:590; letter-spacing:-.02em; }
 .row.strong .out.warn { color:var(--warn-text); }
 .row.strong .out.ok { color:var(--ok-text); }
-.row.invoice-total { flex-direction:column; align-items:stretch; gap:4px; }
-.ios .row.invoice-total .out { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; max-width:100%;
+.row.stat-stacked { flex-direction:column; align-items:stretch; gap:4px; }
+.ios .row.stat-stacked .out { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; max-width:100%;
   text-align:left; white-space:normal; overflow-wrap:anywhere; font-size:clamp(17px,5vw,21px); }
 #food-invoice-error { overflow-wrap:anywhere; }
 .row.heads { min-height:30px; padding-top:9px; padding-bottom:3px; }

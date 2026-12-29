@@ -1,4 +1,4 @@
-import { r2, readWholeCount } from "./calc.js";
+import { n, r2, readWholeCount } from "./calc.js";
 
 export const MAX_INVOICE_ITEMS = 1000;
 
@@ -173,4 +173,56 @@ export function previewInvoice(mapping, makeId) {
     if (items.length > MAX_INVOICE_ITEMS) return { error: `В одной накладной поддерживается до ${MAX_INVOICE_ITEMS} позиций. Разделите таблицу на части.` };
   }
   return { items, skipped, missingPackWeight };
+}
+
+// Compare the rows still on the shelf. Re-saving a file changes its bytes;
+// editing an imported row changes the shelf without changing the file.
+const comparable = value => plain(value).replace(/\s+/g, " ");
+const invoiceStem = value => comparable(value).replace(/\.(?:xlsx?|csv|pdf)$/, "").replace(/\s+\(\d+\)$/, "");
+
+function invoiceLines(rows) {
+  const products = [], costs = [], packs = [];
+  for (const row of rows) {
+    const name = comparable(row.name);
+    const brand = comparable(row.brand);
+    const pack = n(row.packG);
+    // Suppliers may include the changed pack size in the product name as well.
+    const shortName = pack && packWeight(name) === pack
+      ? name.replace(/\s+\d+(?:[.,]\d+)?\s*(кг|kg|грамм(?:ов|а)?|гр?\.?|g)$/u, "") : name;
+    products.push(JSON.stringify([shortName, brand]));
+    const line = [name, brand, n(row.grams), n(row.price)];
+    costs.push(JSON.stringify(line));
+    packs.push(JSON.stringify([...line, pack]));
+  }
+  // Sorting preserves repeated positions and ignores the order of the rows.
+  const key = lines => lines.sort().join("\n");
+  return { products: key(products), costs: key(costs), packs: key(packs) };
+}
+
+export function compareInvoiceImport(items, file, invoices, arrivals) {
+  if (!items?.length || !invoices.length) return null;
+  const grouped = new Map();
+  for (const row of arrivals) {
+    if (!row.invoiceId) continue;
+    if (!grouped.has(row.invoiceId)) grouped.set(row.invoiceId, []);
+    grouped.get(row.invoiceId).push(row);
+  }
+  const lines = invoiceLines(items);
+  const stem = invoiceStem(file.name);
+  let original, identical, repacked, revised;
+  for (const invoice of invoices) {
+    const rows = grouped.get(invoice.id);
+    if (!rows) continue;
+    const sameFile = !!file.fingerprint && file.fingerprint === invoice.fingerprint;
+    if (!sameFile && rows.length !== items.length) continue;
+    const saved = invoiceLines(rows);
+    const sameRows = lines.packs === saved.packs;
+    const match = { invoice, sameRows, sameFile };
+    if (sameFile && sameRows) return match;
+    if (sameFile) original ??= match;
+    else if (sameRows) identical ??= match;
+    else if (lines.costs === saved.costs) repacked ??= match;
+    else if (stem && stem === invoiceStem(invoice.name) && lines.products === saved.products) revised ??= match;
+  }
+  return original ?? identical ?? repacked ?? revised ?? null;
 }

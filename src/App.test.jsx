@@ -11,7 +11,7 @@
    fetch замокан: приложение не должно стучаться в живую админку TBF.
    ══════════════════════════════════════════════════════════ */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, fireEvent, within, waitFor, cleanup } from "@testing-library/react";
+import { act, render, screen, fireEvent, within, waitFor, cleanup } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 import fs from "node:fs";
 import path from "node:path";
@@ -1796,4 +1796,97 @@ it("не блокирует расчёт пустой строкой расхо�
   click("Удалить строку");
   expect(screen.queryByText("Проверьте поля расчёта")).toBeNull();
   expect(container.querySelector(".big")).toHaveTextContent("255,5");
+});
+
+describe("защита от повторного прихода", () => {
+  const csvPreview = async (container, text, name = "Поставка.csv") => {
+    const file = new File([text], name, { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(container, ".xlsx,.xls,.csv", file);
+    await screen.findByText("Что в каких колонках");
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    return screen.getByRole("region", { name: "Нашлось позиций: 1" });
+  };
+  const existing = () => seed({
+    arrivals: [{ id: "a1", name: "Лайм", brand: "", grams: "375", price: "1830.75", packG: "125", invoiceId: "i1" }],
+    invoices: [{ id: "i1", name: "Поставка.csv", supplier: "Север" }],
+    inv: { Лайм: { end: "0" } },
+  });
+  const data = () => JSON.parse(localStorage.getItem(KEY));
+  const another = "Товар;Фасовка, г;Количество;Цена за 100 г\nЛайм;150;3;407,03";
+
+  it("предупреждает о правке цены и веса, оставляет прежнюю накладную при отказе и сохраняет обе только по подтверждению", async () => {
+    existing();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const card = await csvPreview(container, another);
+    expect(within(card).getByRole("status")).toHaveTextContent("Похожая накладная");
+    expect(within(card).getByRole("status")).toHaveTextContent(/Поставка.csv.*Север.*375 г.*1\s?830,75 ₽/);
+    expect(within(card).getByRole("status")).toHaveTextContent(/\+75 г.*\+0,89 ₽/);
+    expect(within(card).queryByText("Добавить всё в приход")).toBeNull();
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(within(card).getByText("Добавить отдельно"));
+    await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(1));
+    expect(data().arrivals).toHaveLength(1);
+    expect(card).toBeVisible();
+    const button = within(card).getByText("Добавить отдельно");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByText("Накладные за период · 2");
+    expect(window.confirm).toHaveBeenCalledTimes(2);
+    expect(data().arrivals).toMatchObject([{ grams: "450", price: "1831.64" }, { grams: "375", price: "1830.75" }]);
+    fireEvent.click(screen.getByText("4 Отчёт"));
+    expect(container.querySelector("textarea.ta").value).toMatch(/Реализация: 825 г \/ 3\s?662,39 ₽/);
+    expect(decodeURIComponent(screen.getByText("Скачать таблицу CSV").closest("a").href)).toContain(";825;3662,39;");
+  });
+
+  it("не принимает пересчитанный в килограммах файл с другим именем за новую поставку без подтверждения", async () => {
+    existing();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const card = await csvPreview(container, "Товар;Фасовка, кг;Количество;Цена за кг\nЛайм;0,125;3;4882", "Новое имя.csv");
+    expect(within(card).getByText("Добавить повторно")).toBeVisible();
+    fireEvent.click(within(card).getByText("Отменить"));
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(data().arrivals).toHaveLength(1);
+  });
+
+  it("пересчитывает разницу после смены единицы цены у того же файла и оставляет прежнюю цену при отмене", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const original = "Товар;Фасовка, г;Количество;Цена за шт\nЛайм;125;3;610,25";
+    const first = await csvPreview(container, original);
+    fireEvent.click(within(first).getByText("Добавить всё в приход"));
+    await screen.findByText("Накладные за период · 1");
+    const again = await csvPreview(container, original);
+    fireEvent.click(within(again).getByText("Изменить колонки"));
+    fireEvent.change(fieldByLabel("Как указана цена"), { target: { value: "total" } });
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    const updated = screen.getByRole("region", { name: "Нашлось позиций: 1" });
+    expect(within(updated).getByRole("status")).toHaveTextContent(/Этот файл уже загружен.*Разница −1\s?220,50 ₽/);
+    expect(within(updated).getByText("Добавить отдельно")).toBeVisible();
+    fireEvent.click(within(updated).getByText("Отменить"));
+    expect(data().arrivals).toMatchObject([{ grams: "375", price: "1830.75" }]);
+  });
+
+  it("игнорирует отложенное подтверждение, если пользователь уже отменил импорт", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const original = "Товар;Фасовка, г;Количество;Цена за шт\nЛайм;125;3;610,25";
+    const first = await csvPreview(container, original);
+    fireEvent.click(within(first).getByText("Добавить всё в приход"));
+    await screen.findByText("Накладные за период · 1");
+    const again = await csvPreview(container, original);
+    let resolve;
+    window.confirm.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    fireEvent.click(within(again).getByText("Добавить повторно"));
+    fireEvent.click(within(again).getByText("Отменить"));
+    await act(async () => resolve(true));
+    expect(data().invoices).toHaveLength(1);
+    expect(data().arrivals).toMatchObject([{ grams: "375", price: "1830.75" }]);
+  });
 });

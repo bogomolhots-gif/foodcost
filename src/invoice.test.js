@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeShelf } from "./calc.js";
 import { collectSupplierPrices, supplierOrderEstimate } from "./supplier-prices.js";
-import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, previewInvoice } from "./invoice.js";
+import { compareInvoiceImport, decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, previewInvoice } from "./invoice.js";
 
 function preview(headers, rows, override = {}) {
   let id = 0;
@@ -146,5 +146,66 @@ describe("фасовка в отдельной колонке накладной
       expect(supplierOrderEstimate(offer, row.toOrder))
         .toEqual({ packs: row.orderPacks, grams: row.orderG, rubles: row.orderRub });
     }
+  });
+});
+
+describe("сверка повторного прихода", () => {
+  const file = { name: "Заказ 14.csv", fingerprint: "ABC" };
+  const doc = { ...file, id: "14" };
+  const first = { name: "Лёд и лайм", brand: "Север", grams: "375", price: "1830.75", packG: "125" };
+  const second = { name: "Груша", brand: "Юг", grams: "100", price: "515.07", packG: "100" };
+  const rows = [first, second];
+  const saved = rows.map(row => ({ ...row, invoiceId: doc.id }));
+  const again = (items, name = "Заказ 14 (1).xlsx") => compareInvoiceImport(items, { name }, [doc], saved);
+
+  it("узнаёт переименованную выгрузку без отпечатка по строкам в ином порядке", () => {
+    const changed = { ...first, name: " лед  и\u00a0ЛАЙМ ", brand: "север", grams: "375,00", price: 1830.75 };
+    expect(again([second, changed], "Копия.xls")).toEqual({ invoice: doc, sameRows: true, sameFile: false });
+    expect(saved[0].name).toBe(first.name);
+  });
+
+  it.each([
+    { price: "1830.76" }, { grams: "750", packG: "250" }, { packG: "75" },
+  ])("узнаёт правку в новом файле %j", patch => {
+    expect(again([{ ...first, ...patch }, second])).toEqual({ invoice: doc, sameRows: false, sameFile: false });
+  });
+
+  it("узнаёт поставку после исправления фасовки и в колонке, и в конце названия товара", () => {
+    const old = [{ ...saved[0], name: "Лёд и лайм 125 г" }];
+    const amended = [{ ...first, name: "Лёд и лайм 0,25 кг", packG: "250", grams: "750" }];
+    expect(compareInvoiceImport(amended, { name: file.name }, [doc], old)).toMatchObject({ sameRows: false });
+    expect(compareInvoiceImport(amended, { name: "Новый заказ.csv" }, [doc], old)).toBeNull();
+  });
+
+  it("сверяет фасовку при равном общем весе и стоимости после смены имени", () => {
+    expect(again([{ ...first, packG: "75" }, second], "Другой формат.pdf")).toMatchObject({ sameRows: false });
+  });
+
+  it("сравнивает все строки, включая повторы и бренд, не подменяет проверку общим итогом", () => {
+    expect(again([first, first])).toBeNull();
+    expect(again([first, { ...second, brand: "Север" }])).toBeNull();
+    expect(again([first])).toBeNull();
+    expect(again([{ ...first, price: second.price }, { ...second, price: first.price }], "Заказ 15.csv")).toBeNull();
+    expect(again([{ ...first, price: second.price }, { ...second, price: first.price }])).toMatchObject({ sameRows: false });
+  });
+
+  it("не считает пустые отпечатки совпадением и не учитывает удалённые накладные и ручной приход", () => {
+    expect(compareInvoiceImport(rows, { name: file.name }, [doc], rows)).toBeNull();
+    expect(compareInvoiceImport(rows, file, [], saved)).toBeNull();
+    expect(compareInvoiceImport([second], { name: "Заказ 15.csv" }, [{ ...doc, fingerprint: "" }], saved)).toBeNull();
+  });
+
+  it("учитывает исправление и удаление строки в старой накладной, узнаёт исходный файл", () => {
+    const before = [{ ...saved[0], price: "999" }];
+    expect(compareInvoiceImport(rows, file, [doc], before)).toEqual({ invoice: doc, sameRows: false, sameFile: true });
+    expect(compareInvoiceImport(rows, file, [doc], [])).toBeNull();
+  });
+
+  it("предпочитает точное совпадение похожей накладной и не смешивает две закупки", () => {
+    const next = { ...doc, fingerprint: "DEF", id: "15" };
+    const separate = saved.map(row => ({ ...row, invoiceId: next.id, price: "123" }));
+    expect(compareInvoiceImport(rows, { name: file.name }, [next, doc], [...separate, ...saved])?.invoice.id).toBe("14");
+    expect(compareInvoiceImport(rows, file, [doc, next], [saved[0], separate[1]])?.sameRows).toBe(false);
+    expect(compareInvoiceImport(rows, { name: file.name }, [doc, next], [saved[0], separate[1]])).toBeNull();
   });
 });
