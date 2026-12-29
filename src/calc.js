@@ -276,6 +276,19 @@ export function tobaccoInputIssues(d, cost) {
   return issues;
 }
 
+// A new, untouched row is optional. Once named it needs an explicit
+// amount, just like charcoal. Spaces may only separate whole thousands.
+export function supplyInputIssue(item) {
+  if (!filled(item.cost)) return filled(item.name) ? "Введите сумму за месяц. Если трат нет, укажите 0." : "";
+  const text = String(item.cost).trim().replace(rublesUnit, "");
+  const grouped = /^\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d*)?$/u;
+  const amount = nonnegativeDecimal(text);
+  if (amount === null || !Number.isFinite(amount * 100) || (/\s/u.test(text) && !grouped.test(text))) {
+    return "Проверьте сумму. Введите число от нуля, например 1 200,50.";
+  }
+  return "";
+}
+
 export function invalidCostInputs(d, cost) {
   // The calculator stays finite while the user is typing. Do not treat its
   // temporary division fallbacks as completed costs in the UI or a report.
@@ -295,7 +308,9 @@ export function invalidCostInputs(d, cost) {
     }
     fields.push([`${label} · цена партии`, bowl.sum, rublesUnit], [`${label} · штук в партии`, bowl.qty], [`${label} · срок в месяцах`, bowl.months]);
   }
-  for (const item of d.supplies ?? []) fields.push([item.name || "Расходники", item.cost, rublesUnit]);
+  for (const [index, item] of (d.supplies ?? []).entries()) {
+    if (supplyInputIssue(item)) issues.push(`${String(item.name ?? "").trim() || `Расходник ${index + 1}`} · сумма за месяц`);
+  }
   return issues.concat(fields.filter(([, value, unit]) => invalidAmount(value, unit)).map(([label]) => label));
 }
 

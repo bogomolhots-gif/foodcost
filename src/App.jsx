@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
+import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs, supplyInputIssue, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
 import { readBowl, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
@@ -427,13 +427,14 @@ function InventoryInputNotice({ onEdit }) {
   </Section>;
 }
 
-function CostInputNotice({ fields, onEdit }) {
+function CostInputNotice({ fields, onEdit, onSupplies }) {
   if (!fields.length) return null;
   return <Section>
     <div className="row alert" role="alert"><span className="lb two"><b>Проверьте поля расчёта</b>
       <small>{fields.slice(0, 4).join(" · ")}{fields.length > 4 && ` · ещё ${fields.length - 4}`}</small>
       <small>Введите числа от нуля с учётом подсказок в списке.</small></span></div>
-    {onEdit && <Tap onClick={onEdit}>Перейти к расчёту</Tap>}
+    {onSupplies ? <Tap onClick={onSupplies}>Проверить расходники</Tap>
+      : onEdit && <Tap onClick={onEdit}>Перейти к расчёту</Tap>}
   </Section>;
 }
 
@@ -1349,6 +1350,12 @@ function FoodCostStation({ tg, current }) {
     };
   }, [shelf.rows]);
   const costInputIssues = useMemo(() => invalidCostInputs(d, c), [d, c]);
+  const supplyIssues = useMemo(() => (d.supplies ?? []).map(supplyInputIssue), [d.supplies]);
+  const firstSupplyIssue = supplyIssues.findIndex(Boolean);
+  const reviewSupplies = firstSupplyIssue < 0 ? null : () => {
+    setGuideTarget({ id: `food-supply-cost-${firstSupplyIssue}` });
+    setTab("cost");
+  };
   const tobaccoIssues = tobaccoInputIssues(d, c);
   const needsCostFix = costInputIssues.length > 0;
   const needsReportFix = needsCostFix || shelf.hasNegative || shelf.invalidDays || c.invalidFactHookahs;
@@ -1396,23 +1403,34 @@ function FoodCostStation({ tg, current }) {
 
   // The totals and the notice above this section change height when a
   // required number is cleared. Keep that input in place above the keyboard.
-  const tobaccoAnchor = useRef(null);
+  const costAnchor = useRef(null);
+  const editSupply = (item, key, value) => {
+    const field = document.activeElement;
+    const edited = { ...item, [key]: value };
+    const previousError = supplyInputIssue(item);
+    if ((previousError !== supplyInputIssue(edited) || (previousError && key === "name")) && field?.closest(".supply-row")) {
+      costAnchor.current = { field, top: field.getBoundingClientRect().top };
+    }
+    const supplies = d.supplies.map(row => row === item ? edited : row);
+    if (key === "cost") updateCost({ supplies }, value);
+    else set({ supplies });
+  };
   const editTobacco = (patch, value) => {
     const field = document.activeElement;
     const next = tobaccoInputIssues({ ...d, ...patch }, c);
     if ((next.price !== tobaccoIssues.price || next.weight !== tobaccoIssues.weight) &&
         field?.closest("#" + guideTargets.cost.id)) {
-      tobaccoAnchor.current = { field, top: field.getBoundingClientRect().top };
+      costAnchor.current = { field, top: field.getBoundingClientRect().top };
     }
     updateCost(patch, value);
   };
   React.useLayoutEffect(() => {
-    const anchor = tobaccoAnchor.current;
-    tobaccoAnchor.current = null;
+    const anchor = costAnchor.current;
+    costAnchor.current = null;
     if (!anchor || anchor.field !== document.activeElement) return;
     const delta = anchor.field.getBoundingClientRect().top - anchor.top;
     if (Math.abs(delta) > 1) window.scrollBy(0, delta);
-  }, [d.manualGram, d.gramsPerBowl]);
+  }, [d.manualGram, d.gramsPerBowl, d.supplies]);
 
   const commitCostEdit = event => {
     const edit = costEdit.current;
@@ -2167,7 +2185,7 @@ function FoodCostStation({ tg, current }) {
           <span className="nav-t">Food Cost</span>
           <span className="nav-r">
             <span className={"nav-v" + (scrolled && !needsCostFix ? " on" : "")}
-              aria-hidden={needsCostFix || !scrolled}>{money(c.total, 1)} ₽</span>
+              aria-hidden={needsCostFix || !scrolled}>{!needsCostFix && `${money(c.total, 1)} ₽`}</span>
             <button ref={helpButton} type="button" className="food-guide-help" onClick={reopenGuide}
               aria-label="Знакомство с Food Cost" title="Знакомство с Food Cost"
               aria-controls={guide?.visible ? GUIDE_REGION : undefined} aria-expanded={!!guide?.visible}>?</button>
@@ -2580,7 +2598,7 @@ function FoodCostStation({ tg, current }) {
 
             {shelf.hasNegative && <InventoryInputNotice />}
 
-            <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
+            <CostInputNotice fields={costInputIssues} onSupplies={reviewSupplies} onEdit={() => go("cost")} />
 
             {shelf.anyCounted && (
                 <Section title="Сколько выкурили">
@@ -2703,7 +2721,7 @@ function FoodCostStation({ tg, current }) {
               text="Четыре блока ниже — всё, из чего складывается кальян. Меняете цифру — сумма наверху пересчитывается сразу."
               status={needsCostFix ? "Проверьте значения" : `Сейчас: ${money(c.total, 1)} ₽ за кальян`} />
 
-            <CostInputNotice fields={costInputIssues} />
+            <CostInputNotice fields={costInputIssues} onSupplies={reviewSupplies} />
 
             <Section id={guideTargets.cost.id} title="Табак"
               footer={d.gramSource === "auto"
@@ -2789,25 +2807,35 @@ function FoodCostStation({ tg, current }) {
               </>}
             </Section>
 
-            <Section title="Расходники" footer="Всё, что тратится на станции за месяц: моющее, ершики, фольга, калауд, трубки.">
-              {d.supplies.map((s) => (
-                <div className="row" key={s.id}>
-                  <input className="grow" value={s.name} placeholder="Название"
-                    onChange={(e) => set({ supplies: d.supplies.map((x) => x.id === s.id ? { ...x, name: e.target.value } : x) })} />
+            <Section id="food-supplies" title="Расходники" footer="Месячные расходы делятся на число кальянов. Если трат нет, укажите 0 или удалите строку.">
+              {d.supplies.map((s, i) => {
+                const title = String(s.name ?? "").trim() || `Расходник ${i + 1}`;
+                const error = supplyIssues[i];
+                return <div className="row supply-row" key={s.id}>
+                  <input className="grow" id={`food-supply-name-${i}`} aria-label={`Название расходника ${i + 1}`}
+                    value={s.name ?? ""} placeholder="Название расходника" onChange={e => editSupply(s, "name", e.target.value)} />
+                  <label htmlFor={`food-supply-cost-${i}`}>За месяц</label>
                   <span className="val pill">
-                    <input className="num" inputMode="decimal" value={s.cost} placeholder="0"
-                      onChange={e => updateCost({ supplies: d.supplies.map(x => x.id === s.id ? { ...x, cost: e.target.value } : x) },
-                        e.target.value)} />
-                    <em>₽</em></span>
+                    <input className="num" id={`food-supply-cost-${i}`} inputMode="decimal" value={s.cost ?? ""} placeholder="—"
+                      aria-label={`${title} · сумма за месяц`} aria-invalid={!!error || undefined}
+                      aria-describedby={error ? `food-supply-issue-${i}` : undefined}
+                      onChange={e => editSupply(s, "cost", e.target.value)} />
+                    {!/(?:₽|руб\.?)\s*$/iu.test(s.cost) && <em>₽</em>}
+                  </span>
                   <button className="del" aria-label="Удалить строку"
-                    onClick={() => set({ supplies: d.supplies.filter((x) => x.id !== s.id) })}>✕</button>
-                </div>
-              ))}
-              <Tap onClick={() => set({ supplies: [...d.supplies, { id: uid(), name: "", cost: "" }] })}>
-                Добавить расходник</Tap>
-              <Stat label="Всего за месяц" value={`${money(c.suppliesMonthly)} ₽`} />
-              {n(d.hookahs) >= 1 && <Stat label="Расходники на кальян" note={`${money(c.suppliesMonthly)} ₽ ÷ ${weight(c.hookahs)} кальянов`}
-                value={`${money(c.supplies, 2)} ₽`} strong />}
+                    onClick={() => set({ supplies: d.supplies.filter(row => row !== s) })}>✕</button>
+                  {error && <small className="warn" role="status" id={`food-supply-issue-${i}`}>{error}</small>}
+                </div>;
+              })}
+              <Tap onClick={() => {
+                setGuideTarget({ id: `food-supply-name-${d.supplies.length}` });
+                set({ supplies: [...d.supplies, { id: uid(), name: "", cost: "" }] });
+              }}>Добавить расходник</Tap>
+              {firstSupplyIssue < 0 && <>
+                <Stat label="Всего за месяц" value={`${money(c.suppliesMonthly)} ₽`} />
+                {n(d.hookahs) >= 1 && <Stat label="Расходники на кальян" note={`${money(c.suppliesMonthly)} ₽ ÷ ${weight(c.hookahs)} кальянов`}
+                  value={`${money(c.supplies, 2)} ₽`} strong />}
+              </>}
             </Section>
 
             {!needsCostFix && <Section title="Сложили всё вместе">
@@ -2863,7 +2891,7 @@ function FoodCostStation({ tg, current }) {
           <>
             <Step num="4" title="Отчитайтесь" text="Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу." />
 
-            <CostInputNotice fields={costInputIssues} onEdit={() => go("cost")} />
+            <CostInputNotice fields={costInputIssues} onSupplies={reviewSupplies} onEdit={() => go("cost")} />
             {shelf.hasNegative && <InventoryInputNotice onEdit={reviewInventory} />}
             {c.invalidFactHookahs && <Section>
               <div className="row alert" role="alert">Укажите целое число кальянов по кассе или оставьте поле пустым.</div>
@@ -3275,6 +3303,22 @@ const CSS = `
   text-align:right; font-size:17px; outline:none; color:var(--label); }
 .box:focus { box-shadow:inset 0 0 0 2px var(--blue); }
 #food-inventory-problem { scroll-margin-top:calc(224px + var(--food-safe-top, 0px)); }
+/* A hidden overflow clips the scroll margin of the first input in Chromium. */
+#food-supplies > .card { overflow:clip; }
+.supply-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(128px,36%) 44px; gap:4px 8px; }
+.supply-row input { scroll-margin-top:calc(190px + var(--food-safe-top, 0px)); }
+.supply-row .grow { width:100%; min-height:44px; border-radius:7px; }
+.supply-row .val.pill { max-width:none; min-width:0; min-height:44px; }
+.ios .supply-row .val.pill:focus-within input { outline:none; }
+.supply-row > label { display:none; color:var(--sec); font-size:15px; }
+.supply-row > small { grid-column:1/-1; font-size:14px; line-height:1.35; }
+@media (max-width:460px) {
+  .supply-row { grid-template-columns:minmax(0,1fr) 108px 44px; }
+  .supply-row .grow { grid-column:1/3; }
+  .supply-row .del { grid-area:1/3; }
+  .supply-row > label { display:block; }
+  .supply-row .val.pill { grid-column:2/-1; }
+}
 .grow { flex:1; min-width:0; background:none; border:0; outline:none; font-size:17px; padding:2px 0; }
 
 .tap { color:var(--blue); font-size:17px; cursor:pointer; text-decoration:none; font-weight:500; }

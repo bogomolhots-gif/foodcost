@@ -1700,3 +1700,69 @@ it("продажи по кассе — сверяет граммы за пери
   expect(total).toHaveTextContent("0,01 г × 8,50 ₽/г");
   expect(total).toHaveTextContent("+0,09 ₽");
 });
+
+it("возвращает к цене расходника из отчёта, сохраняет черновик и считает месяц до округления", async () => {
+  seed({ bowls: [], hookahs: "10", supplies: [
+    { id: "s1", name: "Фольга", cost: "1 200,50 ₽" }, { id: "s2", name: "Ёршики", cost: "0,05" },
+  ], arrivals: [{ name: "Лайм", grams: "100", price: "800" }], inv: { Лайм: { end: "40" } } });
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  const change = (field, value) => fireEvent.change(field, { target: { value } });
+  const first = await boot();
+  click("3 Расчёт");
+  expect(first.container.querySelector(".big")).toHaveTextContent("368,06");
+  change(screen.getByDisplayValue("1 200,50 ₽"), "");
+  expect(first.container.querySelector(".big")).toHaveTextContent("—");
+  expect(first.container.querySelector(".nav-v")).toBeEmptyDOMElement();
+  expect(screen.queryByText("Всего за месяц")).toBeNull();
+  expect(screen.queryByText("Расходники на кальян")).toBeNull();
+  expect(screen.queryByText("Один кальян стоит")).toBeNull();
+  click("2 Остатки");
+  expect(screen.getByRole("button", { name: "Закрыть период и начать новый" })).toBeDisabled();
+  first.unmount();
+
+  const { container } = await boot();
+  click("4 Отчёт");
+  expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Скопировать текст" })).toBeDisabled();
+  expect(container.querySelector("textarea.ta").value).not.toContain("Себестоимость кальяна");
+  click("Проверить расходники");
+  const input = screen.getByLabelText("Фольга · сумма за месяц");
+  expect(input).toHaveFocus();
+  expect(input).toHaveValue("");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  expect(input).toHaveAccessibleDescription(/укажите 0/i);
+  change(input, "1 20,50 ₽");
+  expect(input).toHaveAccessibleDescription(/например/i);
+  change(input, "1 200,50 ₽");
+  expect(input).not.toHaveAttribute("aria-invalid");
+  expect(container.querySelector(".big")).toHaveTextContent("368,06");
+  expect(screen.getByText("Всего за месяц").closest(".row")).toHaveTextContent("1 200,55 ₽");
+  expect(screen.getByText("Расходники на кальян").closest(".row")).toHaveTextContent("120,06 ₽");
+  click("4 Отчёт");
+  const report = container.querySelector("textarea.ta").value.replace(/\s+/gu, " ");
+  expect(report).toContain("Себестоимость кальяна: 368,06 ₽");
+  expect(report).toContain("расходники 120,06");
+  expect(report).toContain("бюджет 3 680,55 ₽ · выручка 9 000 ₽ · остаток после себестоимости 5 319,45 ₽");
+  expect(screen.getByRole("button", { name: "Отправить отчёт" })).toBeEnabled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("не блокирует расчёт пустой строкой расходников, явным нулём или удалением черновика", async () => {
+  seed({ supplies: [] });
+  const { container } = await boot();
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  click("3 Расчёт");
+  click("Добавить расходник");
+  expect(container.querySelector(".big")).toHaveTextContent("255,5");
+  const title = screen.getByLabelText("Название расходника 1");
+  expect(title).toHaveFocus();
+  fireEvent.change(title, { target: { value: "Салфетки" } });
+  expect(container.querySelector(".big")).toHaveTextContent("—");
+  const amount = screen.getByLabelText("Салфетки · сумма за месяц");
+  fireEvent.change(amount, { target: { value: "0" } });
+  expect(container.querySelector(".big")).toHaveTextContent("255,5");
+  fireEvent.change(amount, { target: { value: "ошибка" } });
+  click("Удалить строку");
+  expect(screen.queryByText("Проверьте поля расчёта")).toBeNull();
+  expect(container.querySelector(".big")).toHaveTextContent("255,5");
+});

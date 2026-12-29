@@ -136,3 +136,29 @@ it("отличает незавершённую закладку и цену о�
   const state = { ...DEFAULTS, profile: { venue: "Проверка" }, seenDemo: true, gramsPerBowl: "" };
   expect(venueComparison(state)[0]).toMatchObject({ cost: null, margin: null, foodCost: null });
 });
+
+it("отличает расходник без цены от нулевой суммы и пустой новой строки", () => {
+  const check = (name, cost) => {
+    const data = { ...DEFAULTS, profile: { venue: "Проверка" }, seenDemo: true,
+      supplies: [{ id: "s1", name, cost }] };
+    return { issues: invalidCostInputs(data, computeCost(data, computeShelf(data))), result: venueComparison(data)[0] };
+  };
+  for (const cost of ["", "  ", null, undefined, "1 20,50 ₽", "1 2", "1 000,5о", "-10", "20 кг"]) {
+    const { issues, result } = check("Фольга", cost);
+    expect(issues.join(" "), String(cost)).toContain("Фольга");
+    expect(result).toMatchObject({ cost: null, margin: null, foodCost: null });
+  }
+  for (const cost of ["0", 0, "0 ₽", "1 200,50 ₽", "1\u202f200.50 руб.", "1\u00a0200,50", "1200.5"]) {
+    expect(check("Фольга", cost).issues, String(cost)).toEqual([]);
+  }
+  expect(check("", "").issues).toEqual([]);
+  expect(check(" ", "   ").issues).toEqual([]);
+  expect(check("", "1000").result.cost).toBe(256);
+});
+
+it("не склеивает части неверной суммы расходника пробелами", () => {
+  for (const cost of ["1 20,50 ₽", "120 00", "1 200,5 0", "1\n200", "0 1"]) {
+    const data = { ...DEFAULTS, supplies: [{ id: "s1", cost }] };
+    expect(invalidCostInputs(data, computeCost(data, computeShelf(data))), cost).toHaveLength(1);
+  }
+});
