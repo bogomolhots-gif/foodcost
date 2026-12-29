@@ -149,6 +149,61 @@ describe("фасовка в отдельной колонке накладной
   });
 });
 
+describe("единицы по строкам", () => {
+  const headers = ["Товар", "Ед. изм.", "Количество", "Сумма"];
+  const lines = [["Лайм", "кг", "0,375", 1800], ["Черника 100 г", "шт.", 2, 960], ["Мята", "г", 50, 250]];
+
+  it("складывает килограммы, пачки и граммы, переносит на склад цену и фасовку", () => {
+    const { items } = preview(headers, lines);
+    expect(items).toMatchObject([{ grams: "375" }, { grams: "200", packG: "100" }, { grams: "50" }]);
+    expect(computeShelf({ arrivals: items })).toMatchObject({ inG: 625, inRub: 3010 });
+  });
+
+  it("берёт цену за единицу строки, вес одной пачки нужен только у штучного товара", () => {
+    const columns = ["Единица измерения", "Товар", "Количество", "Фасовка, г", "Цена"];
+    const rows = [["кг", "Лайм", "0,125", "", "5000,04"], ["упак.", "Слива", "3,00", 125, "610,25"]];
+    expect(preview(columns, rows).items).toMatchObject([
+      { grams: "125", price: "625.01" }, { grams: "375", price: "1830.75", packG: "125" },
+    ]);
+  });
+
+  it("отличает единицы цены от количества", () => {
+    const columns = ["Product", "Unit", "Qty", "Price per 100 g"];
+    expect(preview(columns, [["Lime", "KG", "0.375", 500], ["Mint 50 g", "pcs", 2, 500]]).items)
+      .toMatchObject([{ grams: "375", price: "1875" }, { grams: "100", price: "500" }]);
+    expect(preview(headers, lines, { priceMode: "pcs" }).error).toContain("количество пачек");
+  });
+
+  it("явный общий вес и ручной выбор единиц важнее колонки с единицами", () => {
+    const row = [["Лайм", "шт", 3, 1000, "0,375"]];
+    expect(preview([...headers, "Вес, кг"], row).items[0].grams).toBe("375");
+    expect(preview(["Товар", "Ед.", "Количество, г", "Сумма"], row).items[0].grams).toBe("3");
+    expect(preview(headers, row, { unit: "kg" }).items[0].grams).toBe("3000");
+  });
+
+  it("останавливает частичный приход при пустой или неизвестной единице, не проверяет итоги", () => {
+    for (const unit of ["", "л", "шт/кг", "мг"]) {
+      const bad = preview(headers, [...lines, ["Малина", unit, 2, 850]]);
+      expect(bad.error).toContain("Малина");
+      expect(bad.items).toBeUndefined();
+    }
+    expect(preview(headers, [...lines, ["Итого", "", 625, 3010]]).items).toHaveLength(3);
+  });
+
+  it("требует вес для штучной позиции, не теряя остальные товары", () => {
+    const rows = [...lines, ["Вишня", "пачка", 3, 1200]];
+    expect(preview(headers, rows).error).toContain("Вишня");
+    expect(preview(headers, rows, { packG: "75" }).items.at(-1)).toMatchObject({ grams: "225", packG: "75" });
+  });
+
+  it("не склеивает части количества и не принимает неполную пачку с весом в названии", () => {
+    for (const count of ["2 3", "1,5"]) {
+      const row = [["Слива 75 г", "шт", count, 1500]];
+      for (const unit of ["row", "pcs"]) expect(preview(headers, row, { unit }).error).toContain("количество пачек");
+    }
+  });
+});
+
 describe("сверка повторного прихода", () => {
   const file = { name: "Заказ 14.csv", fingerprint: "ABC" };
   const doc = { ...file, id: "14" };

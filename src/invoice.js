@@ -62,11 +62,29 @@ function findColumn(headers, patterns) {
   return "";
 }
 
-export function invoiceUnit(header, hasPacks = false) {
+export function invoiceUnit(header, hasPacks = false, colUnit = "") {
   const label = plain(header);
   if (isKg(label)) return "kg";
-  if (isPacks(label) || (hasPacks && countHeader.test(label) && !hasExplicitMass(label))) return "pcs";
+  if (isPacks(label)) return "pcs";
+  if (countHeader.test(label) && !hasExplicitMass(label)) {
+    if (colUnit) return "row";
+    if (hasPacks) return "pcs";
+  }
   return "g";
+}
+
+// A supplier can mix loose stock and packaged goods in the same quantity column.
+function rowUnit(cell) {
+  const label = plain(cell).replace(/\.$/, "");
+  if (/^(?:кг|kg|килограмм(?:а|ов)?)$/.test(label)) return "kg";
+  if (/^(?:гр?|g|грамм(?:а|ов)?)$/.test(label)) return "g";
+  if (/^(?:шт|штук[аи]?|pcs?|уп|упак|упаковк[аи]|пачк[аи])$/.test(label)) return "pcs";
+  return null;
+}
+
+export function invoiceUsesPacks(mapping) {
+  return mapping.unit === "pcs" || (mapping.unit === "row" &&
+    mapping.grid.some((row, i) => i > mapping.headerRow && rowUnit(row[mapping.colUnit]) === "pcs"));
 }
 
 export function invoicePriceMode(header) {
@@ -95,8 +113,9 @@ export function inferInvoiceColumns(headers, samples = []) {
   const colSum = colTotal || findColumn(headers, [/цена|unit price|^price(?:$|[\s,/])/]);
   const priceMode = colTotal ? "total" : invoicePriceMode(headers[colSum]);
   const colQty = findColumn(quantities, priceMode === "pcs" ? [countHeader, massHeader] : [massHeader, countHeader]);
+  const colUnit = findColumn(headers, [/^(?:(?:ед\.?|единиц[аы])(?:\s*изм(?:ерения)?\.?)?|unit|uom)$/]);
   const qtyHeader = plain(headers[colQty]);
-  let unit = invoiceUnit(qtyHeader, packs.length > 0 || priceMode === "pcs");
+  let unit = invoiceUnit(qtyHeader, packs.length > 0 || priceMode === "pcs", colUnit);
   if (unit === "g" && !hasExplicitMass(qtyHeader) && /кол-во|количеств|qty/i.test(qtyHeader) && colName && colQty) {
     const rows = samples.slice(0, 25).filter(row => numeric(row[colQty]) > 0);
     if (rows.length && rows.every(row => {
@@ -105,7 +124,7 @@ export function inferInvoiceColumns(headers, samples = []) {
       return Number.isInteger(qty) && qty <= 60 && qty < grams;
     })) unit = "pcs";
   }
-  return { colName, colQty, colBrand, colSum,
+  return { colName, colQty, colBrand, colSum, colUnit,
     unit, priceMode, packG: "",
     colPack, packUnit: invoicePackUnit(headers[colPack]) };
 }
@@ -130,13 +149,14 @@ function packGrams(cell, unit) {
 }
 
 export function previewInvoice(mapping, makeId) {
-  const { grid, headerRow, colName, colQty, colSum, colBrand, unit, packG, priceMode } = mapping;
-  if (priceMode === "pcs" && unit !== "pcs") return { error: "Для цены за пачку выберите количество пачек или измените единицы цены." };
-  if (unit === "pcs" && mapping.colPack === null) return { error: "Выберите колонку с фасовкой или вес из названия." };
-  const packColumn = unit === "pcs" && mapping.colPack;
-  const selected = [colName, colQty, colSum, ...(colBrand ? [colBrand] : []), ...(packColumn ? [packColumn] : [])];
+  const { grid, headerRow, colName, colQty, colSum, colBrand, colUnit, packG, priceMode } = mapping;
+  const perRow = mapping.unit === "row";
+  const needsPacks = invoiceUsesPacks(mapping);
+  if (needsPacks && mapping.colPack === null) return { error: "Выберите колонку с фасовкой или вес из названия." };
+  const selected = [colName, colQty, colSum, ...(colBrand ? [colBrand] : []), ...(perRow ? [colUnit] : []),
+    ...(needsPacks && mapping.colPack ? [mapping.colPack] : [])];
   if (!selected.every(column => /^\d+$/.test(column)) || new Set(selected).size !== selected.length) {
-    return { error: "Выберите разные колонки для названия, количества, суммы, бренда и фасовки." };
+    return { error: "Выберите разные колонки для названия, количества, единиц, суммы, бренда и фасовки." };
   }
   const items = [];
   let skipped = 0;
@@ -144,15 +164,20 @@ export function previewInvoice(mapping, makeId) {
   for (const row of grid.slice(headerRow + 1)) {
     const name = String(row[colName] ?? "").trim();
     if (!name || isSummary(name)) continue;
-    const qty = packColumn ? readWholeCount(row[colQty]) : numeric(row[colQty]);
     const linePrice = numeric(row[colSum]);
-    if (packColumn && qty === null && linePrice > 0) {
+    if (!(linePrice > 0)) { skipped++; continue; }
+    const unit = perRow ? rowUnit(row[colUnit]) : mapping.unit;
+    if (!unit) return { error: `Проверьте единицу у «${name.slice(0, 60)}». Подойдут г, кг или шт.` };
+    if (priceMode === "pcs" && unit !== "pcs") return { error: "Для цены за пачку выберите количество пачек или измените единицы цены." };
+    const qty = unit === "pcs" ? readWholeCount(row[colQty]) : numeric(row[colQty]);
+    if (qty === null) {
       return { error: `Проверьте количество пачек у «${name.slice(0, 60)}». Нужное значение — целое число.` };
     }
-    if (!(qty > 0 && linePrice > 0)) { skipped++; continue; }
+    if (!(qty > 0)) { skipped++; continue; }
+    const packColumn = unit === "pcs" && mapping.colPack;
     const pack = packColumn ? packGrams(row[packColumn], mapping.packUnit)
       : unit === "pcs" ? packWeight(name) || numeric(packG) : null;
-    if (packColumn && !(Number.isFinite(pack) && pack > 0)) {
+    if (unit === "pcs" && (packColumn || perRow) && !(Number.isFinite(pack) && pack > 0)) {
       return { error: `Проверьте вес пачки у «${name.slice(0, 60)}». Укажите положительный вес в файле или выберите другой источник фасовки.` };
     }
     const grams = unit === "kg" ? qty * 1000 : unit === "pcs" ? qty * pack : qty;

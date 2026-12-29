@@ -202,6 +202,29 @@ describe("навигация", () => {
 /* ═══════════════════ 2. Импорт накладной Excel ═══════════════════ */
 
 describe("импорт накладной .xlsx", () => {
+  it("единицы по строкам можно проверить, исправить вручную и вернуть до сохранения", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const text = "Товар;Ед. изм.;Количество;Цена\nЛайм;кг;0,375;4800\nЧерника 100 г;шт;2;480\nМята;г;50;5";
+    const file = new File([text], "test.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(container, ".xlsx,.xls,.csv", file);
+    await screen.findByText("Что в каких колонках");
+    expect(fieldByLabel("Единицы")).toHaveValue("row");
+    expect(fieldByLabel("Как указана цена")).toHaveValue("unit");
+    fireEvent.change(fieldByLabel("Единицы"), { target: { value: "g" } });
+    expect(screen.queryByText("Фасовка")).toBeNull();
+    fireEvent.change(fieldByLabel("Единицы"), { target: { value: "row" } });
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    await screen.findByText("Нашлось позиций: 3");
+    expect(previewTotals(container)).toMatchObject({ grams: 625, rub: 3010 });
+    fireEvent.click(screen.getByText("Добавить всё в приход"));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toMatchObject([
+      { grams: "375", price: "1800" }, { grams: "200", price: "960", packG: "100" }, { grams: "50", price: "250" },
+    ]));
+  });
+
   it("показывает фасовку по строкам и сохраняет вес пачек в приходе после повторного выбора", async () => {
     seed();
     const { container } = await boot();
