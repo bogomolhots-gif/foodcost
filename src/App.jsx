@@ -35,8 +35,8 @@ import SalesPlan from "./SalesPlan.jsx";
 const ADMIN_ENDPOINT = "https://script.google.com/macros/s/AKfycbyq0if9oSyRE-QgweSNNOsOcj4Fr1FpXKqkvQnPe58bXYoKG995p32duMtQ8vv_tUda/exec";   // Google Apps Script Web App — приём отчётов
 const PRIVACY_URL    = "https://bogomolhots-gif.github.io/foodcost/privacy.html";   // ссылка на политику конфиденциальности
 
-/* Разбор файлов идёт целиком на устройстве: Excel и CSV — через SheetJS,
-   PDF — через pdf.js. Никаких внешних сервисов и нейросетей. */
+/* На устройстве читаем обычные CSV сразу, для Excel и сложных CSV
+   подключаем SheetJS, для PDF используем pdf.js. */
 const TBF = {
   bot: "https://t.me/tbfapp_bot?startapp",
   channel: "https://t.me/tabakbezfiltra",

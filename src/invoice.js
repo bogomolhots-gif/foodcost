@@ -1,4 +1,5 @@
 import { n, r2, readWholeCount } from "./calc.js";
+import { readSimpleCsv } from "./invoice-csv.js";
 
 export const MAX_INVOICE_ITEMS = 1000;
 
@@ -26,9 +27,14 @@ export function decodeInvoiceCsv(buffer) {
 }
 
 export async function readSpreadsheet(buffer, name) {
+  const csv = /\.csv$/i.test(name) ? decodeInvoiceCsv(buffer) : null;
+  if (csv !== null) {
+    const table = readSimpleCsv(csv);
+    if (table) return table;
+  }
   const XLSX = await import("xlsx");
-  const workbook = /\.csv$/i.test(name)
-    ? XLSX.read(decodeInvoiceCsv(buffer), { type: "string", raw: true })
+  const workbook = csv !== null
+    ? XLSX.read(csv, { type: "string", raw: true })
     : XLSX.read(buffer, { type: "array" });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   return sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: false, defval: "" }) : [];
