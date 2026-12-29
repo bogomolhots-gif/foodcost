@@ -202,6 +202,37 @@ describe("навигация", () => {
 /* ═══════════════════ 2. Импорт накладной Excel ═══════════════════ */
 
 describe("импорт накладной .xlsx", () => {
+  it("показывает фасовку по строкам и сохраняет вес пачек в приходе после повторного выбора", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    const text = "Товар;Вес пачки, г;Количество;Сумма\nЛайм;100;6;4800,25\nСлива;250;2;3000";
+    const file = new File([text], "поставка.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(container, ".xlsx,.xls,.csv", file);
+    await screen.findByText("Что в каких колонках");
+    expect(fieldByLabel("Вес или количество")).toHaveValue("2");
+    expect(fieldByLabel("Фасовка")).toHaveValue("1");
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    await screen.findByText("Нашлось позиций: 2");
+    expect(screen.getByRole("region", { name: "Нашлось позиций: 2" })).toHaveFocus();
+    expect(screen.getByText("6 × 100 г")).toBeVisible();
+    expect(screen.getByText("2 × 250 г")).toBeVisible();
+    fireEvent.click(screen.getByText("Изменить колонки"));
+    expect(screen.getByRole("region", { name: "Что в каких колонках" })).toHaveFocus();
+    fireEvent.change(fieldByLabel("Фасовка"), { target: { value: "" } });
+    expect(fieldByLabel("Вес одной пачки")).toBeVisible();
+    fireEvent.change(fieldByLabel("Фасовка"), { target: { value: "1" } });
+    fireEvent.click(screen.getByText("Показать, что получилось"));
+    fireEvent.click(screen.getByText("Добавить всё в приход"));
+    await screen.findByText("Накладные за период · 1");
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toMatchObject([
+      { name: "Лайм", grams: "600", price: "4800.25", packG: "100" },
+      { name: "Слива", grams: "500", price: "3000", packG: "250" },
+    ]));
+    expect(screen.getByText(/^2 поз\. .*7\s?800,25 ₽/)).toBeVisible();
+  });
+
   it("находит 8 позиций, «Итого» и НДС в них не попадают", async () => {
     seed();
     const { container } = await boot();

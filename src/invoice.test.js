@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { computeShelf } from "./calc.js";
+import { collectSupplierPrices, supplierOrderEstimate } from "./supplier-prices.js";
 import { decodeInvoiceCsv, inferInvoiceColumns, invoiceCsvText, previewInvoice } from "./invoice.js";
 
 function preview(headers, rows, override = {}) {
@@ -42,5 +44,107 @@ describe("накладная", () => {
   it("оставляет явный выбор, когда несколько полей указывают на одну колонку", () => {
     const result = preview(["Наименование", "Вес, г", "Сумма"], [["Лимон", 50, 350]], { colQty: "2" });
     expect(result.error).toContain("разные колонки");
+  });
+});
+
+describe("фасовка в отдельной колонке накладной", () => {
+  const headers = ["Товар", "Вес пачки, г", "Кол-во, шт", "Сумма"];
+  const rows = [["Лайм 100 г", 100, 6, 4800], ["Слива 250 г", 250, 2, 3000]];
+
+  it("умножает вес одной пачки на число пачек, сумму по строке сохраняет", () => {
+    expect(preview(headers, rows).items).toEqual([
+      { id: "1", name: "Лайм 100 г", brand: "", grams: "600", packG: "100", price: "4800" },
+      { id: "2", name: "Слива 250 г", brand: "", grams: "500", packG: "250", price: "3000" },
+    ]);
+  });
+
+  it("читает килограммы из первой колонки и цену за штуку, даже если веса в названии нет", () => {
+    const titles = ["Масса 1 упаковки (кг)", "Название", "Количество", "Цена, ₽/шт"];
+    expect(inferInvoiceColumns(titles)).toMatchObject({ colPack: "0", packUnit: "kg", colQty: "2", unit: "pcs" });
+    expect(preview(titles, [["0,125", "Тест", 3, "610,25"]]).items).toMatchObject([
+      { grams: "375", packG: "125", price: "1830.75" },
+    ]);
+  });
+
+  it.each(["Фасовка, г", "Вес ед., г", "г/шт", "Вес 1 уп., гр."])("разбирает вес с единицами и без в «%s»", title => {
+    const products = [["А", "0,25 кг", 2, 1200], ["Б", "1 000 гр.", 1, 1200], ["В", 50, 2, 600]];
+    expect(preview(["Товар", title, "Количество", "Стоимость"], products).items)
+      .toMatchObject([{ grams: "500" }, { grams: "1000" }, { grams: "100" }]);
+  });
+
+  it("для пропущенных и испорченных ячеек в выбранной колонке не подставляет вес из названия", () => {
+    for (const bad of [0, "", "1 00", "50 мл", -1, "100 г 250 г", "2x100", "300 ₽"]) {
+      const result = preview(headers, [rows[0], ["Мята 100 г", bad, 2, 2000]], { packG: "25" });
+      expect(result.error).toContain("Мята 100 г");
+      expect(result.items).toBeUndefined();
+    }
+  });
+
+  it("даёт переопределить источник веса и единицы", () => {
+    expect(preview(headers, [["А 25 г", "0,1", 6, 4800]], { packUnit: "kg" }).items[0].grams).toBe("600");
+    expect(preview(headers, [["А 25 г", "0,1", 6, 4800]], { colPack: "" }).items[0].grams).toBe("150");
+    expect(preview(headers, rows, { colPack: "2", unit: "pcs" }).error).toContain("разные колонки");
+  });
+
+  it("требует выбрать один из нескольких столбцов фасовки", () => {
+    const several = [...headers, "Фасовка, г"];
+    const input = [["А 100 г", 100, 2, 1000, 50]];
+    expect(preview(several, input).error).toContain("фасовк");
+    expect(preview(several, input, { colPack: "4" }).items[0].grams).toBe("100");
+  });
+
+  it("не умножает вес всей строки ещё раз при выборе общего веса", () => {
+    const total = [...headers, "Вес, кг"];
+    const mapping = inferInvoiceColumns(total);
+    expect(mapping).toMatchObject({ unit: "kg", colQty: "4" });
+    expect(preview(total, [["А", 100, 2, 1000, 0.2]]).items[0]).toEqual({
+      id: "1", name: "А", brand: "", grams: "200", price: "1000",
+    });
+  });
+
+  it("оставляет столбец «Вес» общим весом в граммах независимо от фасовки", () => {
+    expect(preview([...headers, "Вес"], [["А", 100, 2, 1000, 200]]).items[0].grams).toBe("200");
+  });
+
+  it.each([
+    ["Цена за кг", "4 200", "1050"],
+    ["Цена, ₽/100 г", "490,50", "1226.25"],
+    ["Цена за 1 г", "5,01", "1252.5"],
+    ["Цена за шт.", "700", "1400"],
+    ["Цена", "750,50", "1501"],
+  ])("учитывает единицы для цены из колонки «%s»", (field, amount, price) => {
+    const titles = ["Товар", "Кол-во, шт", "Фасовка, кг", field];
+    expect(preview(titles, [["А", 2, "0,125", amount]]).items[0]).toMatchObject({ grams: "250", packG: "125", price });
+  });
+
+  it("не перемножает общий вес и цену за пачку", () => {
+    const titles = ["Товар", "Масса, г", "Вес пачки, г", "Количество", "Цена за пачку"];
+    const products = [["А", 200, 100, 2, 1253.99]];
+    expect(preview(titles, products).items[0]).toMatchObject({ grams: "200", packG: "100", price: "2507.98" });
+    expect(preview(titles, products, { colQty: "1", unit: "g" }).error).toContain("количество пачек");
+  });
+
+  it("не склеивает части количества и не округляет дробную упаковку до целой", () => {
+    for (const qty of ["2 3", "0,75", "1.5"]) {
+      expect(preview(headers, [["А", 100, qty, 850]]).error).toContain("количество пачек");
+    }
+  });
+
+  it("использует сохранённую фасовку в заказе целых пачек и у поставщика", () => {
+    const invoice = { id: "p", supplier: "Склад", purchaseDate: "2026-12-29" };
+    const arrivals = preview(headers, rows).items.map(row => ({ ...row, invoiceId: "p" }));
+    const shelf = computeShelf({ arrivals, invoices: [invoice], purchaseMode: "packs", days: "7",
+      inv: { "Лайм 100 г": { end: "101" }, "Слива 250 г": { end: "150" } } });
+    expect(shelf).toMatchObject({ inG: 1100, inRub: 7800, purchaseRub: 4700 });
+    expect(shelf.rows).toMatchObject([
+      { toOrder: 398, orderPacks: 4, orderG: 400, orderRub: 3200 },
+      { toOrder: 200, orderPacks: 1, orderG: 250, orderRub: 1500 },
+    ]);
+    const offers = collectSupplierPrices([], arrivals, [invoice]);
+    for (const row of shelf.rows) {
+      const offer = offers.find(item => item.name === row.name);
+      expect(supplierOrderEstimate(offer, row.toOrder))
+        .toEqual({ packs: row.orderPacks, grams: row.orderG, rubles: row.orderRub });
+    }
   });
 });

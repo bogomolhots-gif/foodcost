@@ -8,7 +8,7 @@ import { canOpenStation } from "./food-start.js";
 import { createStationStorage } from "./storage.js";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
-import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
+import { inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceMode, invoiceUnit, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
@@ -2297,43 +2297,59 @@ function FoodCostStation({ tg, current }) {
             )}
 
             {imp?.stage === "map" && (
-              <Section title="Что в каких колонках"
-                footer="Сверьте колонки с накладной. Для пачек берём вес из названия товара или поля ниже.">
+              <Section id="food-invoice-map" title="Что в каких колонках"
+                footer="Сверьте колонки с накладной. Если выбрана фасовка, вес пачки из этой колонки умножается на количество.">
                 <Pick label="Название" value={imp.colName} onChange={(v) => setImp({ ...imp, colName: v, error: null })}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Бренд" value={imp.colBrand} onChange={(v) => setImp({ ...imp, colBrand: v, error: null })}
-                  options={[["", "Отдельной колонки нет"], ...imp.headers.map((h, i) => [String(i), h])]} />
+                  options={[["", "Нет колонки"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Вес или количество" value={imp.colQty}
-                  onChange={(v) => setImp({ ...imp, colQty: v, unit: invoiceUnit(imp.headers[v]), error: null })}
+                  onChange={(v) => setImp({ ...imp, colQty: v, unit: invoiceUnit(imp.headers[v], imp.colPack !== ""), error: null })}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Сумма или цена" value={imp.colSum}
                   onChange={(v) => setImp({ ...imp, colSum: v, priceMode: invoicePriceMode(imp.headers[v]), error: null })}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
-                <Pick label="Как указана цена" value={imp.priceMode} onChange={(v) => setImp({ ...imp, priceMode: v })}
-                  options={[["total", "Сумма за строку"], ["unit", "Цена за единицу количества"]]} />
-                <Pick label="В этой колонке" value={imp.unit} onChange={(v) => setImp({ ...imp, unit: v })}
-                  options={[["g", "Граммы"], ["kg", "Килограммы"], ["pcs", "Количество пачек"]]} />
-                {imp.unit === "pcs" && (
-                  <Field label="Вес одной пачки" hint="если его нет в названии" unit="г" value={imp.packG}
-                    onChange={(v) => setImp({ ...imp, packG: v })} />
-                )}
-                {imp.error && <div className="row alert" role="status">{imp.error}</div>}
+                <Pick label="Единицы" value={imp.unit} onChange={(v) => setImp({ ...imp, unit: v, error: null })}
+                  options={[["g", "Граммы"], ["kg", "Килограммы"], ["pcs", "Пачки"]]} />
+                <Pick label="Как указана цена" value={imp.priceMode === "unit" ? imp.unit : imp.priceMode}
+                  onChange={(v) => setImp({ ...imp, priceMode: v, error: null })}
+                  options={[["total", "За строку"], ["pcs", "За пачку"], ["g", "За грамм"], ["100g", "За 100 г"], ["kg", "За кг"]]} />
+                {imp.unit === "pcs" && <>
+                  <Pick label="Фасовка" value={imp.colPack ?? "choose"}
+                    onChange={(v) => v !== "choose" && setImp({ ...imp, colPack: v, packUnit: invoicePackUnit(imp.headers[v]), error: null })}
+                    options={[...(imp.colPack === null ? [["choose", "Выберите"]] : []), ["", "Из названия"],
+                      ...imp.headers.map((h, i) => [String(i), h])]} />
+                  {imp.colPack ? <Pick label="Вес пачки" hint="для чисел без единиц" value={imp.packUnit}
+                    onChange={(v) => setImp({ ...imp, packUnit: v, error: null })}
+                    options={[["g", "Граммы"], ["kg", "Килограммы"]]} />
+                    : imp.colPack === "" && <Field label="Вес одной пачки" hint="если его нет в названии" unit="г" value={imp.packG}
+                      onChange={(v) => setImp({ ...imp, packG: v, error: null })} />}
+                </>}
+                {imp.error && <div id="food-invoice-error" className="row alert food-guide-target" tabIndex={-1} role="status">{imp.error}</div>}
                 <Tap onClick={() => {
                   const result = previewInvoice(imp, uid);
                   if (result.error || !result.items?.length) {
                     setImp({ ...imp, error: result.error || "Для добавления нужны название, положительный вес и сумма. Проверьте колонки и вес пачек." });
+                    setGuideTarget({ id: "food-invoice-error" });
                     return;
                   }
                   setImp({ stage: "preview", ...result, mapping: imp });
+                  setGuideTarget({ id: "food-invoice-preview" });
                 }}>Показать, что получилось</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
               </Section>
             )}
 
             {imp?.stage === "preview" && (
-              <Section title={`Нашлось позиций: ${imp.items.length}`}
+              <Section id="food-invoice-preview" title={`Нашлось позиций: ${imp.items.length}`}
                 footer="Сверьте общий вес и сумму с накладной перед добавлением.">
-                <Stat label="Всего к приходу" value={`${f(imp.items.reduce((sum, row) => sum + n(row.grams), 0), 2)} г · ${f(imp.items.reduce((sum, row) => sum + n(row.price), 0), 2)} ₽`} strong />
+                <div className="row strong invoice-total">
+                  <span className="lb">Всего к приходу</span>
+                  <span className="out">
+                    <span>{f(imp.items.reduce((sum, row) => sum + n(row.grams), 0), 2)} г</span>
+                    <span>{f(imp.items.reduce((sum, row) => sum + n(row.price), 0), 2)} ₽</span>
+                  </span>
+                </div>
                 {duplicateInvoice && <div className="row alert" role="status">Накладная с таким содержимым уже есть в этом периоде.</div>}
                 {imp.skipped > 0 && <div className="row alert" role="status">
                   {`Пропущено строк: ${imp.skipped}.`}
@@ -2342,6 +2358,7 @@ function FoodCostStation({ tg, current }) {
                 {imp.items.slice(0, 40).map((x) => (
                   <div className="row" key={x.id}>
                     <span className="lb two"><b>{x.name}</b>
+                      {imp.mapping.colPack && x.packG && <small>{weight(n(x.grams) / n(x.packG))} × {weight(n(x.packG))} г</small>}
                       <small>{weight(n(x.grams))} г · {weight(n(x.price))} ₽</small></span>
                     <span className="out">{f(n(x.price) / n(x.grams), 2)} ₽/г</span>
                   </div>
@@ -2349,7 +2366,7 @@ function FoodCostStation({ tg, current }) {
                 {imp.items.length > 40 && <div className="empty">…и ещё {imp.items.length - 40}</div>}
                 <PurchaseSource value={imp.mapping} onChange={patch =>
                   setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
-                <Tap onClick={() => setImp(imp.mapping)}>Изменить колонки</Tap>
+                <Tap onClick={() => { setImp(imp.mapping); setGuideTarget({ id: "food-invoice-map" }); }}>Изменить колонки</Tap>
                 <Tap onClick={commitImport}>{duplicateInvoice ? "Добавить повторно" : "Добавить всё в приход"}</Tap>
                 <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
               </Section>
@@ -2362,7 +2379,7 @@ function FoodCostStation({ tg, current }) {
               {invoiceResults.slice(0, invoiceLimit).map(invoice => (
                 <div className="row" key={invoice.id}>
                   <span className="lb two invoice-name"><b>{invoice.name}</b>
-                    <small>{invoice.rows} поз. · {f(invoice.grams, 1)} г · {f(invoice.rub, 1)} ₽</small>
+                    <small>{invoice.rows} поз. · {weight(invoice.grams)} г · {money(invoice.rub, 1)} ₽</small>
                     {invoice.supplier && <small>{invoice.supplier}</small>}</span>
                   <button className="del" aria-label={`Убрать накладную ${invoice.name}`}
                     onClick={() => removeInvoice(invoice)}>✕</button>
@@ -3280,6 +3297,10 @@ const CSS = `
 .row.strong .out { color:var(--label); font-size:21px; font-weight:590; letter-spacing:-.02em; }
 .row.strong .out.warn { color:var(--warn-text); }
 .row.strong .out.ok { color:var(--ok-text); }
+.row.invoice-total { flex-direction:column; align-items:stretch; gap:4px; }
+.ios .row.invoice-total .out { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; max-width:100%;
+  text-align:left; white-space:normal; overflow-wrap:anywhere; font-size:clamp(17px,5vw,21px); }
+#food-invoice-error { overflow-wrap:anywhere; }
 .row.heads { min-height:30px; padding-top:9px; padding-bottom:3px; }
 .row.heads .lb, .row.heads em { font-size:12px; color:var(--sec); text-transform:uppercase;
   letter-spacing:.03em; font-style:normal; }

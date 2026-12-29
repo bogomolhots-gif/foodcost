@@ -1,4 +1,4 @@
-import { r2 } from "./calc.js";
+import { r2, readWholeCount } from "./calc.js";
 
 export const MAX_INVOICE_ITEMS = 1000;
 
@@ -41,6 +41,18 @@ const isSummary = value => /^(?:итого|всего|ндс|в том числ�
 const isKg = value => /(?:^|[^а-яa-z])(?:кг|kg)(?:[^а-яa-z]|$)/i.test(value);
 const isPacks = value => /(?:^|[^а-яa-z])(?:шт|pcs|упак)(?:[^а-яa-z]|$)|пачк|упаковк/i.test(value);
 const hasExplicitMass = value => isKg(value) || /(?:^|[^а-яa-z])(?:г|гр|g)(?:[^а-яa-z]|$)|грамм/i.test(value);
+const countHeader = /кол-во|количеств|qty|^кол[.\s]/;
+const massHeader = /^вес|^масса|нетто/;
+
+// A supplier may print both the mass of one pack and the total mass delivered.
+// Only identify per-pack columns by explicit labels; keep plain scales as totals.
+function isPackMass(header) {
+  const label = plain(header).replace(/[.,()\s]+/g, " ").trim();
+  return /^(?:фасовка|(?:вес|масса)(?: нетто)? (?:1 ?|одной )?(?:пачки|ед|единицы|уп|упак|упаковки|шт|штуки))(?: (?:кг|kg|г|гр|грамм|g))?$/u.test(label)
+    || /^(?:(?:вес|масса) )?(?:кг|kg|г|гр|g)\s*\/\s*(?:уп|упак|шт|пачку|pcs)$/u.test(label);
+}
+
+export const invoicePackUnit = header => isKg(plain(header)) ? "kg" : "g";
 
 function findColumn(headers, patterns) {
   for (const pattern of patterns) {
@@ -50,24 +62,41 @@ function findColumn(headers, patterns) {
   return "";
 }
 
-export function invoiceUnit(header) {
-  if (isKg(plain(header))) return "kg";
-  if (isPacks(plain(header))) return "pcs";
+export function invoiceUnit(header, hasPacks = false) {
+  const label = plain(header);
+  if (isKg(label)) return "kg";
+  if (isPacks(label) || (hasPacks && countHeader.test(label) && !hasExplicitMass(label))) return "pcs";
   return "g";
 }
 
 export function invoicePriceMode(header) {
-  return /цена|unit price|price per/i.test(plain(header)) ? "unit" : "total";
+  const label = plain(header).replace(/\s+/g, " ");
+  if (!/цена|unit price|^price(?:$|[\s,/])/.test(label)) return "total";
+  // The invoice may price a pack by weight, independently of the quantity column.
+  const basis = label.match(/(?:\/|за |per ) ?(100|1)? ?(кг|kg|г|гр|грамм|g|шт|pcs|упак|упаковку|пачку)(?![\p{L}\d])/u);
+  if (!basis) return "unit";
+  if (isPacks(basis[2])) return "pcs";
+  if (isKg(basis[2])) return "kg";
+  return basis[1] === "100" ? "100g" : "g";
 }
 
 export function inferInvoiceColumns(headers, samples = []) {
   const colName = findColumn(headers, [/наименован|названи|аромат|^name$/, /^товар$|^продукци|^product/]);
-  const colQty = findColumn(headers, [/^вес|^масса|нетто/, /кол-во|количеств|qty|^кол[.\s]/]);
+  const packs = [];
+  const quantities = headers.map((header, i) => {
+    if (!isPackMass(header)) return header;
+    packs.push(String(i));
+    return "";
+  });
+  // Empty selects name/manual fallback. Two possible columns require an explicit choice.
+  const colPack = packs.length > 1 ? null : packs[0] ?? "";
   const colBrand = findColumn(headers, [/бренд|производител|^brand$|^марка$/]);
   const colTotal = findColumn(headers, [/^(?:сумма|итого|стоимость)(?!\s+ндс)|line total|^total(?:\s|$)/]);
-  const colSum = colTotal || findColumn(headers, [/цена|unit price|^price$/]);
+  const colSum = colTotal || findColumn(headers, [/цена|unit price|^price(?:$|[\s,/])/]);
+  const priceMode = colTotal ? "total" : invoicePriceMode(headers[colSum]);
+  const colQty = findColumn(quantities, priceMode === "pcs" ? [countHeader, massHeader] : [massHeader, countHeader]);
   const qtyHeader = plain(headers[colQty]);
-  let unit = invoiceUnit(qtyHeader);
+  let unit = invoiceUnit(qtyHeader, packs.length > 0 || priceMode === "pcs");
   if (unit === "g" && !hasExplicitMass(qtyHeader) && /кол-во|количеств|qty/i.test(qtyHeader) && colName && colQty) {
     const rows = samples.slice(0, 25).filter(row => numeric(row[colQty]) > 0);
     if (rows.length && rows.every(row => {
@@ -77,7 +106,8 @@ export function inferInvoiceColumns(headers, samples = []) {
     })) unit = "pcs";
   }
   return { colName, colQty, colBrand, colSum,
-    unit, priceMode: colTotal ? "total" : invoicePriceMode(headers[colSum]), packG: "" };
+    unit, priceMode, packG: "",
+    colPack, packUnit: invoicePackUnit(headers[colPack]) };
 }
 
 function numeric(value) {
@@ -92,11 +122,21 @@ function packWeight(name) {
   return match ? numeric(match[1]) * (isKg(match[2]) ? 1000 : 1) : 0;
 }
 
+function packGrams(cell, unit) {
+  const match = /^((?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[.,]\d+)?|[.,]\d+)\s*(кг|kg|грамм(?:ов|а)?|гр?\.?|g)?$/iu.exec(String(cell ?? "").trim());
+  if (!match) return NaN;
+  const kg = match[2] ? isKg(match[2]) : unit === "kg";
+  return Number(match[1].replace(/\s/g, "").replace(",", ".") + (kg ? "e3" : ""));
+}
+
 export function previewInvoice(mapping, makeId) {
   const { grid, headerRow, colName, colQty, colSum, colBrand, unit, packG, priceMode } = mapping;
-  const selected = [colName, colQty, colSum, ...(colBrand ? [colBrand] : [])];
+  if (priceMode === "pcs" && unit !== "pcs") return { error: "Для цены за пачку выберите количество пачек или измените единицы цены." };
+  if (unit === "pcs" && mapping.colPack === null) return { error: "Выберите колонку с фасовкой или вес из названия." };
+  const packColumn = unit === "pcs" && mapping.colPack;
+  const selected = [colName, colQty, colSum, ...(colBrand ? [colBrand] : []), ...(packColumn ? [packColumn] : [])];
   if (!selected.every(column => /^\d+$/.test(column)) || new Set(selected).size !== selected.length) {
-    return { error: "Выберите разные колонки для названия, количества, суммы и бренда." };
+    return { error: "Выберите разные колонки для названия, количества, суммы, бренда и фасовки." };
   }
   const items = [];
   let skipped = 0;
@@ -104,12 +144,23 @@ export function previewInvoice(mapping, makeId) {
   for (const row of grid.slice(headerRow + 1)) {
     const name = String(row[colName] ?? "").trim();
     if (!name || isSummary(name)) continue;
-    const qty = numeric(row[colQty]);
+    const qty = packColumn ? readWholeCount(row[colQty]) : numeric(row[colQty]);
     const linePrice = numeric(row[colSum]);
+    if (packColumn && qty === null && linePrice > 0) {
+      return { error: `Проверьте количество пачек у «${name.slice(0, 60)}». Нужное значение — целое число.` };
+    }
     if (!(qty > 0 && linePrice > 0)) { skipped++; continue; }
-    const pack = unit === "pcs" ? packWeight(name) || numeric(packG) : null;
+    const pack = packColumn ? packGrams(row[packColumn], mapping.packUnit)
+      : unit === "pcs" ? packWeight(name) || numeric(packG) : null;
+    if (packColumn && !(Number.isFinite(pack) && pack > 0)) {
+      return { error: `Проверьте вес пачки у «${name.slice(0, 60)}». Укажите положительный вес в файле или выберите другой источник фасовки.` };
+    }
     const grams = unit === "kg" ? qty * 1000 : unit === "pcs" ? qty * pack : qty;
-    const sum = priceMode === "unit" ? linePrice * qty : linePrice;
+    let sum = linePrice;
+    if (priceMode === "kg") sum *= grams / 1000;
+    else if (priceMode === "100g") sum *= grams / 100;
+    else if (priceMode === "g") sum *= grams;
+    else if (priceMode === "unit" || priceMode === "pcs") sum *= qty;
     if (!(r2(grams) > 0)) {
       skipped++;
       if (unit === "pcs" && !Number.isFinite(grams)) missingPackWeight++;
