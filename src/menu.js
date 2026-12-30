@@ -47,6 +47,6 @@ export function computeMenuRecipes(menu, shelf, cost) {
     return { ...recipe, grams: quote.grams, cost: quote.total === null ? null : r2(quote.total),
       remaining: complete ? unitMargin(menuPrice, quote.total) : null,
       foodCost: complete ? r2(100 * quote.total / menuPrice) : null, menuPrice,
-      targetPrice: quote.total === null ? null : quote.targetPrice, lines: quote.lines };
+      targetPrice: quote.total === null ? null : quote.targetPrice, lines: quote.lines, capacity: quote.capacity };
   });
 }

@@ -1223,6 +1223,121 @@ it("считает и восстанавливает черновик микса
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+describe("запас на рецепт", () => {
+  const parts = [{ key: "Лайм", label: "Лайм", grams: "12" }, { key: "Мята", label: "Мята", grams: "8.3" }];
+  const menuRecipes = [{ id: "garden", name: "Сад", price: "600", parts }];
+  const click = name => fireEvent.click(screen.getByRole("button", { name }));
+  const showMenu = () => click("Меню чаш · 1");
+  const menuRow = () => screen.getByRole("button", { name: "Открыть чашу Сад" });
+
+  it("пересчитывает выход после замера и отличает нехватку от стоимости рецепта", async () => {
+    seed({ menuRecipes, inv: { Лайм: { start: "100", end: "60" }, Мята: { start: "100", end: "8,25" } },
+      prices: { Лайм: "6", Мята: "10" } });
+    const app = await boot();
+    showMenu();
+    expect(menuRow()).toHaveAccessibleDescription("Не хватит на чашу");
+    fireEvent.click(menuRow());
+    const menu = within(screen.getByRole("region", { name: "Меню чаш" }));
+    expect(menu.getByText(/Мята.*не хватает 0,05 г/)).toBeVisible();
+    expect(menu.getByText("219,50 ₽")).toBeVisible();
+    expect(menu.getByText("380,50 ₽")).toBeVisible();
+    click("2 Остатки");
+    fireEvent.change(screen.getByLabelText("Мята: осталось"), { target: { value: "24,9" } });
+    app.unmount();
+    await boot();
+    showMenu();
+    expect(menuRow()).toHaveAccessibleDescription("Хватит на 3 чаши");
+    expect(JSON.parse(localStorage.getItem(KEY)).menuRecipes).toEqual(menuRecipes);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("из меню ведёт к замеру нужного бренда, даже если на полке есть другие ошибки", async () => {
+    const key = brand => 'flavor:["Мята","' + brand + '"]';
+    const south = key("Юг"), north = key("Север");
+    const arrivals = Array.from({ length: 51 }, (_, i) => ({ id: String(i), name: "Аромат " + i, grams: "10", price: "100" }));
+    seed({ arrivals, menuRecipes: [{ ...menuRecipes[0], parts: [{ key: south, label: "Юг · Мята", grams: "12" }] }],
+      inv: { [north]: { start: "80", end: "40" }, [south]: { start: "50" }, Абрикос: { start: "1", end: "2" } },
+      prices: { [south]: "7", [north]: "10" } });
+    await boot();
+    click("2 Остатки");
+    fireEvent.change(screen.getByLabelText("Найти аромат или бренд"), { target: { value: "Аромат 5" } });
+    for (const [status, value] of [["Нет замера", "60"], ["Ошибка замера", "24"]]) {
+      click("3 Расчёт");
+      showMenu();
+      expect(menuRow()).toHaveAccessibleDescription(status);
+      fireEvent.click(menuRow());
+      click("К замеру ингредиента");
+      const field = screen.getByLabelText("Мята · Юг: осталось");
+      expect(field).toHaveFocus();
+      fireEvent.change(field, { target: { value } });
+    }
+    click("3 Расчёт");
+    showMenu();
+    expect(menuRow()).toHaveAccessibleDescription("Хватит на 2 чаши");
+    expect(JSON.parse(localStorage.getItem(KEY)).inv[north].end).toBe("40");
+  });
+
+  it("направляет к ошибке в начальном весе без требования заново ввести известную цену", async () => {
+    seed({ menuRecipes, mixQuote: parts, inv: { Лайм: { start: "100", end: "60" }, Мята: { start: "20", end: "0" } },
+      prices: { Лайм: "6", Мята: "10" } });
+    await boot();
+    click("2 Остатки");
+    fireEvent.change(screen.getByLabelText("Мята: было"), { target: { value: "1,2,3" } });
+    click("3 Расчёт");
+    showMenu();
+    expect(menuRow()).not.toHaveTextContent("Цена нужна");
+    fireEvent.click(menuRow());
+    expect(screen.queryByText("Нужна цена остатка")).toBeNull();
+    click("Себестоимость микса");
+    const mix = within(screen.getByRole("region", { name: "Себестоимость микса" }));
+    expect(mix.queryByText("Уточнить цены остатков")).toBeNull();
+    expect(mix.getByText("Проверьте вес на начало")).toBeVisible();
+    fireEvent.click(mix.getByRole("button", { name: "К замеру ингредиента" }));
+    expect(screen.getByLabelText("Мята: было")).toHaveFocus();
+    expect(JSON.parse(localStorage.getItem(KEY)).prices.Мята).toBe("10");
+  });
+
+  it("находит нехватку и пропущенный замер за первой страницей меню без изменения рецептов", async () => {
+    const regular = Array.from({ length: 21 }, (_, i) => ({ id: "p" + i, name: "Чаша " + i,
+      price: "500", parts: [parts[0]] }));
+    const rows = [...regular, menuRecipes[0], { id: "ice", name: "Лёд", price: "600",
+      parts: [{ key: "Личи", label: "Личи", grams: "10" }] }];
+    seed({ menuRecipes: rows, inv: { Лайм: { start: "100", end: "60" }, Мята: { start: "50", end: "0" },
+      Личи: { start: "30" } }, prices: { Лайм: "6", Мята: "10", Личи: "0" } });
+    await boot();
+    click("Меню чаш · 23");
+    expect(screen.queryByText("Сад")).toBeNull();
+    click("Проверить запас · 2");
+    expect(menuRow()).toHaveAccessibleDescription("Не хватит на чашу");
+    expect(screen.getByText("Нет замера")).toBeVisible();
+    expect(screen.queryByText("Чаша 0")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Найти чашу"), { target: { value: "Лед" } });
+    expect(screen.getByText("Лёд")).toBeVisible();
+    expect(screen.queryByText("Сад")).toBeNull();
+    click("Все рецепты · 23");
+    expect(screen.getByText("Чаша 0")).toBeVisible();
+    expect(screen.getByLabelText("Найти чашу")).toHaveValue("");
+    expect(JSON.parse(localStorage.getItem(KEY)).menuRecipes).toEqual(rows);
+  });
+
+  it("обновляет запас при правке граммов в миксе без списаний и не обещает выход незаконченного состава", async () => {
+    const inv = { Лайм: { start: "100", end: "60" }, Мята: { start: "100", end: "24,9" } };
+    seed({ inv, mixQuote: parts, prices: { Лайм: "6", Мята: "10" } });
+    await boot();
+    click("Себестоимость микса");
+    const mix = within(screen.getByRole("region", { name: "Себестоимость микса" }));
+    expect(mix.getByText("Хватит на 3 чаши")).toBeVisible();
+    const field = fieldByLabel("Мята");
+    fireEvent.change(field, { target: { value: "25" } });
+    expect(mix.getByText("Не хватит на чашу")).toBeVisible();
+    expect(mix.getByText(/не хватает 0,1 г/)).toBeVisible();
+    fireEvent.change(field, { target: { value: "" } });
+    expect(mix.queryByText(/хватит на/i)).toBeNull();
+    expect(JSON.parse(localStorage.getItem(KEY)).inv).toEqual(inv);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 it("принимает скопированные граммы из Миксолога после сверки с полкой", async () => {
   seed({ arrivals: [
     { id: "a1", name: "Груша", brand: "Юг", grams: "200", price: "4000" },

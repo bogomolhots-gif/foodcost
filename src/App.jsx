@@ -752,16 +752,59 @@ function MenuFields({ initial = {}, usedNames, onSave, onClose, submit }) {
   </form>;
 }
 
-function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove }) {
+function recipeIssue(line) {
+  if (line.missing) return "Позиции нет на полке";
+  if (line.invalidStart) return "Проверьте вес на начало";
+  if (line.price === null) return "Нужна цена остатка";
+}
+
+function menuAmount(row, invalidCost) {
+  if (invalidCost) return "Проверьте расчёт";
+  if (row.cost !== null) return `${f(row.cost, 2)} ₽`;
+  return row.lines.some(line => line.missing || line.invalidStart) ? "—" : "Цена нужна";
+}
+
+function capacityLabel({ issue, count }) {
+  if (issue === "missing") return "Нет на полке";
+  if (issue === "invalid") return "Ошибка замера";
+  if (issue === "unmeasured") return "Нет замера";
+  return count ? "Хватит на " + bowlCount(count) : "Не хватит на чашу";
+}
+
+const capacityTone = stock => stock.issue === "unmeasured" ? "pending-stock" : stock.count ? "ok" : "warn";
+
+function RecipeStock({ capacity, onMeasure }) {
+  if (!capacity) return null;
+  const { label, issue, stockG, grams, count, key } = capacity;
+  const format = value => value > 0 && value < 0.01 ? "<0,01" : value.toLocaleString("ru-RU", { maximumFractionDigits: 8 });
+  const details = issue === "missing" ? "добавьте аромат в приход"
+    : issue === "invalid" ? "проверьте вес на полке"
+    : issue === "unmeasured" ? "укажите, сколько осталось"
+    : `по замеру ${format(stockG)} г, ` + (count ? `${format(grams)} г на чашу` : `не хватает ${format(grams - stockG)} г`);
+  return <>
+    <div className="row recipe-stock" role="status">
+      <span className="lb"><strong className={capacityTone(capacity)}>{capacityLabel(capacity)}</strong>
+        <small>{label} · {details}</small></span>
+    </div>
+    {onMeasure && (issue === "unmeasured" || issue === "invalid") &&
+      <Tap onClick={() => onMeasure(key)}>К замеру ингредиента</Tap>}
+  </>;
+}
+
+function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onMeasure }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(SUMMARY_PAGE_SIZE);
+  const [reviewOnly, setReviewOnly] = useState(false);
   const priced = useMemo(() => open ? computeMenuRecipes(entries, shelf, cost) : [], [entries, shelf, cost, open]);
+  const review = useMemo(() => priced.length > SUMMARY_PAGE_SIZE ? priced.filter(row => !row.capacity?.count) : [], [priced]);
+  const canFilter = review.length > 0 && review.length < priced.length;
+  const choices = canFilter && reviewOnly ? review : priced;
   const chosen = priced.find(row => row.id === selected);
   const search = menuNameKey(query);
-  const matching = search ? priced.filter(row => menuNameKey(row.name).includes(search)) : priced;
+  const matching = search ? choices.filter(row => menuNameKey(row.name).includes(search)) : choices;
   const select = id => { setSelected(id); setEditing(false); };
   return <Section id={guideTargets.menu.id} label="Меню чаш">
     <Tap onClick={() => { setOpen(value => !value); select(null); }}>
@@ -769,10 +812,10 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove }) {
     </Tap>
     {open && (chosen ? <>
       <div className="row recipe-menu-title"><strong>{chosen.name}</strong></div>
-      {chosen.lines.map(line => <Stat key={line.key} label={line.label} value={`${weight(line.weight)} г`}
-        note={line.missing ? "Позиции нет на полке" : line.price === null ? "Нужна цена остатка" : undefined} />)}
+      {chosen.lines.map(line => <Stat key={line.key} label={line.label} value={`${weight(line.weight)} г`} note={recipeIssue(line)} />)}
+      <RecipeStock capacity={chosen.capacity} onMeasure={!editing && onMeasure} />
       <Stat label="Себестоимость чаши" note="Табак, уголь, чаши и расходники" strong
-        value={invalidCost ? "Проверьте расчёт" : chosen.cost === null ? "Цена нужна" : `${f(chosen.cost, 2)} ₽`} />
+        value={menuAmount(chosen, invalidCost)} />
       {chosen.menuPrice !== null && <Stat label="Цена продажи" value={`${f(chosen.menuPrice, 2)} ₽`} />}
       {!invalidCost && chosen.remaining !== null && <Stat label="Остаётся после себестоимости" value={`${f(chosen.remaining, 2)} ₽`}
         tone={chosen.remaining < 0 ? "warn" : undefined} />}
@@ -785,12 +828,21 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove }) {
       <Tap tone="red" onClick={() => onRemove(chosen)}>Убрать из меню</Tap>
       <Tap tone="sub" onClick={() => select(null)}>Вернуться к списку чаш</Tap>
     </> : <>
-      {entries.length > SUMMARY_PAGE_SIZE && <Text label="Найти чашу" value={query} placeholder="Название"
+      <div className="row"><small>{canFilter && reviewOnly ? "Здесь только рецепты, для которых нужно проверить запас."
+        : "Запас табака по замерам. Каждый рецепт рассчитан отдельно."}</small></div>
+      {canFilter && <Tap onClick={() => { setReviewOnly(!reviewOnly); setQuery(""); setLimit(SUMMARY_PAGE_SIZE); }}>
+        {reviewOnly ? `Все рецепты · ${priced.length}` : `Проверить запас · ${review.length}`}
+      </Tap>}
+      {(entries.length > SUMMARY_PAGE_SIZE || query) && <Text label="Найти чашу" value={query} placeholder="Название"
         onChange={value => { setQuery(value); setLimit(SUMMARY_PAGE_SIZE); }} />}
       {matching.slice(0, limit).map(row => <button type="button" key={row.id} className="row tap quote-choice"
-        aria-label={`Открыть чашу ${row.name}`} onClick={() => select(row.id)}>
-        <span className="lb two"><strong>{row.name}</strong><small>{weight(row.grams)} г</small></span>
-        <span className="out">{invalidCost ? "Проверьте расчёт" : row.cost === null ? "Цена нужна" : `${f(row.cost, 2)} ₽`}</span>
+        aria-label={`Открыть чашу ${row.name}`} aria-describedby={row.capacity ? `menu-stock-${row.id}` : undefined}
+        onClick={() => select(row.id)}>
+        <span className="lb"><strong>{row.name}</strong><small>{weight(row.grams)} г</small>
+          {row.capacity && <small id={`menu-stock-${row.id}`} className={capacityTone(row.capacity)}>
+            {capacityLabel(row.capacity)}
+          </small>}</span>
+        <span className="out">{menuAmount(row, invalidCost)}</span>
       </button>)}
       {!matching.length && <div className="empty">С таким названием чаш нет</div>}
       {matching.length > limit && <Tap onClick={() => setLimit(current => current + SUMMARY_PAGE_SIZE)}>
@@ -800,7 +852,7 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove }) {
   </Section>;
 }
 
-function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost }) {
+function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure }) {
   const [expanded, setExpanded] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -844,7 +896,7 @@ function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onF
     <Section id={guideTargets.mix.id} title="Себестоимость микса">
       {quote.lines.map(line => (
         <div className="quote-ingredient" key={line.key}>
-          <Field label={line.label} hint={line.missing ? "Позиции нет на полке" : line.price === null ? "Укажите цену остатка" : `${f(line.price, 2)} ₽/г`}
+          <Field label={line.label} hint={recipeIssue(line) ?? `${f(line.price, 2)} ₽/г`}
             unit="г" value={line.grams} placeholder="0"
             onChange={grams => onChange(draft.map(part => part.key === line.key ? { ...part, grams } : part))} />
           <button type="button" className="del quote-remove" aria-label={`Убрать ${line.label} из микса`}
@@ -893,7 +945,9 @@ function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onF
         }}>{draft.length ? "Заменить состав" : "Перенести состав"}</Tap>
         <Tap tone="sub" onClick={closePaste}>Отменить вставку</Tap>
       </>}
-      {quote.lines.some(line => line.price === null && !line.missing) && <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
+      {!pasteOpen && <RecipeStock capacity={quote.capacity} onMeasure={!addingToMenu && onMeasure} />}
+      {quote.lines.some(line => line.price === null && !line.missing && !line.invalidStart) &&
+        <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
       {invalidCost && draft.length > 0 ? <div className="empty" role="status">Исправьте параметры расчёта, чтобы увидеть стоимость микса.</div>
       : quote.total !== null ? <>
         <Stat label={`Табак · ${weight(quote.grams)} г`} value={`${money(quote.tobacco, 1)} ₽`} />
@@ -901,7 +955,9 @@ function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onF
         <Stat label="Один такой кальян" value={`${money(quote.total, 1)} ₽`} strong />
         {quote.foodCost !== null && <Stat label={`Food cost при цене ${money(cost.price)} ₽`} value={`${f(quote.foodCost, 1)} %`} />}
         {quote.targetPrice !== null && <Stat label={`Цена в меню при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(quote.targetPrice)} ₽`} />}
-      </> : quote.lines.length > 0 && <div className="empty" role="status">Для расчёта укажите вес и цену каждого аромата.</div>}
+      </> : quote.lines.length > 0 && <div className="empty" role="status">
+        {quote.lines.some(line => line.missing || line.invalidStart) ? "Для расчёта проверьте остатки на полке."
+          : "Для расчёта укажите вес и цену каждого аромата."}</div>}
       {quote.lines.length > 0 && quote.lines.every(line => line.weight > 0) && (addingToMenu ?
         <MenuFields initial={{ price: cost.price > 0 ? String(cost.price) : "" }} submit="Сохранить чашу"
           usedNames={new Set(menu.map(row => menuNameKey(row.name)))} onClose={() => setAddingToMenu(false)}
@@ -1747,6 +1803,7 @@ function FoodCostStation({ tg, current }) {
   }, [inventoryOrder, query]);
   const firstProblem = shelf.hasNegative && shelf.rows.find(row => row.invalidCount);
   const reviewTarget = firstProblem || (shelf.unmeasuredCount ? inventoryOrder.find(row => row.needsMeasurement) : null);
+  const focusKey = guideTarget?.ingredient ?? reviewTarget?.key;
   const reviewPeriod = () => {
     setGuideTarget({ id: "food-period" });
     setTab("inv");
@@ -1761,6 +1818,8 @@ function FoodCostStation({ tg, current }) {
     setTab("inv");
   };
   const reviewInventory = () => focusInventory(reviewTarget, { id: "food-inventory-problem" });
+  const measureIngredient = key => focusInventory(shelf.rows.find(row => row.key === key),
+    { id: "food-inventory-problem", block: "center", ingredient: key });
   const reviewPrice = () => {
     if (firstProblem) return reviewInventory();
     const row = shelf.rows.find(item => item.missingOpeningPrice && !item.hasPrice)
@@ -2893,11 +2952,11 @@ function FoodCostStation({ tg, current }) {
                       </span>
                       <span className="pair">
                         <input className="num box" inputMode="decimal" placeholder="0" aria-label={`${r.label}: было`}
-                          id={r === firstProblem && r.invalidStart ? "food-inventory-problem" : undefined}
+                          id={r.key === focusKey && r.invalidStart ? "food-inventory-problem" : undefined}
                           aria-invalid={r.invalidStart || undefined} value={r.startValue}
                           onChange={(e) => updateInventory(r, { start: e.target.value })} />
                         <input className="num box" inputMode="decimal" placeholder="—" aria-label={`${r.label}: осталось`}
-                          id={r === reviewTarget && !r.invalidStart ? "food-inventory-problem" : undefined}
+                          id={r.key === focusKey && !r.invalidStart ? "food-inventory-problem" : undefined}
                           aria-invalid={r.invalidEnd || undefined} value={r.endValue}
                           onChange={(e) => updateInventory(r, { end: e.target.value })} />
                       </span>
@@ -3092,10 +3151,10 @@ function FoodCostStation({ tg, current }) {
             <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
               priceMix={priceMix} onFinish={commitCostEdit}
               onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
-              model={mixModel} invalidCost={needsCostFix}
+              model={mixModel} invalidCost={needsCostFix} onMeasure={measureIngredient}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
             {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
-              onChange={saveMenuRecipe} onRemove={removeMenuRecipe} />}
+              onChange={saveMenuRecipe} onRemove={removeMenuRecipe} onMeasure={measureIngredient} />}
 
             <CoalSection key={`coal-${d.venueId}`} d={d} cost={c} set={set} updateCost={updateCost} />
 
@@ -3698,7 +3757,10 @@ const CSS = `
   border:0; border-radius:10px; background:var(--fill); resize:vertical; }
 .quote-choice { justify-content:space-between; overflow-wrap:anywhere; }
 .quote-choice > span:not(.lb) { flex:none; }
-.recipe-menu-title, .quote-choice .lb { overflow-wrap:anywhere; }
+.recipe-menu-title, .quote-choice .lb, .recipe-stock .lb { overflow-wrap:anywhere; }
+.recipe-stock { background:var(--fill); }
+.recipe-stock .pending-stock, .lb > small.pending-stock { color:var(--mid-text); }
+.quote-choice .lb > small.ok { color:var(--ok-text); }
 .empty { padding:20px 16px; text-align:center; font-size:15px; color:var(--sec); line-height:1.5; }
 
 .bar { display:block; padding:11px 16px; }

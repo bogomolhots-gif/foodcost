@@ -439,6 +439,35 @@ export function computeMixQuote(parts, shelf, cost) {
   return priceRecipe(parts, new Map(shelf.rows.map(item => [item.key, item])), cost);
 }
 
+// Yield is per recipe, without reserving stock. A known purchase price
+// doesn't tell us how much is left. Only use actual, valid counts.
+function recipeCapacity(lines, products) {
+  const needs = new Map();
+  for (const { key, label, weight } of lines) {
+    if (!(weight > 0)) return null;
+    const same = needs.get(key);
+    if (same) same.grams = addAmount(same.grams, weight);
+    else needs.set(key, { key, label, grams: weight });
+  }
+  let issue = null, limiting = null;
+  for (const item of needs.values()) {
+    const row = products.get(item.key);
+    if (!row) return { ...item, issue: "missing", count: null };
+    if (row.invalidCount || !row.counted) {
+      if (!issue || row.invalidCount) {
+        issue = { ...item, issue: row.invalidCount ? "invalid" : "unmeasured", count: null };
+      }
+      continue;
+    }
+    // Correct only floating point noise at a whole serving (24.9 / 8.3).
+    const ratio = row.stockNow / item.grams;
+    const count = Math.floor(ratio + Math.min(1e-7, Number.EPSILON * ratio * 2));
+    if (!Number.isSafeInteger(count) || count < 0) return null;
+    if (!limiting || count < limiting.count) limiting = { ...item, count, stockG: row.stockNow };
+  }
+  return issue ?? limiting;
+}
+
 export function priceRecipe(parts, products, cost) {
   const lines = parts.map((part) => {
     const product = products.get(part.key);
@@ -446,7 +475,8 @@ export function priceRecipe(parts, products, cost) {
     const price = product?.hasPrice && !product.missingOpeningPrice && !product.invalidStart && product.startG >= 0 &&
       Number.isFinite(product.perG) && product.perG >= 0 ? product.perG : null;
     const label = product ? (product.brand ? `${product.brand} · ${product.name}` : product.name) : part.label;
-    return { ...part, label, weight, price, missing: !product, subtotal: price !== null && weight > 0 ? weight * price : null };
+    return { ...part, label, weight, price, missing: !product, invalidStart: !!product?.invalidStart,
+      subtotal: price !== null && weight > 0 ? weight * price : null };
   });
   const grams = lines.reduce((sum, line) => addAmount(sum, line.weight ?? 0), 0);
   const extras = cost.coal + cost.bowls + cost.supplies;
@@ -454,7 +484,8 @@ export function priceRecipe(parts, products, cost) {
     [cost.coal, cost.bowls, cost.supplies].every(value => Number.isFinite(value) && value >= 0);
   const tobacco = complete ? lines.reduce((sum, line) => sum + line.subtotal, 0) : null;
   const total = tobacco === null ? null : tobacco + extras;
-  return { lines, grams, tobacco, extras, total, targetPrice: menuPriceFor(total, cost.targetFoodCost),
+  return { lines, grams, tobacco, extras, total, capacity: recipeCapacity(lines, products),
+    targetPrice: menuPriceFor(total, cost.targetFoodCost),
     foodCost: total !== null && cost.price > 0 ? (total / cost.price) * 100 : null };
 }
 
