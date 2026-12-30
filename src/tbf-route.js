@@ -14,6 +14,18 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
   let recovering = false;
   const other = origin => origin === primary ? RESERVE_ORIGIN : primary;
 
+  // One production route per WebView. Drop the cached address on disconnect
+  // before any earlier online handler can send a save on the new network.
+  // Some WebViews only report the return. Neither event starts a request,
+  // cancels an in-flight write or replays a login.
+  function forgetConnection() {
+    if (!chosen) return;
+    preferred = chosen === RESERVE_ORIGIN ? RESERVE_ORIGIN : primary;
+    chosen = "";
+  }
+  globalThis.window?.addEventListener?.("offline", forgetConnection, true);
+  globalThis.window?.addEventListener?.("online", forgetConnection, true);
+
   function choose() {
     if (chosen) return chosen;
     if (pending) return pending;

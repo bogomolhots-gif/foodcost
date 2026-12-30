@@ -94,3 +94,38 @@ it("never resends the old catalog signature after an account switch during recov
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([main + "/health", main + "/food/" + query, backup + "/health"]);
   expect(fetch.mock.calls[2][1].headers).toBeUndefined();
 });
+
+it("shares an anonymous route check across a write and a read after switching networks", async () => {
+  const events=new EventTarget();
+  let active=main;
+  const calls=[];
+  vi.resetModules();
+  vi.stubEnv("VITE_TBF_API_ORIGIN",main);
+  vi.stubGlobal("window",Object.assign(events,{Telegram:{WebApp:{initData:signed}}}));
+  vi.stubGlobal("fetch",async (url,opts)=>{
+    const {origin,pathname}=new URL(url);
+    calls.push([origin,pathname,opts.method,opts.headers?.['X-Telegram-Init-Data']]);
+    if (origin!==active) throw new TypeError('old connection');
+    return pathname==='/health'?healthy():Response.json({ok:true});
+  });
+  let action;
+  events.addEventListener('online',()=>{action ??= send(signed,path,"POST",{interested:true});});
+  const {requestFoodApi:send}=await import("./food-api.js");
+  await send(signed,'boot');
+  events.dispatchEvent(new Event('focus'));
+  await send(signed,'ready');
+  events.dispatchEvent(new Event('offline'));
+  expect(calls).toHaveLength(3);
+  active=backup;
+  events.dispatchEvent(new Event('online'));
+  events.dispatchEvent(new Event('online'));
+  await Promise.all([action,send(signed,'read')]);
+  await send(signed,'done');
+  expect(calls.slice(0,5)).toEqual([
+    [main,'/health','GET',undefined], [main,'/food/boot','GET',signed], [main,'/food/ready','GET',signed],
+    [main,'/health','GET',undefined], [backup,'/health','GET',undefined],
+  ]);
+  expect(calls.slice(5)).toHaveLength(3);
+  expect(calls.slice(5).every(row=>row[0]===backup && row[3]===signed)).toBe(true);
+  expect(calls.filter(row=>row[2]==='POST')).toEqual([[backup,'/food/'+path,'POST',signed]]);
+});
