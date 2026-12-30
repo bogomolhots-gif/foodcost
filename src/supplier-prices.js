@@ -1,4 +1,4 @@
-import { nonnegativeDecimal, r2, receiptFlavor, validPurchaseDate } from './calc.js';
+import { addAmount, nonnegativeDecimal, r2, receiptFlavor, validPurchaseDate, wholePackGrams } from './calc.js';
 import { invoiceCsvText } from './invoice.js';
 
 export const supplierName = value => String(value ?? '').trim().replace(/\s+/gu, ' ').slice(0, 80);
@@ -11,9 +11,7 @@ export function dateForPurchaseForm(date = new Date()) {
 
 function priceRow(flavor, supplier, date, grams, rubles, packG) {
   if (!supplier || !validPurchaseDate(date) || !(grams > 0) || !(rubles > 0)) return null;
-  const quantity = packG ? grams / packG : 0;
-  const wholePack = quantity >= 1 && Math.abs(quantity - Math.round(quantity)) < 1e-6;
-  return { ...flavor, supplier, date, grams, rubles, packG: wholePack ? packG : null };
+  return { ...flavor, supplier, date, grams, rubles, packG: wholePackGrams(grams, packG) };
 }
 
 const priceKey = ({ key, supplier, packG }) => JSON.stringify([key, supplier.toLocaleLowerCase('ru'), packG]);
@@ -29,8 +27,8 @@ export function collectSupplierPrices(saved, arrivals, invoices) {
     const transaction = JSON.stringify([row.invoiceId ?? row.id, priceKey(candidate)]);
     const earlier = current.get(transaction);
     if (earlier) {
-      earlier.grams += candidate.grams;
-      earlier.rubles += candidate.rubles;
+      earlier.grams = addAmount(earlier.grams, candidate.grams);
+      earlier.rubles = addAmount(earlier.rubles, candidate.rubles);
     } else current.set(transaction, candidate);
   }
   const latest = new Map();

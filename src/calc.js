@@ -30,7 +30,7 @@ export function r2(x) {
 
 // Receipts are entered in hundredths. A long series of deliveries should
 // still equal the count entered by hand. Preserve finer imported quantities.
-function addAmount(a, b) {
+export function addAmount(a, b) {
   const sum = a + b;
   const nearest = Math.round(sum * 100) / 100;
   const noise = Number.EPSILON * (Math.abs(a) + Math.abs(b)) * 2;
@@ -68,6 +68,33 @@ export function validPurchaseDate(date) {
 function newestPurchase(current, comparison) {
   if (!current || (current.date && comparison?.date && comparison.date > current.date)) return comparison;
   return current;
+}
+
+// A corrected receipt can keep its original pack size even when the new
+// weight no longer corresponds to whole packs. Quote such a row by weight.
+export function wholePackGrams(grams, packG) {
+  const quantity = packG ? grams / packG : 0;
+  return quantity >= 1 && Math.abs(quantity - Math.round(quantity)) < 1e-6 ? packG : null;
+}
+
+function purchaseForOrder(current, next) {
+  // Only repeated lines for the same flavor, invoice and pack form one quote.
+  if (!next.invoiceId || current?.invoiceId !== next.invoiceId || current.packG !== next.packG ||
+      current.date !== next.date || current.supplier !== next.supplier) {
+    return newestPurchase(current, next);
+  }
+  // Restored backups may contain free samples. Keep their stock, but use
+  // paid rows for the supplier quote whenever there are any.
+  if (!next.rubles) return current;
+  if (!current.rubles) return next;
+  return { ...current, combined: true, packMismatch: current.packMismatch || next.packMismatch,
+    grams: addAmount(current.grams, next.grams), rubles: addAmount(current.rubles, next.rubles) };
+}
+
+function purchaseTerms(purchase) {
+  if (!purchase) return null;
+  const { grams, rubles, packG, date, supplier } = purchase;
+  return { pricePerG: rubles / grams, packG, ...(date && { date }), ...(supplier && { supplier }) };
 }
 
 function menuPriceFor(total, percent) {
@@ -118,8 +145,10 @@ export function computeShelf(d) {
       const enteredDate = source.purchaseDate || String(source.importedAt ?? "").slice(0, 10);
       const date = validPurchaseDate(enteredDate) ? enteredDate : null;
       const supplier = typeof source.supplier === "string" ? source.supplier : "";
-      cur.latest = newestPurchase(cur.latest, { pricePerG: rubles / grams, packG: nonnegativeDecimal(a.packG) || null,
-        ...(date && { date }), ...(supplier && { supplier }) });
+      const declaredPack = nonnegativeDecimal(a.packG);
+      const packG = wholePackGrams(grams, declaredPack);
+      const packMismatch = !!declaredPack && !packG;
+      cur.purchase = purchaseForOrder(cur.purchase, { invoiceId: a.invoiceId, grams, rubles, packG, packMismatch, date, supplier });
     }
     groups.set(key, cur);
     const matches = arrivalsByName.get(name) ?? new Set();
@@ -177,7 +206,8 @@ export function computeShelf(d) {
       ...(validPurchaseDate(previousTerms.date) && { date: previousTerms.date }),
       ...(typeof previousTerms.supplier === "string" && previousTerms.supplier && { supplier: previousTerms.supplier }),
     };
-    const latest = newestPurchase(a.latest, carried);
+    const latest = newestPurchase(purchaseTerms(a.purchase), carried);
+    const source = latest === carried ? null : a.purchase;
     const toOrder = purchaseDays === null ? null : Math.max(addAmount(perDay * purchaseDays, -stockNow), 0);
     const orderPacks = d.purchaseMode === "packs" && latest?.packG && toOrder >= 0.01
       ? Math.ceil(r2(toOrder) / latest.packG - 1e-10) : null;
@@ -199,6 +229,8 @@ export function computeShelf(d) {
       perDay,
       daysLeft: perDay > 0 ? stockNow / perDay : null,
       toOrder, orderG, orderPacks, latest,
+      priceBasis: source?.combined ? { grams: source.grams, rubles: source.rubles } : null,
+      packMismatch: !!source?.packMismatch,
       orderRub: Number.isFinite(orderValue) ? r2(orderValue) : null,
     };
   });

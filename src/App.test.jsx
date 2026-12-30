@@ -2403,6 +2403,61 @@ describe("дробные суммы в примере и на станции", (
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("сверяет бюджет повторных строк накладной с ценой поставщика и CSV после правки", async () => {
+    seed();
+    const app = await boot();
+    click("1 Приход");
+    const text = "Товар;Фасовка, кг;Количество;Сумма со скидкой\nЛайм;0,0625;3;539,98\nЛайм;0,0625;1;199,99";
+    const file = new File([text], "Север.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(app.container, ".xlsx,.xls,.csv", file);
+    fireEvent.click(await screen.findByText("Показать, что получилось"));
+    const preview = within(document.getElementById("food-invoice-preview"));
+    fireEvent.change(preview.getByLabelText("Поставщик"), { target: { value: "Север" } });
+    click("Добавить всё в приход");
+    expect(shown("Всего закуплено")).toBe("250 г · 739,97 ₽");
+    const check = (amount, total) => {
+      expect(document.querySelector(".supplier-offer")).toHaveTextContent("2 пач. · 125 г за " + amount + " ₽");
+      expect.soft(shown("Ориентир бюджета")).toBe(amount + " ₽");
+      expect.soft(csv("Скачать закупку CSV")).toContain(";125;125;2;62,5;" + amount + ";Север;");
+      expect.soft(screen.queryByText("По накладной 250 г за " + total + " ₽")).toBeVisible();
+    };
+    click("2 Остатки");
+    change("Лайм: осталось", "62,5");
+    change("Формат заказа", "packs");
+    check("369,99", "739,97");
+    click("1 Приход");
+    fireEvent.click(screen.getAllByRole("button", { name: "Исправить поставку Лайм" })[1]);
+    change("Сумма поставки", "149,99");
+    click("Сохранить поставку");
+    expect(shown("Всего закуплено")).toBe("250 г · 689,97 ₽");
+    app.unmount();
+    const { container } = await boot();
+    click("2 Остатки");
+    check("344,99", "689,97");
+    click("4 Отчёт");
+    const report = container.querySelector("textarea.ta").value;
+    expect(report).toContain("Реализация: 187,5 г / 517,48 ₽");
+    expect(report).toContain("Остаток полки: 62,5 г / 172,49 ₽");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("объясняет заказ в граммах, если вес после правки не кратен пачке", async () => {
+    seed({ purchaseMode: "packs", arrivals: [{ id: "x", name: "Лайм", packG: "100", grams: "200", price: "1750" }],
+      inv: { Лайм: { end: "50" } } });
+    await boot();
+    click("1 Приход");
+    click("Исправить поставку Лайм");
+    change("Вес поставки", "175");
+    click("Сохранить поставку");
+    click("2 Остатки");
+    expect(screen.getByText("Вес поставки не кратен пачке. Заказ в граммах.")).toBeVisible();
+    expect(screen.getByText("заказать 75 г")).toBeVisible();
+    expect(shown("Ориентир бюджета")).toBe("750 ₽");
+    expect(csv("Скачать закупку CSV")).toContain(";75;75;;;750;");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("показывает стоимость расхода в копейках в остатках, отчёте и таблице", async () => {
     seed({ days: "1", purchaseDays: "1", arrivals: [{ id: "a", name: "Лайм", grams: "20", price: "100,20" }],
       inv: { Лайм: { end: "6,5" } } });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { receiptFlavor } from './calc.js';
+import { computeShelf, receiptFlavor } from './calc.js';
 import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierOrderEstimate } from './supplier-prices.js';
 
 const receipt = (patch) => ({ id: 'one', name: 'Mint', brand: 'B1', grams: '200', price: '2000', packG: '100', ...patch });
@@ -45,6 +45,70 @@ describe('цены поставщиков', () => {
 
   it('использует календарную дату устройства', () => {
     expect(dateForPurchaseForm(new Date(2026, 10, 29, 0, 10))).toBe('2026-11-29');
+  });
+
+  it('считает цену по всем строкам той же фасовки в свежей накладной, независимо от их порядка', () => {
+    const invoices = ['new', 'other'].map(id => ({ id, supplier: 'Север', purchaseDate: '2026-11-25' }));
+    const key = receiptFlavor(receipt()).key;
+    const first = receipt({ invoiceId: 'new', grams: '100', price: '800' });
+    const second = receipt({ id: 'two', invoiceId: 'new', grams: '200', price: '1900' });
+    for (const [a, b] of [[first, second], [second, first]]) {
+      const arrivals = [
+        receipt({ id: 'older', purchaseDate: '2026-11-22', price: '750' }),
+        a,
+        receipt({ id: 'same-day', invoiceId: 'other', price: '4000' }),
+        receipt({ id: 'other-brand', invoiceId: 'new', brand: 'B2', price: '2200' }),
+        receipt({ id: 'other-pack', invoiceId: 'new', packG: '50', price: '500' }),
+        receipt({ id: 'partial', invoiceId: 'new', grams: '175', price: '1750' }),
+        b,
+      ];
+      const d = { invoices, arrivals, days: '30', inv: { [key]: { end: '450' } } };
+      const shelf = computeShelf(d);
+      const row = shelf.rows.find(item => item.key === key);
+      expect(row).toMatchObject({ inG: 1075, inRub: 9700, orderG: 175, orderRub: 1575 });
+      expect(row.latest).toEqual({ pricePerG: 9, packG: 100, date: '2026-11-25', supplier: 'Север' });
+      const packed = computeShelf({ ...d, purchaseMode: 'packs' });
+      const offer = collectSupplierPrices([], arrivals, invoices).find(o => o.key === key && o.packG === 100);
+      const expected = supplierOrderEstimate(offer, row.toOrder);
+      expect(packed.purchaseRub).toBe(expected.rubles);
+      expect(packed.purchaseRub).toBe(1800);
+    }
+  });
+
+  it('сохраняет приоритет отдельного ручного прихода и не угадывает фасовку при исправлении веса', () => {
+    const d = { days: '30', purchaseMode: 'packs', inv: { Mint: { end: '50' } } };
+    const separate = [receipt({ price: '1800' }), receipt({ id: 'two', price: '300' })];
+    expect(computeShelf({ ...d, arrivals: separate }).purchaseRub).toBe(2700);
+    const edited = receipt({ invoiceId: 'invoice', grams: '175', price: '1750' });
+    const row = computeShelf({ ...d, arrivals: [edited] }).rows[0];
+    expect(row).toMatchObject({ latest: { packG: null }, orderPacks: null, orderG: 75, orderRub: 750 });
+    expect(edited.packG).toBe('100');
+  });
+
+  it('сводит длинную накладную до копейки перед расчётом цены за половину партии', () => {
+    const arrivals = Array.from({ length: 18 }, (_, i) => receipt({ id: String(i), invoiceId: 'batch',
+      grams: '62,5', packG: '62,5', price: i === 0 ? '199,98' : '199,97' }));
+    const invoices = [{ id: 'batch', supplier: 'Север', purchaseDate: '2026-11-25' }];
+    const [offer] = collectSupplierPrices([], arrivals, invoices);
+    const shelf = computeShelf({ arrivals, invoices, days: '30', purchaseMode: 'packs', inv: { Mint: { end: '281,25' } } });
+    expect(offer.rubles).toBe(3599.47);
+    expect(supplierOrderEstimate(offer, 562.5).rubles).toBe(1799.74);
+    expect(shelf).toMatchObject({ inRub: 3599.47, purchaseRub: 1799.74 });
+  });
+
+  it('учитывает бесплатный образец в остатках, но сохраняет цену оплаченных пачек для заказа', () => {
+    const invoices = [{ id: 'batch', supplier: 'Север', purchaseDate: '2026-11-25' }];
+    const sample = receipt({ invoiceId: 'batch', grams: '100', price: '0' });
+    const paid = receipt({ id: 'two', invoiceId: 'batch', price: '1800' });
+    const station = { invoices, days: '30', purchaseMode: 'packs', inv: { Mint: { end: '0' } } };
+    for (const arrivals of [[sample, paid], [paid, sample]]) {
+      const shelf = computeShelf({ ...station, arrivals });
+      const [offer] = collectSupplierPrices([], arrivals, invoices);
+      expect(shelf).toMatchObject({ inG: 300, inRub: 1800, avgStock: 6, purchaseRub: 2700 });
+      expect(shelf.purchaseRub).toBe(supplierOrderEstimate(offer, 300).rubles);
+    }
+    expect(computeShelf({ ...station, arrivals: [sample] })).toMatchObject({ inG: 100, purchaseRub: 0 });
+    expect(collectSupplierPrices([], [sample], invoices)).toEqual([]);
   });
 });
 

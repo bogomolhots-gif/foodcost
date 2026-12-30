@@ -2944,6 +2944,8 @@ function FoodCostStation({ tg, current }) {
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.label}</b>
                         <small>осталось {weight(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small>
+                        {r.priceBasis && <small>По накладной {weight(r.priceBasis.grams)}&nbsp;г за {money(r.priceBasis.rubles)}&nbsp;₽</small>}
+                        {r.packMismatch && <small className="warn">Вес поставки не кратен пачке. Заказ в граммах.</small>}
                         {r.orderRub === null && <small className="warn">Цена закупки неизвестна</small>}</span>
                       <span className="out two">
                         <b className={r.daysLeft !== null && r.daysLeft < 7 ? "warn" : ""}>
