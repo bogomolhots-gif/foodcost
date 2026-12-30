@@ -51,6 +51,12 @@ const MAX_IMPORT_BYTES = 15_000_000;
 const exampleCost = computeCost(DEFAULTS, computeShelf(DEFAULTS));
 const costComponents = ["tobacco", "coal", "bowls", "supplies"];
 const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "1", supplier: "", purchaseDate: "" };
+const receiptChanged = (draft, original) => Object.keys(original).some(key => {
+  if (String(draft[key] ?? "").trim() === String(original[key] ?? "").trim()) return false;
+  if (!["grams", "price", "packG", "packPrice", "packs"].includes(key)) return true;
+  const previous = nonnegativeDecimal(original[key]);
+  return previous === null || previous !== nonnegativeDecimal(draft[key]);
+});
 
 /* ── формат ────────────────────────────────────────────── */
 // Inventory rows use the same few precisions hundreds of times per render.
@@ -282,11 +288,11 @@ const Step = ({ num, title, text, status }) => (
   </div>
 );
 
-const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type, inputMode, invalid }) => (
+const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type, inputMode, invalid, inputRef }) => (
   <label className="row">
     <span className="lb">{label}{hint && <small>{hint}</small>}</span>
     <span className={"val" + (readOnly ? "" : " pill")}>
-      <input className="num" inputMode={inputMode || (type === "tel" ? "tel" : "decimal")} type={type || "text"}
+      <input ref={inputRef} className="num" inputMode={inputMode || (type === "tel" ? "tel" : "decimal")} type={type || "text"}
         aria-invalid={invalid || undefined}
         value={value} readOnly={readOnly} placeholder={placeholder}
         onChange={(e) => onChange && onChange(e.target.value)} />
@@ -883,7 +889,7 @@ function ReportInterest({ signed, interested, busy, error, request }) {
   </Section>;
 }
 
-function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest, reviewMeasurements }) {
+function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest, reviewMeasurements, reviewEntry }) {
   const [adding, setAdding] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [name, setName] = useState("");
@@ -898,6 +904,7 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest, 
     <Section>
       <Stat label={current || "Заведение"} note="Текущее заведение" />
       {reviewMeasurements}
+      {reviewEntry}
       {others.map(venue => <button key={venue.id} type="button" className="row tap venue-option" disabled={busy}
         aria-label={`Открыть ${venue.name}`} onClick={() => onOpen(venue.id)}>{venue.name}<span aria-hidden="true">›</span></button>)}
       {!adding && <Tap onClick={() => setAdding(true)} disabled={busy}>Добавить заведение</Tap>}
@@ -1331,7 +1338,7 @@ function FoodCostStation({ tg, current }) {
     const target = document.getElementById(guideTarget.id) ||
       (guideTarget.fallback && document.getElementById(guideTarget.fallback));
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: "start" });
+    target?.scrollIntoView?.({ block: guideTarget.block ?? "start" });
     setGuideTarget(null);
   }, [d.profile?.consent, guideTarget, ready]);
 
@@ -1693,7 +1700,11 @@ function FoodCostStation({ tg, current }) {
   /* Ручной ввод по логике накладной: партия задаётся один раз,
      дальше добавляются только названия ароматов. */
   const nameRef = useRef(null);
+  const receiptWeight = useRef(null);
   const [entry, setEntry] = useState(NEW_RECEIPT);
+  const [savedBatch, setSavedBatch] = useState(NEW_RECEIPT);
+  const pendingEntry = receiptChanged(entry, savedBatch) && receiptChanged(entry, NEW_RECEIPT);
+  const changedReceipt = receiptDraft?.original && receiptChanged(receiptDraft, receiptDraft.original);
   const [session, setSession] = useState([]);
 
   const brands = useMemo(() => {
@@ -1736,17 +1747,26 @@ function FoodCostStation({ tg, current }) {
       setSheet(null);
       return;
     }
-    setEntry((e) => ({ ...e, name: "", packs: "1" }));
+    // The retained batch values are defaults for the next flavor, not a second order.
+    const next = { ...values, name: "", packs: "1" };
+    setEntry(next);
+    setSavedBatch(next);
     requestAnimationFrame(() => nameRef.current && nameRef.current.focus());
   };
   const addLine = () => recordArrival(entry, false);
 
-  const editReceipt = (row) => {
+  const editReceipt = async (row) => {
+    if (receiptDraft?.id === row.id) {
+      receiptWeight.current?.focus();
+      return;
+    }
+    if (changedReceipt && !(await confirmDiscard("Исправить другую поставку?", editWarning))) return;
     const invoice = invoicesById.get(row.invoiceId);
     const source = invoice ?? row;
-    setReceiptDraft({ id: row.id, grams: String(row.grams), price: String(row.price), invoiceId: invoice?.id,
+    const original = { id: row.id, grams: String(row.grams), price: String(row.price), invoiceId: invoice?.id,
       supplier: source.supplier ?? "", purchaseDate: source.purchaseDate ||
-        (invoice?.importedAt ? dateForPurchaseForm(new Date(invoice.importedAt)) : "") });
+        (invoice?.importedAt ? dateForPurchaseForm(new Date(invoice.importedAt)) : "") };
+    setReceiptDraft({ ...original, original });
     setReceiptNote("");
   };
 
@@ -1804,7 +1824,7 @@ function FoodCostStation({ tg, current }) {
   // A native confirmation may arrive after changing the form, file or venue.
   const discardRequest = useRef(null);
   React.useLayoutEffect(() => { discardRequest.current = null; },
-    [d, tab, sheet, measurements, imp, receiptDraft, backupPreview]);
+    [d, tab, sheet, measurements, imp, entry, receiptDraft, backupPreview]);
   const pendingMeasurements = measurements?.loading ? "Файл замеров ещё читается"
     : measurementPlan?.changes?.length ? `Не записано замеров · ${f(measurementPlan.changes.length)}`
     : measurementPlan?.problems?.length ? `Строк для проверки · ${f(measurementPlan.problems.length)}` : "";
@@ -1821,13 +1841,27 @@ function FoodCostStation({ tg, current }) {
       setTab("inv");
     }}>Проверить замеры из файла</Tap>
   </>;
+  const reviewEntry = pendingEntry && <>
+    <div className="row" role="status" aria-atomic="true"><span className="lb invoice-name">
+      <b>{entry.name.trim() || "Новая партия"}</b>
+      {lineTotal && <small>{weight(lineTotal.grams)} г · {money(lineTotal.price)} ₽</small>}
+      <small>При переходе строка не сохранится.</small>
+    </span></div>
+    <Tap onClick={() => {
+      setSheet(null);
+      setGuideTarget({ id: "food-receipt-name", block: "center" });
+      setTab("stock");
+    }}>Вернуться к приходу</Tap>
+  </>;
+  const editWarning = changedReceipt ? " Правки поставки не сохранятся." : "";
   const draftWarning = (pendingMeasurements ? " Замеры из файла не запишутся." : "")
     + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
-    + (receiptDraft ? " Правки поставки не сохранятся." : "");
-  const confirmDiscard = async question => {
+    + editWarning;
+  const venueWarning = draftWarning + (pendingEntry ? " Строка не добавится." : "");
+  const confirmDiscard = async (question, warning = draftWarning) => {
     const pending = {};
     discardRequest.current = pending;
-    return await ask(question + draftWarning) && discardRequest.current === pending;
+    return await ask(question + warning) && discardRequest.current === pending;
   };
 
   const closePeriod = async () => {
@@ -2183,7 +2217,7 @@ function FoodCostStation({ tg, current }) {
     if (!asNew) {
       const question = preview.restored.venues ? `Заменить расчёты всех заведений? В копии заведений: ${preview.count}.`
         : `Заменить расчёты текущего заведения? В копии ${preview.receipts} поставок и ${preview.periods} периодов.`;
-      if (!(await confirmDiscard(question)) || preview.request !== backupRead.current) return;
+      if (!(await confirmDiscard(question, venueWarning)) || preview.request !== backupRead.current) return;
     }
     const prefix = `venue_${uniqueId()}`;
     setD(current => {
@@ -2203,6 +2237,7 @@ function FoodCostStation({ tg, current }) {
     backupRead.current++;
     setBackupPreview(null);
     setEntry(NEW_RECEIPT);
+    setSavedBatch(NEW_RECEIPT);
     setArrivalShelfQuery("");
     setArrivalShelfLimit(SUMMARY_PAGE_SIZE);
     setShelfQuery("");
@@ -2215,7 +2250,7 @@ function FoodCostStation({ tg, current }) {
 
   const openVenue = async (id, name) => {
     if (adminBusy.current) return;
-    if (draftWarning && !(await confirmDiscard(name ? "Создать заведение и перейти в него?" : "Сменить заведение?"))) return;
+    if (venueWarning && !(await confirmDiscard(name ? "Создать заведение и перейти в него?" : "Сменить заведение?", venueWarning))) return;
     if (adminBusy.current) return;
     setD(current => switchVenue(current, id, name));
     clearVenueView();
@@ -2286,7 +2321,7 @@ function FoodCostStation({ tg, current }) {
   };
 
   const resetAll = async () => {
-    if (!(await confirmDiscard("Очистить расчёты текущего заведения и вернуть значения по умолчанию?"))) return;
+    if (!(await confirmDiscard("Очистить расчёты текущего заведения и вернуть значения по умолчанию?", venueWarning))) return;
     setD(current => current.venueId === d.venueId ? {
       ...DEFAULTS, profile: current.profile, queue: current.queue,
       venueId: current.venueId, venueArchives: current.venueArchives,
@@ -2575,7 +2610,8 @@ function FoodCostStation({ tg, current }) {
             <Section title="Ароматы"
               footer="Вводите название и жмите плюс. Если пачек больше одной — поставьте количество.">
               <div className="row addline">
-                <input className="grow" ref={nameRef} value={entry.name} placeholder="Название аромата"
+                <input className="grow" id="food-receipt-name" aria-label="Аромат в строке поставки"
+                  ref={nameRef} value={entry.name} placeholder="Название аромата"
                   list="flavor-list" enterKeyHint="done"
                   onChange={(e) => setEntry({ ...entry, name: e.target.value })}
                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addLine(); } }} />
@@ -2664,7 +2700,7 @@ function FoodCostStation({ tg, current }) {
                           onClick={() => removeReceipt(a.id)}>✕</button>
                       </div>
                       {receiptDraft?.id === a.id && <>
-                        <Field label="Вес поставки" unit="г" value={receiptDraft.grams}
+                        <Field label="Вес поставки" unit="г" value={receiptDraft.grams} inputRef={receiptWeight}
                           onChange={grams => setReceiptDraft(draft => ({ ...draft, grams }))} />
                         <Field label="Сумма поставки" unit="₽" value={receiptDraft.price}
                           onChange={price => setReceiptDraft(draft => ({ ...draft, price }))} />
@@ -3250,7 +3286,8 @@ function FoodCostStation({ tg, current }) {
           </p>
         </ModalSheet>
       )}
-      {sheet === "venues" && <VenueSheet station={d} reportInterest={reportInterest} reviewMeasurements={reviewMeasurements}
+      {sheet === "venues" && <VenueSheet station={d} reportInterest={reportInterest}
+        reviewMeasurements={reviewMeasurements} reviewEntry={reviewEntry}
         busy={deleting || sent === "wait"} onOpen={openVenue}
         onCreate={name => openVenue(`venue_${uniqueId()}`, name)} onClose={() => setSheet(null)} />}
     </div>

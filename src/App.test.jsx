@@ -593,6 +593,137 @@ describe("импорт накладной .pdf", () => {
 /* ═══════════════════ 4. Ручной приход ═══════════════════ */
 
 describe("ручной приход · партия и ароматы", () => {
+  describe("защита ввода прихода", () => {
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    const change = (field, value) => fireEvent.change(field, { target: { value } });
+    const data = () => JSON.parse(localStorage.getItem(KEY));
+    const aroma = () => screen.getByPlaceholderText("Название аромата");
+    const startLine = () => {
+      change(aroma(), "Манго");
+      change(fieldByLabel("Вес пачки"), "75,5");
+      change(fieldByLabel("Цена пачки"), "410,75");
+      change(screen.getByLabelText("Пачек"), "2");
+    };
+    const openPark = async () => {
+      click("Сменить заведение");
+      await act(async () => click("Открыть Парк"));
+    };
+    beforeEach(async () => {
+      const rows = [{ id: "r", invoiceId: "inv", name: "Лайм", grams: "125", price: "625" },
+        { id: "s", name: "Вишня", grams: "80", price: "375" }];
+      seed({ arrivals: rows, invoices: [{ id: "inv", name: "Смена.csv" }], inv: { Лайм: { end: "41,25" } },
+        venueArchives: [{ id: "two", name: "Парк", data: { ...DEFAULTS, arrivals: rows, inv: { Лайм: { end: "11.25" } } } }] });
+      await boot();
+      click("1 Приход");
+    });
+
+    it("отказ от перехода оставляет новую строку, после плюса повторный вопрос не нужен", async () => {
+      startLine();
+      window.confirm.mockReturnValueOnce(false);
+      await openPark();
+      expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Строка не добавится"));
+      click("Вернуться к приходу");
+      expect(aroma()).toHaveFocus();
+      expect(aroma()).toHaveValue("Манго");
+      expect(screen.getByText("2 × 75,5 г = 151 г · 821,5 ₽")).toBeVisible();
+      expect(data().arrivals).toHaveLength(2);
+      click("Добавить аромат");
+      await openPark();
+      expect(window.confirm).toHaveBeenCalledTimes(1);
+      expect(data().venueId).toBe("two");
+      expect(data().arrivals).toHaveLength(2);
+      cleanup();
+      await boot();
+      click("Сменить заведение");
+      click("Открыть " + PROFILE.venue);
+      expect(data().arrivals).toHaveLength(3);
+      expect(data().arrivals[0]).toMatchObject({ name: "Манго", grams: "151", price: "821.5" });
+      expect(data().inv.Лайм.end).toBe("41,25");
+    });
+
+    it("при подтверждении отбрасывает только несохранённые данные", async () => {
+      startLine();
+      click("Исправить поставку Лайм");
+      change(fieldByLabel("Вес поставки"), "96,88");
+      await openPark();
+      expect(window.confirm).toHaveBeenCalledOnce();
+      expect(window.confirm.mock.lastCall[0]).toMatch(/Правки поставки.*Строка не добавится/);
+      click("1 Приход");
+      expect(aroma()).toHaveValue("");
+      expect(data().inv.Лайм.end).toBe("11.25");
+      click("Сменить заведение");
+      click("Открыть " + PROFILE.venue);
+      expect(data().arrivals).toHaveLength(2);
+      expect(data().arrivals[0].grams).toBe("125");
+      expect(data().inv.Лайм.end).toBe("41,25");
+    });
+
+    it("пустая строка и та же поставка с десятичными нулями не требуют подтверждения", async () => {
+      change(aroma(), "  ");
+      click("Исправить поставку Лайм");
+      change(fieldByLabel("Вес поставки"), "125,00");
+      change(fieldByLabel("Сумма поставки"), "625.0");
+      await openPark();
+      expect(window.confirm).not.toHaveBeenCalled();
+      expect(data().venueId).toBe("two");
+    });
+
+    it("поздний ответ не сбрасывает новую цену партии", async () => {
+      startLine();
+      let finish;
+      window.confirm.mockReturnValueOnce(new Promise(done => { finish = done; }));
+      click("Сменить заведение");
+      click("Открыть Парк");
+      expect(window.confirm).toHaveBeenCalledOnce();
+      click("Готово");
+      change(fieldByLabel("Цена пачки"), "400,01");
+      await act(async () => finish(true));
+      expect(data().profile.venue).toBe(PROFILE.venue);
+      expect(fieldByLabel("Цена пачки")).toHaveValue("400,01");
+    });
+
+    it("повторный клик по исправляемой строке не сбрасывает вес и цену, сохранение одно", () => {
+      click("Исправить поставку Лайм");
+      change(fieldByLabel("Вес поставки"), "96,88");
+      change(fieldByLabel("Сумма поставки"), "510,11");
+      click("Исправить поставку Лайм");
+      expect(fieldByLabel("Вес поставки")).toHaveValue("96,88");
+      expect(fieldByLabel("Вес поставки")).toHaveFocus();
+      click("Сохранить поставку");
+      expect(window.confirm).not.toHaveBeenCalled();
+      expect(data().arrivals[0]).toMatchObject({ id: "r", grams: "96.88", price: "510.11", invoiceId: "inv" });
+      expect(data().inv.Лайм.end).toBe("41,25");
+    });
+
+    it("переход на другую поставку требует решения, отмена исправления убирает вопрос", async () => {
+      click("Исправить поставку Лайм");
+      change(fieldByLabel("Вес поставки"), "96,88");
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Исправить поставку Вишня"));
+      expect(fieldByLabel("Вес поставки")).toHaveValue("96,88");
+      click("Отменить исправление");
+      click("Исправить поставку Вишня");
+      expect(fieldByLabel("Вес поставки")).toHaveValue("80");
+      await openPark();
+      expect(window.confirm).toHaveBeenCalledOnce();
+      expect(data().venueArchives[0].data.arrivals[0].grams).toBe("125");
+    });
+
+    it("не открывает соседнюю поставку по ответу, полученному после нового ввода", async () => {
+      click("Исправить поставку Лайм");
+      change(fieldByLabel("Вес поставки"), "96,88");
+      let finish;
+      window.confirm.mockReturnValueOnce(new Promise(done => { finish = done; }));
+      click("Исправить поставку Вишня");
+      expect(window.confirm).toHaveBeenCalledOnce();
+      change(fieldByLabel("Вес поставки"), "97,01");
+      await act(async () => finish(true));
+      expect(fieldByLabel("Вес поставки")).toHaveValue("97,01");
+      await act(async () => click("Исправить поставку Вишня"));
+      expect(fieldByLabel("Вес поставки")).toHaveValue("80");
+    });
+  });
+
   it("находит старую поставку по аромату и накладной и исправляет её на месте", async () => {
     const arrivals = Array.from({ length: 121 }, (_, index) => ({ id: `row-${index}`, name: `Мята ${index}`,
       brand: "Север", grams: "250", price: "1800", ...(index === 120 ? { invoiceId: "inv-1" } : {}) }));
