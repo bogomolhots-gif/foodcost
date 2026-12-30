@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, priceCoverage, DEFAULTS, invalidCostInputs, supplyInputIssue, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
+import { n, r2, filled, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, priceCoverage, DEFAULTS, invalidCostInputs, supplyInputIssue, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
 import { readBowl, readReceiptAmount, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
@@ -30,6 +30,7 @@ import SalesPlan from "./SalesPlan.jsx";
 import StockReview from "./StockReview.jsx";
 import PhotoInvoice from "./PhotoInvoice.jsx";
 import StationDigest from "./StationDigest.jsx";
+import ClosedPeriod, { periodLabels } from "./ClosedPeriod.jsx";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -712,6 +713,13 @@ const shortDate = (iso) =>
 const countNote = h => h.unmeasuredCount > 0 ? `Без замера ещё ${aromas(h.unmeasuredCount)}` : "";
 const doseNote = h => countNote(h) || (h.factHookahs === 0 ? "Для расчёта нужны продажи по кассе"
   : nonnegativeDecimal(h.factGrams) === null ? "Нет данных о закладке" : "");
+
+const periodMetrics = h => [
+  !coverageNote(h.priceCoverage?.used) && Number.isFinite(h.usedG) &&
+    `${countNote(h) ? "По замерам" : "реализация"} ${weight(h.usedG)} г`,
+  h.price !== 0 && Number.isFinite(h.fc) && `food cost ${f(h.fc, 1)}%`,
+  h.factGrams > 0 && !doseNote(h) && `закладка ${dose(h.factGrams)} г`,
+].filter(Boolean).join(" · ");
 
 function Chart({ points }) {
   const vs = points.filter(p => !p.gap).map(p => p.v);
@@ -1475,6 +1483,7 @@ function FoodCostStation({ tg, current }) {
   const copied = copyReceipt?.ok ? copyReceipt.target : null;
   const [scrolled, setScrolled] = useState(false);
   const [sheet, setSheet] = useState(null);
+  const [periodStart, setPeriodStart] = useState(0);
   const bowlOpen = sheet === "station-bowl" || sheet === "mix-bowl";
   const flavorOpen = sheet === "receipt-flavor" || sheet === "mix-flavor";
   const reportInterest = useReportInterest(pilotLaunch, sheet === "venues");
@@ -1521,8 +1530,12 @@ function FoodCostStation({ tg, current }) {
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
   const openSheet = (event, name) => { sheetOpener.current = event.currentTarget; setSheet(name); };
+  const showPeriod = (event, index) => {
+    setPeriodStart(index);
+    openSheet(event, "period");
+  };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen) return;
+    if (!bowlOpen && !flavorOpen && sheet !== "period") return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
@@ -1538,7 +1551,7 @@ function FoodCostStation({ tg, current }) {
         button.hide?.();
       }
     };
-  }, [tg, bowlOpen, flavorOpen]);
+  }, [tg, bowlOpen, flavorOpen, sheet]);
   const guideKey = guidePreferenceKey(d.profile);
   const guide = guideSession?.key === guideKey ? guideSession : null;
 
@@ -1963,6 +1976,7 @@ function FoodCostStation({ tg, current }) {
     focusInventory(row, { id: "food-opening-price", block: "center" });
   };
   const prev = (d.history || [])[0] || null;
+  const stamps = useMemo(() => tab === "rep" ? periodLabels(d.history || []) : [], [tab, d.history]);
   const costChanges = useMemo(() => compareCostPeriods(prev, c), [prev, c]);
   const dTotal = costChanges?.delta ?? 0;
   // Reconcile the displayed monthly amounts after scaling the unrounded costs.
@@ -2095,6 +2109,8 @@ function FoodCostStation({ tg, current }) {
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
   const clearPeriodDrafts = () => {
+    copyAttempt.current++;
+    setCopyReceipt(null);
     invoiceRead.current++;
     setImp(null);
     clearMeasurements();
@@ -2165,7 +2181,8 @@ function FoodCostStation({ tg, current }) {
     const snap = {
       ...(!variance.error && !variance.pending.length && { menuOver: { grams: variance.overG, rubles: variance.overRub } }),
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
-      unmeasuredCount: missing,
+      unmeasuredCount: missing, salesRecorded: filled(d.factHookahs),
+      preliminary: !d.seenDemo || c.autoPriceFallback || (d.gramSource === "auto" && shelf.openingPricesMissing > 0),
       // The next period may start at zero and no longer carry the missing price.
       ...(coverage && { priceCoverage: coverage }),
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
@@ -2187,6 +2204,17 @@ function FoodCostStation({ tg, current }) {
     clearPeriodDrafts();
     buzz("success");
     go("rep");
+  };
+
+  const removePeriod = async (period, index) => {
+    const venue = (d.profile.venue || "Заведение").slice(0, 100);
+    if (!(await confirmDiscard(`«${venue}» · ${stamps[index]}. Удалить период из истории?`, ""))) return;
+    // A copy restored as a second venue can retain the original period IDs.
+    setD(current => current.venueId !== d.venueId || current.history[index] !== period ? current : {
+      ...current, history: current.history.filter((_, i) => i !== index),
+      previousInvoiceFiles: index === 0 && current.previousInvoiceFiles?.id === period.id ? null : current.previousInvoiceFiles,
+      periodUndo: index === 0 ? null : current.periodUndo,
+    });
   };
 
   const reopenPeriod = async () => {
@@ -2630,7 +2658,7 @@ function FoodCostStation({ tg, current }) {
     clearVenueView();
     setBackupMessage("");
     setSheet(null);
-    go(name ? "stock" : "cost");
+    go(name ? "stock" : tab === "rep" ? "rep" : "cost");
   };
 
   const storageLabel = {
@@ -3547,7 +3575,14 @@ function FoodCostStation({ tg, current }) {
         {/* ═══════ 4 · ОТЧЁТ ═══════ */}
         {tab === "rep" && (
           <>
-            <Step num="4" title="Отчитайтесь" text="Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу." />
+            {prev && <button type="button" className="row tap period-open" aria-haspopup="dialog"
+              aria-labelledby="closed-report-action" aria-describedby="closed-report-stamp" onClick={event => showPeriod(event, 0)}>
+              <span className="lb"><span id="closed-report-action">Итоги закрытого периода</span>
+                <small id="closed-report-stamp">{stamps[0]}</small></span>
+              <span aria-hidden="true">›</span>
+            </button>}
+            <Step num="4" title="Отчитайтесь" text={prev ? "Текст, таблица и отправка в базу относятся к текущему периоду."
+              : "Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу."} />
 
             <CostInputNotice fields={costInputIssues} onSupplies={reviewSupplies} onEdit={() => go("cost")} />
             {shelf.hasNegative && <InventoryInputNotice onEdit={reviewInventory} />}
@@ -3648,20 +3683,22 @@ function FoodCostStation({ tg, current }) {
                   {sheet !== "venues" && reviewMeasurements}
                   <Tap onClick={reopenPeriod}>Вернуть последний период</Tap>
                 </>}
-                {d.history.map((h) => (
-                  <div className={h.priceCoverage ? "row history-prices" : "row"} key={h.id}>
-                    <span className="lb two"><b>{shortDate(h.closedAt)} · {weight(h.days)} дн.</b>
-                      <small>{!coverageNote(h.priceCoverage?.used) &&
-                        <>{countNote(h) ? "По замерам" : "реализация"} {weight(n(h.usedG))} г · </>}food cost {f(h.fc, 1)}%
-                        {h.factGrams > 0 && !doseNote(h) ? ` · закладка ${dose(h.factGrams)}\u00a0г` : ""}</small>
-                      {Number.isFinite(h.menuOver?.grams) && <small>Сверх рецептов · {weight(h.menuOver.grams)} г
-                        {Number.isFinite(h.menuOver.rubles) ? ' · ' + money(h.menuOver.rubles, 2) + ' ₽' : ' · нет цены'}</small>}
-                      {countNote(h) && <small className="warn">{countNote(h)}</small>}</span>
-                    <span className="out two">{money(h.total, 1)} ₽{h.priceCoverage && <small>за чашу</small>}</span>
-                    <button className="del" aria-label="Удалить период"
-                      onClick={async () => { if (await ask("Удалить этот период из истории?"))
-                        setD((p) => ({ ...p, history: p.history.filter((x) => x.id !== h.id),
-                          previousInvoiceFiles: p.previousInvoiceFiles?.id === h.id ? null : p.previousInvoiceFiles })); }}>✕</button>
+                {d.history.map((h, i) => (
+                  <div className="row period-entry" key={i}>
+                    <button type="button" aria-haspopup="dialog" aria-label={`Итоги за ${stamps[i]}`}
+                      onClick={event => showPeriod(event, i)}>
+                      <span className="lb">
+                        <b>{stamps[i]}{h.days > 0 && ` · ${weight(h.days)} дн.`}</b>
+                        <small>{periodMetrics(h)}</small>
+                        {Number.isFinite(h.menuOver?.grams) && <small>Сверх рецептов · {weight(h.menuOver.grams)} г
+                          {Number.isFinite(h.menuOver.rubles) ? ' · ' + money(h.menuOver.rubles, 2) + ' ₽' : ' · нет цены'}</small>}
+                        {countNote(h) && <small className="warn">{countNote(h)}</small>}
+                      </span>
+                      {Number.isFinite(h.total) && <span className="out two">{money(h.total, 1)} ₽
+                        {h.priceCoverage && <small>за чашу</small>}</span>}
+                    </button>
+                    <button type="button" className="del" aria-label={d.history.length > 1 ? `Удалить период ${stamps[i]}` : "Удалить период"}
+                      onClick={() => removePeriod(h, i)}>✕</button>
                     {h.priceCoverage && <div className="history-valuation">
                       {coverageNote(h.priceCoverage.used) && <div>
                         Реализация · {reportAmount(h.usedG, h.usedRub, h.priceCoverage.used)}
@@ -3700,6 +3737,10 @@ function FoodCostStation({ tg, current }) {
       </main>
 
       {/* ── профиль ── */}
+      {sheet === "period" && prev && <ModalSheet label="Итоги периода" close={() => setSheet(null)}>
+        <ClosedPeriod key={d.venueId} venue={d.profile.venue || "Заведение"} history={d.history}
+          labels={stamps} start={periodStart} reportAmount={reportAmount} />
+      </ModalSheet>}
       {bowlOpen && <ModalSheet catalog label={sheet === "mix-bowl" ? "Чаша для микса" : "Чаша заведения"}
         close={() => setSheet(null)}>
         <StationBowl key={d.venueId} preferred={sheet === "mix-bowl" && mixModel
@@ -3948,7 +3989,6 @@ const CSS = `
 .row { display:flex; align-items:center; gap:10px; min-height:48px; padding:9px 16px;
   position:relative; width:100%; text-align:left; background:none; border:0; }
 .row + .row:before { content:""; position:absolute; left:16px; right:0; top:0; height:.5px; background:var(--sep); }
-.history-prices { flex-wrap:wrap; row-gap:6px; }
 .history-valuation { flex-basis:100%; border-left:3px solid var(--orange); padding-left:9px;
   line-height:1.4; font-size:14px; text-wrap:pretty; font-variant-numeric:tabular-nums; }
 .history-valuation div + div { margin-top:5px; }
