@@ -92,9 +92,121 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete telegram.CloudStorage;
+  delete telegram.showConfirm;
   window.history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+async function openConflict() {
+  const key = `foodcost:station:v3:${account}`;
+  saveStation(account, { seenDemo: true, inv: { Лайм: { end: "50" } },
+    arrivals: [{ id: "local", name: "Лайм", grams: "200", price: "900" }] });
+  const local = JSON.parse(localStorage.getItem(key)).data;
+  localStorage.setItem(key, JSON.stringify({ data: local, dirty: true, base: "old", known: true }));
+  const remote = { ...local, inv: { Лайм: { end: "15" } } };
+  const getItem = vi.fn((name, done) => done(null, JSON.stringify(name === "foodcost_station_v4"
+    ? { revision: "new", count: 1 } : remote)));
+  telegram.CloudStorage = { getItem, setItem: vi.fn() };
+  const dialogs = [];
+  telegram.showConfirm = (message, done) => dialogs.push({ message, done });
+  await boot();
+  await screen.findByText(/Есть две версии расчётов/);
+  getItem.mockClear();
+  return {
+    stored: () => JSON.parse(localStorage.getItem(key)).data,
+    confirm: (button = "Открыть копию Telegram") => {
+      click(button);
+      const { message, done } = dialogs.shift();
+      return { message, reply: (ok = true) => act(async () => done(ok)) };
+    },
+    delay: () => {
+      let finish;
+      getItem.mockImplementationOnce((name, done) => done(null, JSON.stringify({ revision: "new", count: 1 })))
+        .mockImplementationOnce((name, done) => { finish = () => done(null, JSON.stringify(remote)); });
+      return () => act(async () => finish());
+    },
+  };
+}
+
+it("копия Telegram не заменяет свежий замер по старому подтверждению после возврата", async () => {
+  const { stored, confirm } = await openConflict();
+  click("2 Остатки");
+  const request = confirm();
+  await act(async () => window.dispatchEvent(new Event("pageshow")));
+  change("Лайм: осталось", "42,5");
+  await request.reply();
+  expect(stored().inv.Лайм.end).toBe("42,5");
+  expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("42,5");
+  expect(telegram.CloudStorage.getItem).not.toHaveBeenCalled();
+  expect(telegram.CloudStorage.setItem).not.toHaveBeenCalled();
+});
+
+it("копия Telegram не стирает правку поставки, начатую во время чтения", async () => {
+  const { stored, confirm, delay } = await openConflict();
+  click("1 Приход");
+  const finish = delay();
+  await confirm().reply();
+  click("Исправить поставку Лайм");
+  change(/^Сумма поставки/, "810,05");
+  await finish();
+  expect(stored().inv.Лайм.end).toBe("50");
+  expect(screen.getByLabelText(/^Сумма поставки/)).toHaveValue("810,05");
+  click("Сохранить поставку");
+  expect(stored().arrivals[0].price).toBe("810.05");
+  expect(telegram.CloudStorage.setItem).not.toHaveBeenCalled();
+});
+
+it("копия Telegram оставляет на сверке замеры, загруженные после согласия", async () => {
+  const { stored, confirm, delay } = await openConflict();
+  click("2 Остатки");
+  const finish = delay();
+  await confirm().reply();
+  const bytes = new TextEncoder().encode("Аромат;Ед.;Остаток\nЛайм;кг;0,04125");
+  const file = new File([bytes], "замеры.csv", { type: "text/csv" });
+  file.arrayBuffer = async () => bytes.buffer;
+  fireEvent.change(screen.getByLabelText("Файл замеров"), { target: { files: [file] } });
+  await screen.findByText("Будет обновлено");
+  await finish();
+  expect(stored().inv.Лайм.end).toBe("50");
+  expect(screen.getByText(/Завершите ввод перед заменой копии/)).toHaveTextContent("Замеры из файла не запишутся");
+  click("Применить замеры");
+  expect(stored().inv.Лайм.end).toBe("41.25");
+  expect(telegram.CloudStorage.setItem).not.toHaveBeenCalled();
+});
+
+it("копия Telegram не отменяет более позднее решение закрыть период", async () => {
+  const { stored, confirm, delay } = await openConflict();
+  click("2 Остатки");
+  const finish = delay();
+  await confirm().reply();
+  const close = confirm("Закрыть период и начать новый");
+  await finish();
+  await close.reply();
+  expect(stored()).toMatchObject({
+    history: [{ stockG: 50, stockRub: 225, usedG: 150, usedRub: 675 }],
+    inv: { Лайм: { start: "50" } }, prices: { Лайм: "4.5" },
+    periodUndo: { before: { inv: { Лайм: { end: "50" } } } },
+  });
+  expect(telegram.CloudStorage.setItem).not.toHaveBeenCalled();
+});
+
+it("копия Telegram предупреждает о черновике, сохраняет его при отказе и открывается по новому согласию", async () => {
+  const { stored, confirm } = await openConflict();
+  click("1 Приход");
+  const input = screen.getByPlaceholderText("Название аромата");
+  fireEvent.change(input, { target: { value: "Манго" } });
+  const request = confirm();
+  expect(screen.getByText(/Есть две версии расчётов/)).toHaveTextContent("В файл войдут только сохранённые данные");
+  expect(request.message).toContain("Строка не добавится");
+  await request.reply(false);
+  expect(input).toHaveValue("Манго");
+  expect(stored().inv.Лайм.end).toBe("50");
+  await confirm().reply();
+  expect(stored().inv.Лайм.end).toBe("15");
+  expect(screen.getByPlaceholderText("Название аромата")).toHaveValue("");
+  expect(screen.queryByText(/Есть две версии расчётов/)).not.toBeInTheDocument();
+  expect(telegram.CloudStorage.setItem).not.toHaveBeenCalled();
 });
 
 it("показывает другой профиль при возврате из фона и не отдаёт ему незавершённую правку", async () => {

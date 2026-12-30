@@ -1908,8 +1908,7 @@ function FoodCostStation({ tg, current }) {
     + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
     + editWarning;
   const venueWarning = draftWarning + (pendingEntry ? " Строка не добавится." : "");
-  const confirmDiscard = async (question, warning = draftWarning) => {
-    const pending = {};
+  const confirmDiscard = async (question, warning = draftWarning, pending = {}) => {
     discardRequest.current = pending;
     return await ask(question + warning) && discardRequest.current === pending;
   };
@@ -2204,11 +2203,16 @@ function FoodCostStation({ tg, current }) {
   };
 
   const reloadStation = async (useCloud = false) => {
+    const request = {};
     if (useCloud) {
-      const reports = d.queue?.length ? ` Копия из Telegram заменит и список неподтверждённых отчётов.` : "";
-      if (!(await ask("Открыть копию Telegram вместо расчётов на этом устройстве? Свои расчёты можно сначала скачать." + reports))) return;
+      const reports = d.queue?.length ? " Очередь отчётов тоже заменится." : "";
+      const question = "Заменить расчёты на устройстве копией Telegram? Свою копию можно скачать." + reports;
+      if (!(await confirmDiscard(question, venueWarning, request))) return;
     }
-    const loaded = await store.load({ useCloud });
+    // A receipt draft can change while Telegram is reading the snapshot.
+    // Cancel before the storage layer overwrites the device copy.
+    const loaded = await store.load({ useCloud,
+      shouldApply: () => !useCloud || (isActive() && discardRequest.current === request) });
     if (loaded.superseded) return;
     if (loaded.status !== "unavailable") {
       const next = { ...DEFAULTS, ...loaded.data };
@@ -2325,7 +2329,9 @@ function FoodCostStation({ tg, current }) {
     pending: "Расчёты сохранены на устройстве. Копия в Telegram ждёт синхронизации.",
     "too-large": "Расчёты сохранены на устройстве. Объём превышает лимит копии Telegram.",
     cached: "Открыта копия с устройства. Хранилище Telegram недоступно.",
-    conflict: "Есть две версии расчётов. Ваши правки сохранены на этом устройстве.",
+    conflict: venueWarning
+      ? "Есть две версии расчётов. В файл войдут только сохранённые данные."
+      : "Есть две версии расчётов. Ваши правки сохранены на этом устройстве.",
     "unsaved-conflict": "В Telegram другая версия. Последние правки пока только в этом окне.",
     "local-unavailable": "Не удалось прочитать расчёты на устройстве. Проверьте доступ к хранилищу.",
     unavailable: "Не удалось открыть копию из Telegram. Попробуйте снова.",
@@ -2337,6 +2343,7 @@ function FoodCostStation({ tg, current }) {
       {storageStatus === "conflict" || storageStatus === "unsaved-conflict" ? <div className="storage-actions">
         {storageStatus === "unsaved-conflict" && <button type="button" onClick={retryStorage}>Сохранить на устройстве</button>}
         <button type="button" onClick={exportBackup}>Скачать свои расчёты</button>
+        {venueWarning && <small>Завершите ввод перед заменой копии.{venueWarning}</small>}
         <button type="button" onClick={() => reloadStation(true)}>Открыть копию Telegram</button>
         {pendingReportsHref && <>
           <a href={pendingReportsHref} download="foodcost-очередь.csv">Скачать очередь CSV</a>

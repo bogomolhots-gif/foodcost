@@ -167,10 +167,10 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     return { data: record?.data ?? null, status };
   }
 
-  async function load({ useCloud = false, preferDevice = false } = {}) {
+  async function load({ useCloud = false, preferDevice = false, shouldApply = () => true } = {}) {
     // A second retry may have already restored or even uploaded a newer
     // snapshot when the first reply arrives. Edits also retire older reads.
-    if (!isCurrent()) return { data: null, status: "unavailable", superseded: true };
+    if (!isCurrent() || !shouldApply()) return { data: null, status: "unavailable", superseded: true };
     const atStart = ++readGeneration;
     // A failed attempt to open Telegram's copy must not turn a later read
     // into an implicit rollback of the user's only in-memory edit.
@@ -191,20 +191,21 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
       String(local.data.profile.tgId) === String(userId)) return cached();
 
     const superseded = () => ({ data: draft?.data ?? null, status, superseded: true });
+    const stale = () => readGeneration !== atStart || !shouldApply();
     try {
       let ref = await manifest();
-      if (readGeneration !== atStart) return superseded();
+      if (stale()) return superseded();
       let data;
       try { data = await readSnapshot(ref); }
       catch (error) {
-        if (readGeneration !== atStart) return superseded();
+        if (stale()) return superseded();
         const current = await manifest();
-        if (readGeneration !== atStart) return superseded();
+        if (stale()) return superseded();
         if (current?.revision === ref?.revision) throw error;
         ref = current;
         data = await readSnapshot(ref);
       }
-      if (readGeneration !== atStart) return superseded();
+      if (stale()) return superseded();
       // A confirmed restore can arrive after the remote copy disappeared.
       // Keep the device draft until Telegram returns an actual snapshot.
       if (useCloud && (!data || !owned(data))) return { data: null, status: "unavailable" };
@@ -230,7 +231,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
       if (local && !useCloud) return accept({ ...local, base, known: true, dirty: true }, pendingStatus(local.data));
       return accept({ data: null, base, known: true, dirty: false }, "cloud");
     } catch {
-      if (readGeneration !== atStart) return superseded();
+      if (stale()) return superseded();
       if (useCloud) return { data: null, status: "unavailable" };
       return cached();
     }

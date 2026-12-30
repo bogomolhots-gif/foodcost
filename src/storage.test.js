@@ -212,6 +212,28 @@ describe("сохранение склада", () => {
     expect(await createStationStorage(app, local).load()).toEqual({ data: station("1200", 3), status: "cloud" });
   });
 
+  it.each([null, "UNAVAILABLE"])("отменяет устаревшее восстановление до записи на устройство, ответ %s", async error => {
+    const app = telegram(new Map([[manifestKey, JSON.stringify({ revision: "new", count: 1 })],
+      [manifestKey + "_new_0", JSON.stringify(station("1200"))]]));
+    const key = LEGACY_KEY + ":42";
+    const local = device({ [key]: JSON.stringify({ data: station("975"), dirty: true, base: "old", known: true }) });
+    const store = createStationStorage(app, local);
+    expect((await store.load()).status).toBe("conflict");
+    const initial = local.getItem(key);
+    const read = app.CloudStorage.getItems;
+    let active = true;
+    app.CloudStorage.getItems = (keys, done) => {
+      active = false;
+      if (error) done(error);
+      else read(keys, done);
+    };
+    const late = await store.load({ useCloud: true, shouldApply: () => active });
+    expect(late).toMatchObject({ superseded: true, status: "conflict", data: station("975") });
+    expect(local.getItem(key)).toBe(initial);
+    app.CloudStorage.getItems = read;
+    expect(await store.load({ useCloud: true })).toEqual({ data: station("1200"), status: "cloud" });
+  });
+
   it("быстрый запуск берёт данные своего профиля и не мешает явно открыть копию Telegram", async () => {
     const cloud = new Map([[LEGACY_KEY, JSON.stringify(station("1100"))]]);
     const local = device({ [LEGACY_KEY + ":42"]: JSON.stringify({ data: station("850"), dirty: false }) });
