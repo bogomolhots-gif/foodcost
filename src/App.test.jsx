@@ -905,6 +905,49 @@ describe("инвентаризация", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("сверяет единицы остатков до записи и сохраняет ручной замер при ошибке в строке", async () => {
+    seed({ arrivals: [
+      { id: "a1", name: "Лайм", grams: "125", price: "625" },
+      { id: "a2", name: "Киви", grams: "100", price: "500" },
+    ], inv: { Киви: { end: "24" } } });
+    const first = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    const raw = new TextEncoder().encode("Товар;Ед. изм.;Остаток\nЛайм;кг;0,0625\nКиви;шт.;1\n");
+    const file = new File([raw], "shelf.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => raw.buffer;
+    fireEvent.change(screen.getByLabelText("Файл замеров"), { target: { files: [file] } });
+    await screen.findByText("Будет обновлено");
+    expect(screen.getByText("Вес к записи · 62,5 г")).toBeVisible();
+    expect(screen.getByText(/Киви. Укажите г или кг/)).toBeVisible();
+    expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Применить замеры" }));
+    expect(screen.getByText("Записано замеров: 1")).toBeVisible();
+    first.unmount();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("62.5");
+    expect(screen.getByLabelText("Киви: осталось")).toHaveValue("24");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("показывает вес начальной полки в граммах и исключает неподходящие единицы до записи", async () => {
+    seed({ arrivals: [] });
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
+    fireEvent.click(screen.getByRole("button", { name: "Добавить начальные остатки" }));
+    const raw = new TextEncoder().encode("Товар;Ед.;Остаток;Цена ₽/г\nЛайм;кг;0,0625;5,01\nКиви;шт.;1;2\n");
+    const file = new File([raw], "opening.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => raw.buffer;
+    fireEvent.change(screen.getByLabelText("Загрузить начальные остатки Excel или CSV"), { target: { files: [file] } });
+    await screen.findByText("Вес к записи · 62,5 г");
+    expect(screen.getByText(/Киви · Укажите г или кг/)).toBeVisible();
+    expect(screen.queryByLabelText("Лайм: было")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Добавить начальные позиции" }));
+    expect(screen.getByLabelText("Лайм: было")).toHaveValue("62.5");
+    expect(screen.queryByLabelText("Киви: было")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("показывает временную ручную цену до появления цены из приходов", async () => {
     seed({ gramSource: "auto", manualGram: "7,5" });
     const { container } = await boot();

@@ -935,17 +935,26 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest }
   </ModalSheet>;
 }
 
+function stockWeightNote(plan, key) {
+  if (!plan.byUnit || !plan.changes.length) return;
+  const total = plan.changes.reduce((sum, change) => sum + Number(change.quantities[key]), 0);
+  return `Вес к записи · ${weight(r2(total))} г`;
+}
+
 const measurementIssue = {
   brand: "Укажите бренд для одноимённых ароматов.",
   duplicate: "Оставьте один замер на аромат и бренд.",
   exceeds: "Проверьте вес и учтённые поставки.",
+  precision: "После округления вес превышает запас. Укажите точный вес вручную.",
   start: "Сначала исправьте вес на начало периода.",
   unknown: "Сначала добавьте аромат с этим брендом в полку.",
+  unit: "Укажите г или кг и вес в этих единицах.",
   weight: "Введите вес от нуля.",
 };
 
 const emptyOpeningStock = { name: "", brand: "", weight: "", price: "" };
 const openingProblem = {
+  unit: measurementIssue.unit,
   name: "нет названия", duplicate: "строка повторяется", exists: "позиция уже на полке", weight: "проверьте вес", price: "проверьте цену",
 };
 
@@ -1011,7 +1020,7 @@ function OpeningStock({ rows, apply }) {
       {file?.loading && <div className="row" role="status">Читаю начальные остатки…</div>}
       {(file?.error || importPlan?.error) && <div className="row alert" role="status">{file?.error || importPlan.error}</div>}
       {importPlan?.changes && <>
-        <Stat label="Готово к добавлению" value={f(importPlan.changes.length)} />
+        <Stat label="Готово к добавлению" value={f(importPlan.changes.length)} note={stockWeightNote(importPlan, "start")} />
         {importPlan.problems.length > 0 && <div className="row block alert" role="status">
           Строк для проверки: {f(importPlan.problems.length)}
           <ul className="measurement-problems">{importPlan.problems.slice(0, 12).map(({ line, name, reason }) => (
@@ -1041,7 +1050,7 @@ function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
     {(state?.error || plan?.error) && <div className="row alert" role="alert">{state?.error || plan.error}</div>}
     {state?.applied > 0 && <div className="row" role="status">Записано замеров: {f(state.applied)}</div>}
     {plan && !plan.error && <>
-      <Stat label="Будет обновлено" value={f(plan.changes.length)} strong />
+      <Stat label="Будет обновлено" value={f(plan.changes.length)} note={stockWeightNote(plan, "end")} strong />
       {plan.unchanged > 0 && <Stat label="Совпало с полкой" value={f(plan.unchanged)} />}
       {plan.changes.slice(0, 4).map(({ row, quantities }) => <Stat key={row.key} label={row.label}
         note={row.invalidEnd ? "Исправление ошибочного замера" : row.counted ? `Текущий замер ${weight(row.endG)} г` : "Первый замер"}

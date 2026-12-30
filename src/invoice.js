@@ -46,7 +46,7 @@ const isSummary = value => /^(?:итого|всего|ндс|в том числ�
 
 const isKg = value => /(?:^|[^а-яa-z])(?:кг|kg)(?:[^а-яa-z]|$)/i.test(value);
 const isPacks = value => /(?:^|[^а-яa-z])(?:шт|pcs|упак)(?:[^а-яa-z]|$)|пачк|упаковк/i.test(value);
-const hasExplicitMass = value => isKg(value) || /(?:^|[^а-яa-z])(?:г|гр|g)(?:[^а-яa-z]|$)|грамм/i.test(value);
+export const hasExplicitMass = value => isKg(value) || /(?:^|[^а-яa-z])(?:г|гр|g)(?:[^а-яa-z]|$)|грамм/i.test(value);
 const countHeader = /кол-во|количеств|qty|^кол[.\s]/;
 const massHeader = /^вес|^масса|нетто/;
 
@@ -79,8 +79,10 @@ export function invoiceUnit(header, hasPacks = false, colUnit = "") {
   return "g";
 }
 
+export const invoiceUnitHeader = /^(?:(?:ед\.?|единиц[аы])(?:\s*изм(?:ерения)?\.?)?|unit|uom)$/;
+
 // A supplier can mix loose stock and packaged goods in the same quantity column.
-function rowUnit(cell) {
+export function rowUnit(cell) {
   const label = plain(cell).replace(/\.$/, "");
   if (/^(?:кг|kg|килограмм(?:а|ов)?)$/.test(label)) return "kg";
   if (/^(?:гр?|g|грамм(?:а|ов)?)$/.test(label)) return "g";
@@ -139,7 +141,7 @@ export function inferInvoiceColumns(headers, samples = [], selectedAmount) {
   const price = modes.findIndex((mode, i) => mode !== "total" && (!hasDiscount || netHeader.test(labels[i])));
   const colSum = selectedAmount ?? (colTotal || (price < 0 ? "" : String(price)));
   const priceMode = modes[colSum] ?? "total";
-  const colUnit = findColumn(headers, [/^(?:(?:ед\.?|единиц[аы])(?:\s*изм(?:ерения)?\.?)?|unit|uom)$/]);
+  const colUnit = findColumn(headers, [invoiceUnitHeader]);
   // A generic unit price follows the sales quantity (e.g. 0.125 kg or 2 packs).
   // The separate total mass in grams is not a multiplier for that price.
   const count = findColumn(quantities, [countHeader]);

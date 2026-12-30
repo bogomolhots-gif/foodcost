@@ -1,11 +1,29 @@
 import { nonnegativeDecimal, r2 } from "./calc.js";
-import { invoiceCsvText, invoiceUnit } from "./invoice.js";
+import { hasExplicitMass, invoiceCsvText, invoiceUnit, invoiceUnitHeader, rowUnit } from "./invoice.js";
 
 export const inventoryLabelKey = value => String(value ?? "").normalize("NFKC").trim().replace(/^'(?=[=+@-])/, "")
   .toLocaleLowerCase("ru").replaceAll("ё", "е").replace(/\s+/g, " ");
 
+export const inventoryHeaderKey = cell => inventoryLabelKey(cell).replace(/[.,()]/g, " ").replace(/\s+/g, " ").trim();
+
+// A named mass column has its own unit. Bare stock headers use the row's unit
+// when supplied, or grams for legacy files without a unit column.
+export function stockMassColumns(headers, amount) {
+  const units = hasExplicitMass(headers[amount]) ? []
+    : headers.flatMap((header, i) => invoiceUnitHeader.test(header) ? [i] : []);
+  if (units.length > 1) return { error: "В таблице несколько колонок единиц. Оставьте одну или укажите г или кг в заголовке веса." };
+  return { unit: invoiceUnit(headers[amount]), unitColumn: units[0] ?? -1 };
+}
+
+export function stockGrams(cells, columns) {
+  const unit = columns.unitColumn < 0 ? columns.unit : rowUnit(cells[columns.unitColumn]);
+  if (unit !== "g" && unit !== "kg") return null;
+  const grams = (nonnegativeDecimal(cells[columns.amount]) ?? NaN) * (unit === "kg" ? 1000 : 1);
+  return Number.isFinite(grams) ? r2(grams) : NaN;
+}
+
 function scanHeader(cells) {
-  const headers = cells.map(cell => inventoryLabelKey(cell).replace(/[.,()]/g, " ").replace(/\s+/g, " ").trim());
+  const headers = cells.map(inventoryHeaderKey);
   const flavor = headers.findIndex(header => /^(аромат|вкус|товар|наименование|название)$/u.test(header));
   const brand = headers.findIndex(header => /^(бренд|марка|производитель)$/u.test(header));
   const isAmount = header => /^(?:(?:фактический )?остаток|осталось|факт|вес остатка)(?: (?:г|гр|грамм(?:ы|ов)?|кг|g|kg))?$/u.test(header);
@@ -14,7 +32,7 @@ function scanHeader(cells) {
   if (headers.some((header, index) => index > amount && isAmount(header))) {
     return { error: "В таблице несколько замеров. Оставьте один столбец фактического остатка, например «Осталось г»." };
   }
-  return { flavor, brand, amount, unit: invoiceUnit(headers[amount]) };
+  return { flavor, brand, amount, ...stockMassColumns(headers, amount) };
 }
 
 export function stockMeasurementCsv(rows) {
@@ -29,8 +47,7 @@ export function previewMeasurements(grid, inventory) {
   if (headerRow < 0) return { error: "В таблице нужны колонки «Аромат» и «Осталось г». Для одноимённых вкусов добавьте «Бренд»." };
   const header = scanHeader(grid[headerRow]);
   if (header.error) return header;
-  const { flavor, brand, amount, unit } = header;
-  const scale = unit === "kg" ? 1000 : 1;
+  const { flavor, brand, amount } = header;
   const byName = new Map();
   for (const row of inventory) {
     const key = inventoryLabelKey(row.name);
@@ -54,7 +71,7 @@ export function previewMeasurements(grid, inventory) {
       continue;
     }
     const [row] = candidates;
-    const grams = scale * (nonnegativeDecimal(raw) ?? NaN);
+    const grams = stockGrams(cells, header);
     matched.push({ line, name, row, grams });
     copies.set(row.key, (copies.get(row.key) ?? 0) + 1);
   }
@@ -63,13 +80,17 @@ export function previewMeasurements(grid, inventory) {
   let unchanged = 0;
   for (const { line, name, row, grams } of matched) {
     if (copies.get(row.key) > 1) problems.push({ line, name, reason: "duplicate" });
-    else if (!Number.isFinite(grams) || !Number.isFinite(r2(grams))) problems.push({ line, name, reason: "weight" });
+    else if (grams === null) problems.push({ line, name, reason: "unit" });
+    else if (!Number.isFinite(grams)) problems.push({ line, name, reason: "weight" });
     else if (row.invalidStart || row.startG < 0) problems.push({ line, name, reason: "start" });
-    else if (r2(grams) > r2(row.baseG)) problems.push({ line, name, reason: "exceeds" });
-    else if (row.counted && !row.invalidEnd && r2(row.endG) === r2(grams)) unchanged++;
-    else changes.push({ row, quantities: { end: String(r2(grams)) } });
+    else if (grams > r2(row.baseG)) problems.push({ line, name, reason: "exceeds" });
+    else if (row.counted && !row.invalidEnd && r2(row.endG) === grams) unchanged++;
+    // Manual opening weights may have more precision than the import format.
+    else if (grams > row.baseG) problems.push({ line, name, reason: "precision" });
+    else changes.push({ row, quantities: { end: String(grams) } });
   }
-  return { changes, unchanged, problems: problems.sort((left, right) => left.line - right.line) };
+  return { changes, unchanged, problems: problems.sort((left, right) => left.line - right.line),
+    ...(header.unitColumn >= 0 ? { byUnit: true } : {}) };
 }
 
 export function updateMeasurements(state, changes) {
