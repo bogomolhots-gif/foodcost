@@ -14,6 +14,68 @@ function preview(headers, lines, overrides) {
   return previewInvoice({ ...mapping, grid: [headers, ...lines], headerRow: 0, ...overrides }, () => String(++id));
 }
 
+describe("цена за указанную порцию", () => {
+  it.each([
+    ["Цена за 50 г", "1830.75"],
+    ["Стоимость за 50 г", "1830.75"],
+    ["Цена, ₽/0,05 кг", "1830.75"],
+    ["₽/50 г", "1830.75"],
+    ["руб. за 50 граммов", "1830.75"],
+    ["Стоимость, ₽ / 0,05 килограмма", "1830.75"],
+    ["Price per 62.5 g", "1464.6"],
+    ["Цена за 1 000 г", "91.54"],
+    ["Цена за 100 кг", "0.92"],
+  ])("пересчитывает «%s» на фактическую массу", (field, price) => {
+    const result = preview(["Товар", "Вес, г", field], [["Груша", 150, "610,25"]]);
+    expect(result.items).toMatchObject([{ grams: "150", price }]);
+  });
+
+  it("отделяет фасовку от основания цены и округляет уже со скидкой по каждой позиции", () => {
+    const headers = ["Товар", "Фасовка, кг", "Количество", "Скидка, %", "Цена за 50 г со скидкой"];
+    const rows = [["А", "0,0625", 2, 10, "610,25"], ["Б", "0,125", 3, 10, "610,25"]];
+    const result = preview(headers, rows);
+    expect(result.items).toMatchObject([
+      { packG: "62.5", grams: "125", price: "1525.63" },
+      { packG: "125", grams: "375", price: "4576.88" },
+    ]);
+    expect(computeShelf({ arrivals: result.items })).toMatchObject({ inG: 500, inRub: 6102.51 });
+  });
+
+  it("сохраняет приоритет напечатанной суммы над стоимостью за 50 г", () => {
+    const result = preview(["Товар", "Вес, г", "Стоимость за 50 г", "Сумма"], [["А", 150, "610,25", "1830,74"]]);
+    expect(result.items[0].price).toBe("1830.74");
+  });
+
+  it("получает одну сумму за одинаковую массу в граммах, килограммах и пачках", () => {
+    const result = preview(["Товар", "Ед.", "Количество", "Фасовка, г", "Цена за 50 г"], [
+      ["А", "г", "187,5", "", "610,25"], ["Б", "кг", "0,1875", "", "610,25"], ["В", "шт", 3, "62,5", "610,25"],
+    ]);
+    expect(result.items).toMatchObject(Array(3).fill({ grams: "187.5", price: "2288.44" }));
+  });
+
+  it("применяет цену за несколько пачек к количеству, а не к общему весу", () => {
+    const headers = ["Товар", "Кол-во", "Вес пачки, г", "Вес, г", "Цена за 2 шт."];
+    const lines = [["А", 3, 125, 375, "610,25"]];
+    expect(preview(headers, lines).items).toMatchObject([{ grams: "375", packG: "125", price: "915.38" }]);
+    expect(preview(headers, lines, { unit: "g", colQty: "3" }).error).toContain("количество пачек");
+  });
+
+  it("при ручной сверке принимает вес цены в граммах независимо от фасовки", () => {
+    const headers = ["Товар", "Кол-во, шт", "Фасовка, г", "Цена"];
+    const check = priceG => preview(headers, [["А", 2, 75, "610,25"]], { priceMode: "customMass", priceG });
+    expect(check("62,5").items[0]).toMatchObject({ price: "1464.6", grams: "150", packG: "75" });
+    for (const raw of ["", "0", "-2", "6 2,5", "0,05 кг"]) expect(check(raw).error).toContain("граммах");
+  });
+
+  it.each(["0 г", "50–100 г", "50/100 г", "50 г / 100 г", "50 г или 100 г", "5 0 г", "1,5 шт."])(
+    "для «%s» требует явного выбора до расчёта", portion => {
+      const headers = ["Товар", "Вес, г", "Цена за " + portion];
+      const lines = [["А", "150", "610,25"]];
+      expect(preview(headers, lines).error).toContain("Как указана цена");
+      expect(preview(headers, lines, { priceMode: "100g" }).items[0].price).toBe("915.38");
+    });
+});
+
 describe("цена единицы при наличии отдельного общего веса", () => {
   it.each(["Цена со скидкой", "Цена за 1 ед. со скидкой", "Стоимость за единицу со скидкой", "Стоимость единицы после скидки"])(
     "«%s» относится к количеству в единицах строки", field => {

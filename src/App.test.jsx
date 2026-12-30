@@ -203,6 +203,56 @@ describe("навигация", () => {
 /* ═══════════════════ 2. Импорт накладной Excel ═══════════════════ */
 
 describe("импорт накладной .xlsx", () => {
+  it("цена за указанную порцию сохраняет выбор при возврате из предпросмотра", async () => {
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByText("1 Приход"));
+    const text = "Товар;Вес, г;Цена за 50 г;Цена за 0 г\nГруша;150;610,25;610,25";
+    const file = new File([text], "test.csv", { type: "text/csv" });
+    file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+    upload(container, ".xlsx,.xls,.csv", file);
+    await screen.findByText("Что в каких колонках");
+    const selectPrice = value => fireEvent.change(fieldByLabel("Как указана цена"), { target: { value } });
+    const preview = () => fireEvent.click(screen.getByText("Показать, что получилось"));
+    const back = () => fireEvent.click(screen.getByText("Изменить колонки"));
+    const custom = fieldByLabel("Как указана цена").value;
+    expect(fieldByLabel("Как указана цена").selectedOptions[0].textContent).toBe("За 50 г");
+    fireEvent.change(fieldByLabel("Сумма или цена"), { target: { value: "3" } });
+    preview();
+    expect(screen.getByRole("status")).toHaveTextContent("Как указана цена");
+    expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toEqual([]);
+    selectPrice("customMass");
+    const weight = () => fieldByLabel("Вес для цены");
+    fireEvent.change(weight(), { target: { value: "6 2,5" } });
+    preview();
+    expect(screen.getByRole("status")).toHaveTextContent("граммах");
+    expect(weight()).toHaveValue("6 2,5");
+    fireEvent.change(weight(), { target: { value: "62,5" } });
+    preview();
+    expect(screen.getByText("150 г · 1 464,6 ₽")).toBeInTheDocument();
+    expect(screen.getByText("По колонке «Цена за 0 г»")).toBeInTheDocument();
+    expect(screen.getByText("Цена за 62,5 г · вручную")).toBeInTheDocument();
+    back();
+    expect(weight()).toHaveValue("62,5");
+    fireEvent.change(fieldByLabel("Сумма или цена"), { target: { value: "2" } });
+    expect(fieldByLabel("Как указана цена")).toHaveValue(custom);
+    selectPrice("customMass");
+    expect(weight()).toHaveValue("");
+    selectPrice("total");
+    preview();
+    expect(screen.getByText("150 г · 610,25 ₽")).toBeInTheDocument();
+    back();
+    expect(fieldByLabel("Как указана цена")).toHaveValue("total");
+    selectPrice(custom);
+    preview();
+    expect(screen.getByText("150 г · 1 830,75 ₽")).toBeInTheDocument();
+    expect(screen.getByText("По колонке «Цена за 50 г»")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Добавить всё в приход"));
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toMatchObject([
+      { name: "Груша", grams: "150", price: "1830.75" },
+    ]));
+  });
+
   it("возвраты в накладной не попадают в приход и не меняют сохранённую поставку", async () => {
     seed({ arrivals: [{ id: "original", name: "Лайм", grams: "50", price: "100" }] });
     const { container } = await boot();

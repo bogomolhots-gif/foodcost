@@ -8,7 +8,7 @@ import { canOpenStation } from "./food-start.js";
 import { createStationStorage } from "./storage.js";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, rememberInvoiceFiles, previousInvoiceMatch, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
-import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoiceUnit, invoiceUsesPacks, previewInvoice, readSpreadsheet } from "./invoice.js";
+import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceBasis, invoiceUnit, invoiceUsesPacks, previewInvoice, readSpreadsheet } from "./invoice.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
@@ -433,6 +433,13 @@ function PurchaseSource({ value, onChange }) {
         onChange={event => onChange({ purchaseDate: event.target.value })} />
     </label>}
   </>;
+}
+
+function invoicePriceOptions(header) {
+  const { mode, quantity } = invoicePriceBasis(header);
+  if (mode === "check") return [["check", "Уточните цену"]];
+  if (mode !== "mass" && mode !== "batch") return [];
+  return [[mode, `За ${quantity.toLocaleString("ru-RU", { maximumSignificantDigits: 15 })} ${mode === "mass" ? "г" : "шт."}`]];
 }
 
 const Pick = ({ label, hint, value, onChange, options, disabled }) => (
@@ -2675,7 +2682,7 @@ function FoodCostStation({ tg, current }) {
                   onChange={(colSum) => {
                     const samples = imp.grid.slice(imp.headerRow + 1, imp.headerRow + 26);
                     const { colQty, unit, priceMode } = inferInvoiceColumns(imp.headers, samples, colSum);
-                    setImp({ ...imp, colSum, priceMode, ...(imp.manualQty ? {} : { colQty, unit }), error: null });
+                    setImp({ ...imp, colSum, priceMode, priceG: "", ...(imp.manualQty ? {} : { colQty, unit }), error: null });
                   }}
                   options={[["", "Выберите колонку"], ...imp.headers.map((h, i) => [String(i), h])]} />
                 <Pick label="Единицы" hint={imp.unit === "row" ? imp.headers[imp.colUnit] : undefined}
@@ -2683,8 +2690,10 @@ function FoodCostStation({ tg, current }) {
                   options={[...(imp.colUnit ? [["row", "По строкам"]] : []), ["g", "Граммы"], ["kg", "Килограммы"], ["pcs", "Пачки"]]} />
                 <Pick label="Как указана цена" value={imp.priceMode === "unit" && imp.unit !== "row" ? imp.unit : imp.priceMode}
                   onChange={(v) => setImp({ ...imp, priceMode: v, error: null })}
-                  options={[["total", "За строку"], ...(imp.unit === "row" ? [["unit", "За единицу"]] : []),
-                    ["pcs", "За пачку"], ["g", "За грамм"], ["100g", "За 100 г"], ["kg", "За кг"]]} />
+                  options={[...invoicePriceOptions(imp.headers[imp.colSum]), ["total", "За строку"], ...(imp.unit === "row" ? [["unit", "За единицу"]] : []),
+                    ["pcs", "За пачку"], ["g", "За грамм"], ["100g", "За 100 г"], ["kg", "За кг"], ["customMass", "За другой вес"]]} />
+                {imp.priceMode === "customMass" && <Field label="Вес для цены" hint="за сколько граммов" unit="г"
+                  placeholder="50" value={imp.priceG ?? ""} onChange={priceG => setImp({ ...imp, priceG, error: null })} />}
                 {showInvoicePacks && <>
                   <Pick label="Фасовка" value={imp.colPack ?? "choose"}
                     onChange={(v) => v !== "choose" && setImp({ ...imp, colPack: v, packUnit: invoicePackUnit(imp.headers[v]), error: null })}
@@ -2721,10 +2730,12 @@ function FoodCostStation({ tg, current }) {
                     <span>{f(stagedTotals.rub, 2)} ₽</span>
                   </span>
                 </div>
-                {imp.mapping.hasDiscount && <div className="row">
+                {(imp.mapping.hasDiscount || ["mass", "batch", "customMass"].includes(imp.mapping.priceMode)) && <div className="row">
                   <span className="lb invoice-name">
                     <b>По колонке «{imp.mapping.headers[imp.mapping.colSum]}»</b>
-                    <small>Скидку отдельно не вычитаем. Сверьте итог с накладной.</small>
+                    {imp.mapping.priceMode === "customMass" && <small>Цена за {imp.mapping.priceG.trim()} г · вручную</small>}
+                    <small>{imp.mapping.hasDiscount ? "Скидку отдельно не вычитаем. Сверьте итог с накладной."
+                      : "Округляем сумму каждой позиции до копеек."}</small>
                   </span>
                 </div>}
                 {imp.weightWarnings && <InvoiceWeightWarning rows={imp.weightWarnings}
