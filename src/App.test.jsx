@@ -593,6 +593,161 @@ describe("импорт накладной .pdf", () => {
 /* ═══════════════════ 4. Ручной приход ═══════════════════ */
 
 describe("ручной приход · партия и ароматы", () => {
+  describe("защита удаления поставок", () => {
+    const data = () => JSON.parse(localStorage.getItem(KEY));
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    const remove = "Убрать накладную Север.csv";
+    const edit = (value = "96,88") => {
+      click("Исправить поставку Лайм");
+      fireEvent.change(fieldByLabel("Вес поставки"), { target: { value } });
+    };
+    const pending = name => {
+      let finish;
+      window.confirm.mockReturnValueOnce(new Promise(done => { finish = done; }));
+      click(name);
+      return () => act(async () => finish(true));
+    };
+
+    beforeEach(async () => {
+      seed({ arrivals: [
+        { id: "a", invoiceId: "first", name: "Лайм", grams: "125", price: "625" },
+        { id: "b", invoiceId: "first", name: "Вишня", grams: "75.5", price: "410.75" },
+        { id: "c", invoiceId: "other", name: "Манго", grams: "100", price: "500" },
+      ], invoices: [{ id: "first", name: "Север.csv" }, { id: "other", name: "Парк.csv" }],
+      inv: { Лайм: { end: "41,25" } } });
+      await boot();
+      click("1 Приход");
+    });
+
+    it("запоздалое согласие не удаляет накладную после сохранения правки строки", async () => {
+      const finish = pending(remove);
+      edit();
+      click("Сохранить поставку");
+      await finish();
+      expect(data().arrivals).toHaveLength(3);
+      expect(data().arrivals[0]).toMatchObject({ id: "a", grams: "96.88", invoiceId: "first" });
+      expect(data().invoices).toHaveLength(2);
+      expect(data().inv.Лайм.end).toBe("41,25");
+      cleanup();
+      await boot();
+      click("1 Приход");
+      expect(screen.getByRole("button", { name: remove })).toBeVisible();
+      expect(data().arrivals[0].grams).toBe("96.88");
+    });
+
+    it("запоздалое согласие оставляет незаписанную правку и связанные строки", async () => {
+      const finish = pending(remove);
+      edit();
+      await finish();
+      expect(data().arrivals).toHaveLength(3);
+      expect(fieldByLabel("Вес поставки")).toHaveValue("96,88");
+    });
+
+    it("при удалении нескольких строк предупреждает о правке и очищает её только после согласия", async () => {
+      edit();
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click(remove));
+      expect(window.confirm.mock.lastCall[0]).toContain("Правки поставки");
+      expect(window.confirm.mock.lastCall[0].replace(/\s+/g, " ")).toContain("2 позиции · 200,5 г · 1 035,75 ₽");
+      expect(screen.getByRole("button", { name: remove })).toHaveAccessibleDescription("Есть несохранённые правки");
+      expect(fieldByLabel("Вес поставки")).toHaveValue("96,88");
+      await act(async () => click(remove));
+      expect(data().arrivals.map(row => row.id)).toEqual(["c"]);
+      expect(data().invoices.map(file => file.id)).toEqual(["other"]);
+      click("Исправить поставку Манго");
+      expect(fieldByLabel("Вес поставки")).toHaveValue("100");
+      expect(window.confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it("удаляет только выбранную накладную и сохраняет чужой черновик", async () => {
+      edit();
+      await act(async () => click("Убрать накладную Парк.csv"));
+      expect(window.confirm).toHaveBeenCalledOnce();
+      expect(window.confirm.mock.lastCall[0]).toContain("1 позиция");
+      expect(window.confirm.mock.lastCall[0]).not.toContain("Правки поставки");
+      expect(data().arrivals.map(row => row.id)).toEqual(["a", "b"]);
+      expect(fieldByLabel("Вес поставки")).toHaveValue("96,88");
+      click("Сохранить поставку");
+      expect(data().arrivals[0].grams).toBe("96.88");
+    });
+
+    it("более поздний отказ отменяет раннее согласие, даже если строки те же", async () => {
+      const finish = pending(remove);
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click(remove));
+      await finish();
+      expect(data().arrivals).toHaveLength(3);
+      expect(data().invoices).toHaveLength(2);
+    });
+
+    it("старый ответ не удаляет накладную после изменения количества строк", async () => {
+      const finish = pending(remove);
+      fireEvent.click(screen.getAllByRole("button", { name: "Удалить поставку" })[1]);
+      await finish();
+      expect(window.confirm).toHaveBeenCalledOnce();
+      expect(data().arrivals.map(row => row.id)).toEqual(["a", "c"]);
+    });
+
+    it("подтверждение удаления одной исправляемой строки не переживает новый ввод", async () => {
+      edit();
+      let finish;
+      window.confirm.mockReturnValueOnce(new Promise(done => { finish = done; }));
+      const deleteRow = () => fireEvent.click(screen.getAllByRole("button", { name: "Удалить поставку" })[0]);
+      deleteRow();
+      expect(window.confirm).toHaveBeenCalledOnce();
+      fireEvent.change(fieldByLabel("Вес поставки"), { target: { value: "97,01" } });
+      await act(async () => finish(true));
+      expect(fieldByLabel("Вес поставки")).toHaveValue("97,01");
+      expect(data().arrivals).toHaveLength(3);
+      await act(async () => { deleteRow(); });
+      expect(data().arrivals.map(row => row.id)).toEqual(["b", "c"]);
+      expect(screen.queryByText("Сохранить поставку")).toBeNull();
+    });
+
+    it("удаление из недавней партии не теряет незаписанные правки", async () => {
+      fireEvent.change(fieldByLabel("Цена пачки"), { target: { value: "580" } });
+      addFlavor("Мята");
+      click("Исправить поставку Мята");
+      fireEvent.change(fieldByLabel("Вес поставки"), { target: { value: "171,25" } });
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Убрать"));
+      expect(data().arrivals).toHaveLength(4);
+      expect(fieldByLabel("Вес поставки")).toHaveValue("171,25");
+      await act(async () => click("Убрать"));
+      expect(data().arrivals).toHaveLength(3);
+      expect(screen.queryByText("Сохранить поставку")).toBeNull();
+      expect(screen.queryByText("Внесено сейчас · 1")).toBeNull();
+      click("Исправить поставку Лайм");
+      expect(window.confirm).toHaveBeenCalledTimes(2);
+    });
+
+    it("запоздалая очистка всех расчётов не удаляет накладные после возврата к правкам", async () => {
+      edit();
+      click("4 Отчёт");
+      const finish = pending("Очистить расчёты");
+      expect(window.confirm.mock.lastCall[0]).toContain("Правки поставки");
+      click("1 Приход");
+      fireEvent.change(fieldByLabel("Сумма поставки"), { target: { value: "624,85" } });
+      await finish();
+      expect(data().arrivals).toHaveLength(3);
+      expect(data().invoices).toHaveLength(2);
+      expect(fieldByLabel("Вес поставки")).toHaveValue("96,88");
+      expect(fieldByLabel("Сумма поставки")).toHaveValue("624,85");
+    });
+
+    it("чистый редактор не добавляет вопросов к обычному удалению", async () => {
+      edit("125,00");
+      await act(async () => click(remove));
+      expect(window.confirm).toHaveBeenCalledOnce();
+      expect(window.confirm.mock.lastCall[0]).not.toContain("Правки поставки");
+      expect(data().arrivals.map(row => row.id)).toEqual(["c"]);
+      click("Исправить поставку Манго");
+      click("Удалить поставку");
+      expect(window.confirm).toHaveBeenCalledOnce();
+      expect(data().arrivals).toHaveLength(0);
+    });
+  });
+
   describe("защита ввода прихода", () => {
     const click = name => fireEvent.click(screen.getByRole("button", { name }));
     const change = (field, value) => fireEvent.change(field, { target: { value } });

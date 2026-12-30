@@ -1786,9 +1786,12 @@ function FoodCostStation({ tg, current }) {
     buzz("success");
   };
 
-  const removeReceipt = (id) => {
-    setD(p => ({ ...p, arrivals: p.arrivals.filter(row => row.id !== id) }));
-    if (receiptDraft?.id === id) setReceiptDraft(null);
+  const removeReceipt = async (id) => {
+    const editing = receiptDraft?.id === id;
+    if (editing && changedReceipt && !(await confirmDiscard("Убрать поставку из прихода?", editWarning))) return;
+    setD(p => p === d ? { ...p, arrivals: p.arrivals.filter(row => row.id !== id) } : p);
+    if (editing) setReceiptDraft(null);
+    if (session.includes(id)) setSession(ids => ids.filter(item => item !== id));
     setReceiptNote("");
   };
 
@@ -2020,10 +2023,18 @@ function FoodCostStation({ tg, current }) {
     }
   };
 
+  const dirtyInvoiceId = changedReceipt ? receiptDraft.invoiceId : null;
   const removeInvoice = async (invoice) => {
-    if (!(await ask(`Убрать накладную и ${invoice.rows} позиций прихода?`))) return;
-    setD(p => p.venueId === d.venueId ? ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
+    const editing = receiptDraft?.invoiceId === invoice.id;
+    const positions = { one: "позиция", few: "позиции" }[plurality.select(invoice.rows)] || "позиций";
+    const name = String(invoice.name ?? "").replace(/\s+/g, " ").trim();
+    const label = name && name.length <= 80 ? ` «${name}»` : "";
+    const question = `Убрать накладную${label}?\n${invoice.rows} ${positions} · ${weight(invoice.grams)} г · ${money(invoice.rub)} ₽.`;
+    if (!(await confirmDiscard(question, editing ? editWarning : ""))) return;
+    setD(p => p === d ? ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
       invoices: (p.invoices || []).filter(item => item.id !== invoice.id) }) : p);
+    if (editing) setReceiptDraft(null);
+    setReceiptNote("");
   };
 
   /* ── отчёт ── */
@@ -2568,8 +2579,10 @@ function FoodCostStation({ tg, current }) {
                 <div className="row" key={invoice.id}>
                   <span className="lb two invoice-name"><b>{invoice.name}</b>
                     <small>{invoice.rows} поз. · {weight(invoice.grams)} г · {money(invoice.rub, 1)} ₽</small>
-                    {invoice.supplier && <small>{invoice.supplier}</small>}</span>
+                    {invoice.supplier && <small>{invoice.supplier}</small>}
+                    {invoice.id === dirtyInvoiceId && <small className="warn" id="food-invoice-draft">Есть несохранённые правки</small>}</span>
                   <button className="del" aria-label={`Убрать накладную ${invoice.name}`}
+                    aria-describedby={invoice.id === dirtyInvoiceId ? "food-invoice-draft" : undefined}
                     onClick={() => removeInvoice(invoice)}>✕</button>
                 </div>
               ))}
@@ -2637,9 +2650,7 @@ function FoodCostStation({ tg, current }) {
                     <div className="row" key={a.id}>
                       <span className="lb two"><b>{a.name}</b>
                         <small>{a.brand ? a.brand + " · " : ""}{weight(n(a.grams))} г · {weight(n(a.price))} ₽</small></span>
-                      <button className="del" aria-label="Убрать"
-                        onClick={() => { setD((p) => ({ ...p, arrivals: p.arrivals.filter((x) => x.id !== a.id) }));
-                          setSession((x) => x.filter((i) => i !== a.id)); }}>✕</button>
+                      <button className="del" aria-label="Убрать" onClick={() => removeReceipt(a.id)}>✕</button>
                     </div>
                   ))}
                   <Stat label={`Внесено сейчас · ${sessionRows.length}`}
