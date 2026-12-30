@@ -1864,6 +1864,7 @@ it("графики сохраняют сотые грамма реализаци
   };
   expect.soft(chart("Реализация")).toHaveTextContent("99,99 г−0,01 г к прошлому");
   expect.soft(chart("Закладка")).toHaveTextContent("13,51 г+0,01 г к прошлому");
+  expect.soft(screen.getByText(/реализация 99,99 г/)).toHaveTextContent("закладка 13,51 г");
   const history = decodeURIComponent(screen.getByRole("link", { name: "Скачать историю CSV" }).getAttribute("href"));
   expect(history).toContain(";13,51;99,99;");
 });
@@ -2190,6 +2191,97 @@ describe("защита от повторного прихода", () => {
       await screen.findByText("Накладные за период · 1");
       return container;
     };
+
+    const countFile = (kg, slow = false) => {
+      const bytes = new TextEncoder().encode("Товар;Ед.;Остаток\nЛайм;кг;" + kg);
+      const file = new File([bytes], "Полка.csv", { type: "text/csv" });
+      let finish;
+      file.arrayBuffer = () => slow ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(bytes.buffer);
+      fireEvent.change(screen.getByLabelText("Файл замеров"), { target: { files: [file] } });
+      return () => act(async () => { finish(bytes.buffer); });
+    };
+
+    it("сверка замеров перед закрытием сохраняет файл при отказе и переносит применённый вес", async () => {
+      await accepted();
+      click("2 Остатки");
+      countFile("0,34125");
+      await screen.findByText("Будет обновлено");
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Закрыть период и начать новый"));
+      expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Замеры из файла не запишутся"));
+      expect(data().history).toHaveLength(0);
+      click("Проверить замеры из файла");
+      expect(screen.getByRole("region", { name: "Импорт замеров" })).toHaveFocus();
+      expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("375");
+      click("Применить замеры");
+      expect(screen.queryByText("Проверить замеры из файла")).toBeNull();
+      await close();
+      expect(window.confirm.mock.lastCall[0]).not.toMatch(/Замеры из файла/);
+      expect(data().inv.Лайм).toEqual({ start: "341.25", end: "" });
+      expect(Number(data().prices.Лайм)).toBeCloseTo(1830.75 / 375);
+      expect(data().history[0]).toMatchObject({ usedG: 33.75, stockG: 341.25 });
+      cleanup();
+      await boot();
+      click("4 Отчёт");
+      click("Вернуть последний период");
+      await screen.findByText("Пересчитайте полку");
+      expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("341.25");
+      expect(data().arrivals).toMatchObject([{ grams: "375", price: "1830.75" }]);
+      expect(data().invoices).toHaveLength(1);
+      expect(data().history).toHaveLength(0);
+    });
+
+    it("сверка замеров перед возвратом позволяет вернуться к файлу, совпадение не требует решения", async () => {
+      await accepted();
+      click("2 Остатки");
+      countFile("0,375");
+      await screen.findByText("Совпало с полкой");
+      expect(screen.queryByText("Проверить замеры из файла")).toBeNull();
+      await close();
+      expect(window.confirm.mock.lastCall[0]).not.toMatch(/Замеры из файла/);
+      click("2 Остатки");
+      countFile("0,34125");
+      await screen.findByText("Будет обновлено");
+      click("4 Отчёт");
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Вернуть последний период"));
+      expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Замеры из файла не запишутся"));
+      click("Проверить замеры из файла");
+      expect(screen.getByRole("region", { name: "Импорт замеров" })).toHaveFocus();
+      click("Отменить импорт замеров");
+      click("4 Отчёт");
+      expect(screen.queryByText("Проверить замеры из файла")).toBeNull();
+      click("Вернуть последний период");
+      await screen.findByText("Пересчитайте полку");
+      expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("375");
+    });
+
+    it("сверка замеров отменяет устаревшее подтверждение после выбора файла в той же вкладке", async () => {
+      await accepted();
+      click("2 Остатки");
+      let confirm;
+      window.confirm.mockReturnValueOnce(new Promise(done => { confirm = done; }));
+      click("Закрыть период и начать новый");
+      countFile("0,34125");
+      await screen.findByText("Будет обновлено");
+      await act(async () => confirm(true));
+      expect(data().history).toHaveLength(0);
+      expect(data().arrivals).toHaveLength(1);
+      expect(screen.getByText("Применить замеры")).toBeVisible();
+    });
+
+    it("сверка замеров предупреждает о чтении и не применяет запоздалый файл к следующему периоду", async () => {
+      await accepted();
+      click("2 Остатки");
+      const finish = countFile("0,34125", true);
+      await close();
+      expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Замеры из файла не запишутся"));
+      await finish();
+      click("2 Остатки");
+      expect(screen.queryByText("Будет обновлено")).toBeNull();
+      expect(screen.getByLabelText("Лайм: было")).toHaveValue("375");
+      expect(screen.getByLabelText("Лайм: осталось")).toHaveValue("");
+    });
 
     it("считает средний грамм по складу из начального остатка и новых закупок", async () => {
       const container = await accepted();

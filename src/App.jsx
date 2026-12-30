@@ -1038,7 +1038,7 @@ function OpeningStock({ rows, apply }) {
 }
 
 function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
-  return <Section title="Импорт замеров" footer="Шаблон содержит названия и бренды из полки. Заполните столбец «Осталось г».">
+  return <Section id="food-measurement-import" title="Импорт замеров" footer="Шаблон содержит названия и бренды из полки. Заполните столбец «Осталось г».">
     <a className="row tap" download="foodcost-остатки.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent(csv)}>
       Скачать шаблон остатков</a>
     <label className="row tap">
@@ -1801,11 +1801,26 @@ function FoodCostStation({ tg, current }) {
     setSession([]);
   };
   const periodRequest = useRef(null);
-  React.useLayoutEffect(() => { periodRequest.current = null; }, [d, tab]);
+  // Selecting or finishing a file can change what a confirmation would discard.
+  React.useLayoutEffect(() => { periodRequest.current = null; }, [d, tab, measurements]);
+  const pendingMeasurements = measurements?.loading ? "Файл замеров ещё читается"
+    : measurementPlan?.changes?.length ? `Не записано замеров · ${f(measurementPlan.changes.length)}`
+    : measurementPlan?.problems?.length ? `Строк для проверки · ${f(measurementPlan.problems.length)}` : "";
+  const reviewMeasurements = pendingMeasurements && <>
+    <div className="row" role="status"><span className="lb">
+      <b>{pendingMeasurements}</b>
+      <small>При смене периода файл закроется без записи.</small>
+    </span></div>
+    <Tap onClick={() => {
+      setGuideTarget({ id: "food-measurement-import" });
+      setTab("inv");
+    }}>Проверить замеры из файла</Tap>
+  </>;
   const confirmPeriod = async question => {
     const pending = {};
     periodRequest.current = pending;
-    const warning = (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
+    const warning = (pendingMeasurements ? " Замеры из файла не запишутся." : "")
+      + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
       + (receiptDraft ? " Правки поставки не сохранятся." : "");
     return await ask(question + warning) && periodRequest.current === pending;
   };
@@ -1814,7 +1829,7 @@ function FoodCostStation({ tg, current }) {
     if (needsReportFix) return;
     const missing = shelf.unmeasuredCount;
     const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
-      (shelf.openingPricesMissing ? ` Для ${shelf.openingPricesMissing} позиций нужна цена начального остатка.` : "");
+      (shelf.openingPricesMissing ? ` Без начальной цены ещё ${aromas(shelf.openingPricesMissing)}.` : "");
     if (!(await confirmPeriod("Закрыть период? Перенесём остатки, обнулим поставки." + note))) return;
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
@@ -2851,6 +2866,7 @@ function FoodCostStation({ tg, current }) {
 
                 <Section id={guideTargets.closing.id} label="Закрытие периода"
                   footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
+                  {reviewMeasurements}
                   <Tap onClick={closePeriod} disabled={needsReportFix}>Закрыть период и начать новый</Tap>
                 </Section>
               </>
@@ -3115,12 +3131,15 @@ function FoodCostStation({ tg, current }) {
 
             {(d.history || []).length > 0 && (
               <Section title={`Закрытые периоды · ${d.history.length}`}>
-                {lastClosure(d) && <Tap onClick={reopenPeriod}>Вернуть последний период</Tap>}
+                {lastClosure(d) && <>
+                  {reviewMeasurements}
+                  <Tap onClick={reopenPeriod}>Вернуть последний период</Tap>
+                </>}
                 {d.history.map((h) => (
                   <div className="row" key={h.id}>
                     <span className="lb two"><b>{shortDate(h.closedAt)} · {weight(h.days)} дн.</b>
-                      <small>реализация {f(h.usedG / 1000, 1)} кг · food cost {f(h.fc, 1)}%
-                        {h.factGrams > 0 ? ` · закладка ${f(h.factGrams, 1)} г` : ""}</small></span>
+                      <small>реализация {weight(n(h.usedG))} г · food cost {f(h.fc, 1)}%
+                        {h.factGrams > 0 ? ` · закладка ${dose(h.factGrams)}\u00a0г` : ""}</small></span>
                     <span className="out">{money(h.total, 1)} ₽</span>
                     <button className="del" aria-label="Удалить период"
                       onClick={async () => { if (await ask("Удалить этот период из истории?"))
