@@ -2,7 +2,8 @@
 import { foodRequests as requests, stubFoodFetch } from "./food-fetch.fixture.js";
 import React, { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { webcrypto } from "node:crypto";
 import "@testing-library/jest-dom/vitest";
 import App from "./App.jsx";
 import { DEFAULTS } from "./calc.js";
@@ -96,6 +97,214 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe("черновик чаши после перезагрузки", () => {
+  const key = "foodcost:station:v3:" + account;
+  const saved = () => JSON.parse(localStorage.getItem(key)).data;
+  const parts = [{ key: "Лайм", label: "Лайм", grams: "15" }];
+  const data = { seenDemo: true, mixQuote: parts, inv: { Лайм: { start: "50" } }, prices: { Лайм: "6" },
+    menuRecipes: [{ id: "one", name: "Утро", price: "900", parts }],
+    venueArchives: [{ id: "two", name: "Парк", data: { ...DEFAULTS, mixQuote: parts } }] };
+  const name = () => screen.getByPlaceholderText("Например, Тёплый вечер");
+  const draft = () => Object.keys(sessionStorage).filter(key => key.startsWith("foodcost:recipe:"));
+  const restore = () => screen.findByRole("button", { name: "Восстановить черновик" });
+  const reload = async () => { cleanup(); await boot(); };
+  async function start(editing = true) {
+    await boot();
+    if (editing) {
+      click("Меню чаш · 1");
+      click("Открыть чашу Утро");
+      click("Изменить название и цену");
+    } else {
+      click("Себестоимость микса");
+      click("Сохранить чашу в меню");
+    }
+    change(/^Название чаши/, "Закат");
+    change(/^Цена продажи/, "1150,5");
+    await waitFor(() => expect(draft()).toHaveLength(1));
+  }
+  beforeEach(() => {
+    vi.stubGlobal("crypto", webcrypto);
+    sessionStorage.clear();
+    saveStation(account, data);
+  });
+  afterEach(() => sessionStorage.clear());
+
+  it.each([true, false])("возвращает только ручной ввод после согласия, изменение существующей чаши %s", async editing => {
+    const original = saved();
+    await start(editing);
+    const text = JSON.stringify(sessionStorage);
+    expect(text).not.toMatch(/46001|Мастер|Проверочная станция|Лайм|Утро|79000000000|auth_date|initData/);
+    await reload();
+    await restore();
+    expect(screen.queryByPlaceholderText("Например, Тёплый вечер")).toBeNull();
+    click("Восстановить черновик");
+    expect(name()).toHaveValue("Закат");
+    expect(screen.getByLabelText(/^Цена продажи/)).toHaveValue("1150,5");
+    expect(saved()).toEqual(original);
+    click(editing ? "Сохранить изменения" : "Сохранить чашу");
+    expect(saved().menuRecipes).toHaveLength(editing ? 1 : 2);
+    expect(saved().menuRecipes[0]).toMatchObject({ name: "Закат", price: "1150.5", parts });
+    expect(draft()).toHaveLength(0);
+    await reload();
+    expect(screen.queryByText("Восстановить черновик")).toBeNull();
+  });
+
+  it("отказ удаляет только черновик, отмена не воскрешает отложенную запись", async () => {
+    await start();
+    await reload();
+    await restore();
+    click("Удалить черновик");
+    expect(draft()).toHaveLength(0);
+    click("Меню чаш · 1");
+    click("Открыть чашу Утро");
+    click("Изменить название и цену");
+    change(/^Название чаши/, "Другая чаша");
+    click("Отменить");
+    await reload();
+    expect(draft()).toHaveLength(0);
+    expect(saved().menuRecipes).toEqual(data.menuRecipes);
+  });
+
+  it.each(["другая учётная запись", "другая точка", "изменённый рецепт", "другой состав", "другая цена", "повреждение", "подмена"])
+  ("не предлагает устаревшие поля после перезапуска, %s", async reason => {
+    await start(!["другой состав", "другая цена"].includes(reason));
+    cleanup();
+    if (reason === "другая учётная запись") { saveStation(other, data); launch(other); }
+    if (reason === "другая точка") saveStation(account, { ...data, venueId: "two" });
+    if (reason === "изменённый рецепт") saveStation(account, { ...data,
+      menuRecipes: [{ ...data.menuRecipes[0], price: "700" }] });
+    if (reason === "другой состав") saveStation(account, { ...data, mixQuote: [{ ...parts[0], grams: "18" }] });
+    if (reason === "другая цена") saveStation(account, { ...data, price: "1270" });
+    if (reason === "повреждение") sessionStorage.setItem(draft()[0], "broken");
+    if (reason === "подмена") sessionStorage.setItem(draft()[0], sessionStorage.getItem(draft()[0]).replace("Закат", "Другое"));
+    await boot();
+    await waitFor(() => expect(draft()).toHaveLength(0));
+    expect(screen.queryByText("Восстановить черновик")).toBeNull();
+    expect(screen.queryByDisplayValue("Закат")).toBeNull();
+  });
+
+  it("подтверждённая смена точки и сброс очищают черновик, отказ сохраняет", async () => {
+    await start();
+    telegram.showConfirm = (_, done) => done(false);
+    click("Сменить заведение");
+    await act(async () => click("Открыть Парк"));
+    expect(draft()).toHaveLength(1);
+    telegram.showConfirm = (_, done) => done(true);
+    await act(async () => click("Открыть Парк"));
+    expect(draft()).toHaveLength(0);
+    expect(saved().venueId).toBe("two");
+    click("Сменить заведение");
+    click("Открыть " + profile.venue);
+    cleanup();
+    await start(false);
+    click("4 Отчёт");
+    await act(async () => click("Очистить расчёты"));
+    expect(draft()).toHaveLength(0);
+    expect(saved().menuRecipes).toEqual([]);
+  });
+
+  it.each([false, true])("удаление другой чаши сохраняет черновик, ответ с задержкой %s", async late => {
+    await start();
+    cleanup();
+    const second = { id: "two", name: "Ночь", price: "750", parts };
+    saveStation(account, { ...data, menuRecipes: [...data.menuRecipes, second] });
+    await boot();
+    await restore();
+    click("Меню чаш · 2");
+    click("Открыть чашу Ночь");
+    let answer;
+    telegram.showConfirm = (_, done) => { answer = done; };
+    click("Убрать из меню");
+    if (late) click("Восстановить черновик");
+    await act(async () => answer(true));
+    if (!late) click("Восстановить черновик");
+    expect(draft()).toHaveLength(1);
+    expect(name()).toHaveValue("Закат");
+    expect(saved().menuRecipes).toHaveLength(late ? 2 : 1);
+    click("Сохранить изменения");
+    expect(saved().menuRecipes[0]).toMatchObject({ id: "one", name: "Закат" });
+    expect(draft()).toHaveLength(0);
+  });
+
+  it("запоздалое согласие на удаление не стирает свежую цену в открытом черновике", async () => {
+    await start();
+    let answer;
+    telegram.showConfirm = (_, done) => { answer = done; };
+    click("Убрать из меню");
+    change(/^Цена продажи/, "1320");
+    await act(async () => answer(true));
+    expect(saved().menuRecipes).toEqual(data.menuRecipes);
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(draft()[0])).price).toBe("1320"));
+    await reload();
+    await restore();
+    click("Восстановить черновик");
+    expect(screen.getByLabelText(/^Цена продажи/)).toHaveValue("1320");
+  });
+
+  it("при отказе хранилища позволяет вручную сохранить изменения", async () => {
+    const blocked = vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => { throw new Error("blocked"); });
+    try {
+      await boot();
+      click("Меню чаш · 1");
+      click("Открыть чашу Утро");
+      click("Изменить название и цену");
+      blocked.mockClear();
+      change(/^Название чаши/, "Закат");
+      await waitFor(() => expect(blocked).toHaveBeenCalled());
+      expect(name()).toHaveValue("Закат");
+      click("Сохранить изменения");
+      expect(saved().menuRecipes[0].name).toBe("Закат");
+    } finally { blocked.mockRestore(); }
+  });
+
+  it("не оставляет в черновике название с контактом и не изменяет меню", async () => {
+    await start();
+    change(/^Название чаши/, "Заказ +7 000 000-00-00");
+    expect(draft()).toHaveLength(0);
+    change(/^Название чаши/, "user@example.test");
+    await reload();
+    expect(draft()).toHaveLength(0);
+    expect(saved().menuRecipes).toEqual(data.menuRecipes);
+  });
+
+  it("подтверждённое удаление профиля очищает черновик, ошибка оставляет ввод", async () => {
+    await start();
+    const admin = vi.fn().mockResolvedValueOnce(response({ ok: false })).mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", admin);
+    telegram.showConfirm = (_, done) => done(true);
+    click("Профиль");
+    await act(async () => click("Удалить профиль и данные"));
+    expect(draft()).toHaveLength(1);
+    await act(async () => click("Удалить профиль и данные"));
+    await screen.findByRole("button", { name: "Начать считать" });
+    expect(draft()).toHaveLength(0);
+    expect(saved().profile).toBeNull();
+    expect(JSON.stringify(admin.mock.calls)).not.toContain("Закат");
+  });
+
+  it("отмена одной из двух восстановленных форм оставляет вторую до сохранения", async () => {
+    await start();
+    click("Себестоимость микса");
+    click("Сохранить чашу в меню");
+    const region = () => within(screen.getByRole("region", { name: "Себестоимость микса" }));
+    change(/^Название чаши/, "Летний вечер", region());
+    await waitFor(() => expect(draft()).toHaveLength(2));
+    await reload();
+    await restore();
+    click("Восстановить черновик");
+    await restore();
+    click("Восстановить черновик");
+    expect(region().getByLabelText(/^Название чаши/)).toHaveValue("Летний вечер");
+    click("Отменить", region());
+    expect(draft()).toHaveLength(1);
+    expect(name()).toHaveValue("Закат");
+    click("Сохранить изменения");
+    expect(draft()).toHaveLength(0);
+    expect(saved().menuRecipes).toHaveLength(1);
+    expect(saved().menuRecipes[0].name).toBe("Закат");
+  });
 });
 
 async function openConflict() {

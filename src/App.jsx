@@ -15,6 +15,7 @@ import { readMixRecipe } from "./recipe-paste.js";
 import { readRecipeLink } from "./recipe-link.js";
 import VenueHelp from "./VenueHelp.jsx";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
+import { useRecipeSession } from "./recipe-session.js";
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
 import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
@@ -820,17 +821,24 @@ function useRecipeDraft(changed, setPendingRecipes) {
   }, [changed, setPendingRecipes]);
 }
 
-function MenuFields({ initial = {}, usedNames, onSave, onClose, submit, setPendingRecipes }) {
+function MenuFields({ initial = {}, usedNames, onSave, onClose, submit, setPendingRecipes, session }) {
   const original = useRef({ name: initial.name ?? "", price: initial.price ?? "" }).current;
-  const [name, setName] = useState(original.name);
-  const [price, setPrice] = useState(original.price);
-  useRecipeDraft(name.trim() !== original.name || price !== original.price, setPendingRecipes);
+  const [name, setName] = useState(session.resumed?.name ?? original.name);
+  const [price, setPrice] = useState(session.resumed?.price ?? original.price);
+  const changed = (title, sale) => title.trim() !== original.name || sale !== original.price;
+  useRecipeDraft(changed(name, price), setPendingRecipes);
+  const update = (title, sale) => {
+    setName(title);
+    setPrice(sale);
+    if (changed(title, sale)) session.remember(initial.id ?? null, title, sale);
+    else session.clear();
+  };
   const duplicate = usedNames.has(menuNameKey(name));
   const roundedPrice = r2(nonnegativeDecimal(price));
   const valid = !!menuNameKey(name) && !duplicate && (!price.trim() || (Number.isFinite(roundedPrice) && roundedPrice > 0));
   return <form onSubmit={event => { event.preventDefault(); if (valid) onSave({ name, price }); }}>
-    <Text label="Название чаши" value={name} maxLength={60} placeholder="Например, Тёплый вечер" onChange={setName} />
-    <Field label="Цена продажи" unit="₽" value={price} placeholder="Необязательно" onChange={setPrice} />
+    <Text label="Название чаши" value={name} maxLength={60} placeholder="Например, Тёплый вечер" onChange={value => update(value, price)} />
+    <Field label="Цена продажи" unit="₽" value={price} placeholder="Необязательно" onChange={value => update(name, value)} />
     {duplicate && <div className="row alert" role="status">Чаша с таким названием уже есть</div>}
     <button type="submit" className="row tap" disabled={!valid}>{submit}</button>
     <Tap tone="sub" onClick={onClose}>Отменить</Tap>
@@ -876,7 +884,7 @@ function RecipeStock({ capacity, onMeasure }) {
   </>;
 }
 
-function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onMeasure, setPendingRecipes }) {
+function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onMeasure, setPendingRecipes, session }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(false);
@@ -890,7 +898,14 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onM
   const chosen = priced.find(row => row.id === selected);
   const search = menuNameKey(query);
   const matching = search ? choices.filter(row => menuNameKey(row.name).includes(search)) : choices;
-  const select = id => { setSelected(id); setEditing(false); };
+  React.useLayoutEffect(() => {
+    if (!session.resumed) return;
+    setOpen(true);
+    setSelected(session.resumed.id);
+    setEditing(true);
+  }, [session.resumed]);
+  const finish = () => { session.clear(); setEditing(false); };
+  const select = id => { setSelected(id); if (editing) finish(); };
   return <Section id={guideTargets.menu.id} label="Меню чаш">
     <Tap onClick={() => { setOpen(value => !value); select(null); }}>
       {open ? "Свернуть меню" : `Меню чаш · ${entries.length}`}
@@ -906,10 +921,10 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onM
         tone={chosen.remaining < 0 ? "warn" : undefined} />}
       {!invalidCost && chosen.foodCost !== null && <Stat label="Food cost" value={`${f(chosen.foodCost, 1)}%`} />}
       {!invalidCost && chosen.targetPrice !== null && <Stat label={`Цена при цели ${f(cost.targetFoodCost, 1)}%`} value={`${f(chosen.targetPrice)} ₽`} />}
-      {editing ? <MenuFields initial={chosen} submit="Сохранить изменения" setPendingRecipes={setPendingRecipes}
+      {editing ? <MenuFields key={chosen.id} initial={chosen} submit="Сохранить изменения" setPendingRecipes={setPendingRecipes} session={session}
         usedNames={new Set(entries.filter(row => row.id !== chosen.id).map(row => menuNameKey(row.name)))}
-        onSave={fields => { if (onChange(fields, chosen.id)) setEditing(false); }} onClose={() => setEditing(false)} />
-        : <Tap onClick={() => setEditing(true)}>Изменить название и цену</Tap>}
+        onSave={fields => { if (onChange(fields, chosen.id)) finish(); }} onClose={finish} />
+        : <Tap disabled={!!session.offer} onClick={() => setEditing(true)}>Изменить название и цену</Tap>}
       <Tap tone="red" onClick={() => onRemove(chosen)}>Убрать из меню</Tap>
       <Tap tone="sub" onClick={() => select(null)}>Вернуться к списку чаш</Tap>
     </> : <>
@@ -937,7 +952,7 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onM
   </Section>;
 }
 
-function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure, setPendingRecipes }) {
+function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure, setPendingRecipes, session }) {
   const [expanded, setExpanded] = useState(!!incoming);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -947,6 +962,12 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
   const [addingToMenu, setAddingToMenu] = useState(false);
   const [menuNotice, setMenuNotice] = useState("");
   useRecipeDraft(pasteOpen && !!pasted.trim() && pasted !== incoming, setPendingRecipes);
+  React.useLayoutEffect(() => {
+    if (!session.resumed) return;
+    setExpanded(true);
+    setAddingToMenu(true);
+  }, [session.resumed]);
+  const finish = () => { session.clear(); setAddingToMenu(false); };
   if (!expanded) return <Section id={guideTargets.mix.id} label="Себестоимость микса">
     <button className="fc-recipe-open" type="button" aria-label="Себестоимость микса" onClick={() => setExpanded(true)}>
       <span>Себестоимость микса</span>
@@ -1048,11 +1069,11 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
           : "Для расчёта укажите вес и цену каждого аромата."}</div>}
       {quote.lines.length > 0 && quote.lines.every(line => line.weight > 0) && (addingToMenu ?
         <MenuFields initial={{ price: cost.price > 0 ? String(cost.price) : "" }} submit="Сохранить чашу" setPendingRecipes={setPendingRecipes}
-          usedNames={new Set(menu.map(row => menuNameKey(row.name)))} onClose={() => setAddingToMenu(false)}
-          onSave={fields => { if (onMenuAdd(fields)) { setAddingToMenu(false); setMenuNotice("Чаша сохранена в меню"); } }} />
-        : <Tap onClick={() => { setMenuNotice(""); setAddingToMenu(true); }}>Сохранить чашу в меню</Tap>)}
+          session={session} usedNames={new Set(menu.map(row => menuNameKey(row.name)))} onClose={finish}
+          onSave={fields => { if (onMenuAdd(fields)) { finish(); setMenuNotice("Чаша сохранена в меню"); } }} />
+        : <Tap disabled={!!session.offer} onClick={() => { setMenuNotice(""); setAddingToMenu(true); }}>Сохранить чашу в меню</Tap>)}
       {menuNotice && <div className="row" role="status">{menuNotice}</div>}
-      <Tap tone="sub" onClick={() => { onFinish(); setPickerOpen(false); setSearch(""); closePaste(); setAddingToMenu(false); setMenuNotice(""); setExpanded(false); }}>
+      <Tap tone="sub" onClick={() => { onFinish(); setPickerOpen(false); setSearch(""); closePaste(); if (addingToMenu) finish(); setMenuNotice(""); setExpanded(false); }}>
         Свернуть расчёт микса
       </Tap>
     </Section>
@@ -1472,6 +1493,9 @@ function FoodCostStation({ tg, current }) {
   const [pendingSales, setPendingSales] = useState(false);
   const [pendingRecipes, setPendingRecipes] = useState(0);
   const [recipeSession, setRecipeSession] = useState(0);
+  const editDraft = useRecipeSession(true, d, pilotLaunch?.userId, current);
+  const newDraft = useRecipeSession(false, d, pilotLaunch?.userId, current);
+  const recovery = editDraft.offer ? editDraft : newDraft.offer ? newDraft : null;
   const [arrivalShelfQuery, setArrivalShelfQuery] = useState("");
   const [arrivalShelfLimit, setArrivalShelfLimit] = useState(SUMMARY_PAGE_SIZE);
   const [invoiceQuery, setInvoiceQuery] = useState("");
@@ -1830,7 +1854,8 @@ function FoodCostStation({ tg, current }) {
     return true;
   };
   const removeMenuRecipe = async (entry) => {
-    if (!(await ask(`Убрать чашу «${entry.name}» из меню?`))) return;
+    if (!(await confirmDiscard(`Убрать чашу «${entry.name}» из меню?`, ""))) return;
+    editDraft.forget(entry.id);
     setD(current => {
       if (current.venueId !== d.venueId) return current;
       const menuRecipes = readMenuRecipes(current.menuRecipes).filter(row => row.id !== entry.id);
@@ -2078,7 +2103,7 @@ function FoodCostStation({ tg, current }) {
   // A native confirmation may arrive after changing the form, file or venue.
   const discardRequest = useRef(null);
   React.useLayoutEffect(() => { discardRequest.current = null; },
-    [d, tab, sheet, measurements, pendingSales, pendingRecipes, imp, entry, receiptDraft, backupPreview]);
+    [d, tab, sheet, measurements, pendingSales, pendingRecipes, editDraft.offer, newDraft.offer, imp, entry, receiptDraft, backupPreview]);
   const pendingMeasurements = measurements?.loading ? "Файл замеров ещё читается"
     : measurementPlan?.changes?.length ? `Не записано замеров · ${f(measurementPlan.changes.length)}`
     : measurementPlan?.problems?.length ? `Строк для проверки · ${f(measurementPlan.problems.length)}` : "";
@@ -2113,10 +2138,12 @@ function FoodCostStation({ tg, current }) {
     + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
     + editWarning;
   const venueWarning = draftWarning + (pendingEntry ? " Строка не добавится." : "")
-    + (pendingRecipes ? " Правки рецептов не сохранятся." : "");
+    + (pendingRecipes || recovery ? " Правки рецептов не сохранятся." : "");
   const confirmDiscard = async (question, warning = draftWarning, pending = {}) => {
     discardRequest.current = pending;
-    return await ask(question + warning) && discardRequest.current === pending;
+    const edit = editDraft.version(), adding = newDraft.version();
+    return await ask(question + warning) && discardRequest.current === pending
+      && edit === editDraft.version() && adding === newDraft.version();
   };
 
   const closePeriod = async () => {
@@ -2542,6 +2569,8 @@ function FoodCostStation({ tg, current }) {
 
   const clearVenueView = () => {
     clearPeriodDrafts();
+    editDraft.clear();
+    newDraft.clear();
     setRecipeSession(session => session + 1);
     backupRead.current++;
     setBackupPreview(null);
@@ -2684,6 +2713,19 @@ function FoodCostStation({ tg, current }) {
       <main className="page" onBlur={commitCostEdit} onKeyDown={event => {
         if (event.key === "Enter") commitCostEdit();
       }}>
+        {recovery && <Section label="Черновик рецепта">
+          <div className="row" role="status"><span className="lb">
+            <b>{recovery === editDraft ? "Чаша не сохранена" : "Новая чаша не сохранена"}</b>
+            <small>Вернём название и цену в форму. Меню изменится после сохранения.</small>
+          </span></div>
+          <Tap onClick={() => {
+            if (!isActive()) return;
+            recovery.restore();
+            setTab("cost");
+            setGuideTarget(recovery === editDraft ? guideTargets.menu : guideTargets.mix);
+          }}>Восстановить черновик</Tap>
+          <Tap tone="sub" onClick={recovery.clear}>Удалить черновик</Tap>
+        </Section>}
         {guide?.visible && <GettingStarted index={guide.progress.step} demo={<CostExample />} supportAvailable={!!support}
           hasMeasurements={shelf.anyCounted} hasSupplierPrices={supplierPrices.length > 0} hasMenu={menu.length > 0}
           hasSalesPlan={salesReward.signed}
@@ -3325,12 +3367,12 @@ function FoodCostStation({ tg, current }) {
           <div key={recipeSession} hidden={tab !== "cost"}>
             <MixQuote key={`mix-${d.venueId}`} incoming={recipePreview && recipePreview.venue === d.venueId ? recipePreview.text : ""}
               onDismissIncoming={()=>setRecipePreview(null)} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
-              priceMix={priceMix} onFinish={commitCostEdit} setPendingRecipes={setPendingRecipes}
+              priceMix={priceMix} onFinish={commitCostEdit} setPendingRecipes={setPendingRecipes} session={newDraft}
               onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
               model={mixModel} invalidCost={needsCostFix} onMeasure={measureIngredient}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
             {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
-              onChange={saveMenuRecipe} onRemove={removeMenuRecipe} onMeasure={measureIngredient} setPendingRecipes={setPendingRecipes} />}
+              onChange={saveMenuRecipe} onRemove={removeMenuRecipe} onMeasure={measureIngredient} setPendingRecipes={setPendingRecipes} session={editDraft} />}
           </div>
         )}
 
