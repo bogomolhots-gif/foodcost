@@ -318,21 +318,27 @@ const invoiceStem = value => comparable(value).replace(/\.(?:xlsx?|csv|pdf)$/, "
 
 function invoiceLines(rows) {
   const products = [], costs = [], packs = [];
+  let unpackedCosts;
   for (const row of rows) {
     const name = comparable(row.name);
     const brand = comparable(row.brand);
     const pack = n(row.packG);
-    // Suppliers may include the changed pack size in the product name as well.
-    const shortName = pack && packWeight(name) === pack
-      ? name.replace(/\s+\d+(?:[.,]\d+)?\s*(кг|kg|грамм(?:ов|а)?|гр?\.?|g)$/u, "") : name;
+    // A re-export can move the trailing weight into a dedicated pack column.
+    // Ignore only a suffix confirmed by the parsed pack, never edit the row.
+    const suffix = pack > 0 && /\s+(\d+(?:[.,]\d+)?\s*(?:кг|kg|грамм(?:ов|а)?|гр?\.?|g))$/u.exec(name);
+    const shortName = suffix && packGrams(suffix[1]) === pack ? name.slice(0, suffix.index) : name;
     products.push(JSON.stringify([shortName, brand]));
-    const line = [name, brand, n(row.grams), n(row.price)];
-    costs.push(JSON.stringify(line));
-    packs.push(JSON.stringify([...line, pack]));
+    const values = [brand, n(row.grams), n(row.price)];
+    const line = JSON.stringify([name, ...values]);
+    if (name !== shortName) unpackedCosts ??= costs.slice();
+    unpackedCosts?.push(name === shortName ? line : JSON.stringify([shortName, ...values]));
+    costs.push(line);
+    packs.push(JSON.stringify([shortName, ...values, pack]));
   }
   // Sorting preserves repeated positions and ignores the order of the rows.
   const key = lines => lines.sort().join("\n");
-  return { products: key(products), costs: key(costs), packs: key(packs) };
+  const amounts = key(costs);
+  return { products: key(products), costs: amounts, unpackedCosts: unpackedCosts ? key(unpackedCosts) : amounts, packs: key(packs) };
 }
 
 export function compareInvoiceImport(items, file, invoices, arrivals) {
@@ -357,7 +363,7 @@ export function compareInvoiceImport(items, file, invoices, arrivals) {
     if (sameFile && sameRows) return match;
     if (sameFile) original ??= match;
     else if (sameRows) identical ??= match;
-    else if (lines.costs === saved.costs) repacked ??= match;
+    else if (lines.costs === saved.costs || lines.unpackedCosts === saved.unpackedCosts) repacked ??= match;
     else if (stem && stem === invoiceStem(invoice.name) && lines.products === saved.products) revised ??= match;
   }
   return original ?? identical ?? repacked ?? revised ?? null;

@@ -318,6 +318,30 @@ describe("сверка повторного прихода", () => {
   const saved = rows.map(row => ({ ...row, invoiceId: doc.id }));
   const again = (items, name = "Заказ 14 (1).xlsx") => compareInvoiceImport(items, { name }, [doc], saved);
 
+  it.each(["125 г", "125 гр.", "0,125 кг"])("замечает перенос фасовки %s из названия в колонку переименованной выгрузки", suffix => {
+    const source = preview(["Товар", "Бренд", "Кол-во, шт", "Цена за 50 г"], [
+      [`Мята ${suffix}`, "Север", 2, "610,25"], ["Лайм 50 г", "Юг", 1, 500],
+    ]).items.map(row => ({ ...row, invoiceId: doc.id }));
+    const incoming = preview(["Товар", "Бренд", "Количество", "Фасовка, кг", "Скидка, %", "Сумма со скидкой"], [
+      ["Лайм", "Юг", 1, "0,05", 10, 500], ["Мята", "Север", 2, "0,125", 10, "3051,25"],
+    ]).items;
+    const check = items => compareInvoiceImport(items, { name: "Отчёт.csv" }, [doc], source);
+    expect(check(incoming)).toEqual({ invoice: doc, sameRows: true, sameFile: false });
+    expect(check(incoming.map(x => ({ ...x, packG: "" })))).toMatchObject({ sameRows: false });
+    expect(check([incoming[0], { ...incoming[1], price: "3051.26" }])).toBeNull();
+    expect(check([incoming[0], { ...incoming[1], brand: "Восток" }])).toBeNull();
+    expect(source[0].name).toBe(`Мята ${suffix}`);
+    expect(incoming[1].name).toBe("Мята");
+  });
+
+  it("оставляет вес в названии при несовпадении с фасовкой или без её подтверждения", () => {
+    const name = "Лёд и лайм 125 г";
+    for (const packG of ["", "250"]) {
+      expect(again([{ ...first, name, packG }, second], "Другой файл.csv")).toBeNull();
+    }
+    expect(again([{ ...first, name: name + " Лимит" }, second], "Другой файл.csv")).toBeNull();
+  });
+
   it("узнаёт переименованную выгрузку без отпечатка по строкам в ином порядке", () => {
     const changed = { ...first, name: " лед  и\u00a0ЛАЙМ ", brand: "север", grams: "375,00", price: 1830.75 };
     expect(again([second, changed], "Копия.xls")).toEqual({ invoice: doc, sameRows: true, sameFile: false });
