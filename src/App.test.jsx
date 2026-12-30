@@ -1355,6 +1355,93 @@ describe("запас на рецепт", () => {
   const showMenu = () => click("Меню чаш · 1");
   const menuRow = () => screen.getByRole("button", { name: "Открыть чашу Сад" });
 
+  describe("черновики рецептов при смене заведения", () => {
+    const data = () => JSON.parse(localStorage.getItem(KEY));
+    const park = async () => {
+      click("Сменить заведение");
+      await act(async () => click("Открыть Парк"));
+    };
+    beforeEach(async () => {
+      const current = { ...DEFAULTS, menuRecipes, mixQuote: parts,
+        inv: { Лайм: { start: "100", end: "60" }, Мята: { start: "100", end: "24" } },
+        prices: { Лайм: "6", Мята: "10" } };
+      seed({ ...current, profile: PROFILE, seenDemo: true,
+        venueArchives: [{ id: "two", name: "Парк", data: current }] });
+      await boot();
+    });
+
+    it("после отказа сохраняет правку названия и цены только в исходном заведении", async () => {
+      showMenu();
+      fireEvent.click(menuRow());
+      click("Изменить название и цену");
+      fireEvent.change(fieldByLabel("Название чаши"), { target: { value: "Лето" } });
+      fireEvent.change(fieldByLabel("Цена продажи"), { target: { value: "910" } });
+      window.confirm.mockReturnValueOnce(false);
+      await park();
+      expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("Правки рецептов не сохранятся"));
+      click("Готово");
+      expect(fieldByLabel("Название чаши")).toHaveValue("Лето");
+      expect(fieldByLabel("Цена продажи")).toHaveValue("910");
+      click("Сохранить изменения");
+      await park();
+      expect(window.confirm).toHaveBeenCalledOnce();
+      expect(data().venueId).toBe("two");
+      expect(data().menuRecipes).toEqual(menuRecipes);
+      expect(data().venueArchives[0].data.menuRecipes[0]).toMatchObject({ name: "Лето", price: "910" });
+    });
+
+    it("отмена одной формы оставляет защиту второй, явный переход отбрасывает только черновики", async () => {
+      click("Себестоимость микса");
+      click("Сохранить чашу в меню");
+      fireEvent.change(fieldByLabel("Название чаши"), { target: { value: "Лето" } });
+      window.confirm.mockReturnValueOnce(false);
+      await park();
+      expect(window.confirm).toHaveBeenCalledOnce();
+      click("Готово");
+      click("Вставить рецепт из Миксолога");
+      fireEvent.change(screen.getByLabelText("Рецепт в граммах"), { target: { value: "Лайм — 16 г" } });
+      click("Отменить");
+      await park();
+      expect(window.confirm).toHaveBeenCalledTimes(2);
+      expect(data().venueId).toBe("two");
+      expect(data().mixQuote).toEqual(parts);
+      expect(data().venueArchives[0].data.mixQuote).toEqual(parts);
+      expect(JSON.stringify(data())).not.toMatch(/Лето|Лайм — 16 г/);
+      click("Сменить заведение");
+      click("Открыть " + PROFILE.venue);
+      expect(window.confirm).toHaveBeenCalledTimes(2);
+      expect(data().menuRecipes).toEqual(menuRecipes);
+    });
+
+    it("сохраняет оба черновика при проверке прихода и отказе от смены заведения", async () => {
+      showMenu();
+      fireEvent.click(menuRow());
+      click("Изменить название и цену");
+      fireEvent.change(fieldByLabel("Цена продажи"), { target: { value: "840" } });
+      click("1 Приход");
+      fireEvent.change(screen.getByPlaceholderText("Название аромата"), { target: { value: "Апельсин" } });
+      window.confirm.mockReturnValueOnce(false);
+      await park();
+      expect(window.confirm.mock.lastCall[0]).toMatch(/Строка не добавится.*Правки рецептов не сохранятся/);
+      click("Вернуться к приходу");
+      expect(screen.getByPlaceholderText("Название аромата")).toHaveValue("Апельсин");
+      click("3 Расчёт");
+      expect(fieldByLabel("Цена продажи")).toHaveValue("840");
+      expect(data().menuRecipes).toEqual(menuRecipes);
+    });
+
+    it("не спрашивает о переходе, когда значения возвращены к исходным", async () => {
+      showMenu();
+      fireEvent.click(menuRow());
+      click("Изменить название и цену");
+      fireEvent.change(fieldByLabel("Цена продажи"), { target: { value: "750" } });
+      fireEvent.change(fieldByLabel("Цена продажи"), { target: { value: "600" } });
+      await park();
+      expect(window.confirm).not.toHaveBeenCalled();
+      expect(data().venueId).toBe("two");
+    });
+  });
+
   it("пересчитывает выход после замера и отличает нехватку от стоимости рецепта", async () => {
     seed({ menuRecipes, inv: { Лайм: { start: "100", end: "60" }, Мята: { start: "100", end: "8,25" } },
       prices: { Лайм: "6", Мята: "10" } });
