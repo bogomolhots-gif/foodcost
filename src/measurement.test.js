@@ -44,6 +44,21 @@ it("сравнивает план с текущим складом и остав
   expect(csv).toContain(`"'=Название; с ""кавычками""";Север;0`);
 });
 
+it("сохраняет правку одного бренда, оставляет совпавшие замеры и обновляет второй бренд", () => {
+  const rows = computeShelf(state).rows;
+  const north = rows.find(row => row.name === "Груша" && row.brand === "Север");
+  const mint = rows.find(row => row.name === "Мята");
+  const manual = updateMeasurements(state, [{ row: north, quantities: { end: "12,5" } }]);
+  const grid = [["Аромат", "Бренд", "Остаток кг"],
+    ["Груша", "Север", "0,05"], ["Груша", "Юг", "0,06"], ["Мята", "Север", "0,04"]];
+  const plan = previewMeasurements(grid, computeShelf(manual).rows, new Set([north.key, mint.key]));
+  expect(plan).toMatchObject({ kept: ["Груша · Север"], unchanged: 1, problems: [] });
+  expect(plan.changes).toHaveLength(1);
+  const saved = computeShelf(updateMeasurements(manual, plan.changes));
+  expect(saved.rows.filter(row => row.name === "Груша").map(row => [row.brand, row.endG]))
+    .toEqual([["Север", 12.5], ["Юг", 60]]);
+});
+
 it("готовит 1000 независимых замеров из одной таблицы", () => {
   const names = Array.from({ length: 1000 }, (_, i) => ({ name: `Лайм ${i}`, brand: "Север", grams: "250", price: "2000" }));
   const station = { ...DEFAULTS, arrivals: names, prices: {} };

@@ -42,7 +42,7 @@ export function stockMeasurementCsv(rows) {
   })].join("\n");
 }
 
-export function previewMeasurements(grid, inventory) {
+export function previewMeasurements(grid, inventory, edited) {
   const headerRow = grid.findIndex(row => scanHeader(row));
   if (headerRow < 0) return { error: "В таблице нужны колонки «Аромат» и «Осталось г». Для одноимённых вкусов добавьте «Бренд»." };
   const header = scanHeader(grid[headerRow]);
@@ -77,6 +77,7 @@ export function previewMeasurements(grid, inventory) {
   }
 
   const changes = [];
+  const kept = [];
   let unchanged = 0;
   for (const { line, name, row, grams } of matched) {
     if (copies.get(row.key) > 1) problems.push({ line, name, reason: "duplicate" });
@@ -85,11 +86,13 @@ export function previewMeasurements(grid, inventory) {
     else if (row.invalidStart || row.startG < 0) problems.push({ line, name, reason: "start" });
     else if (grams > r2(row.baseG)) problems.push({ line, name, reason: "exceeds" });
     else if (row.counted && !row.invalidEnd && r2(row.endG) === grams) unchanged++;
+    else if (edited?.has(row.key)) kept.push(row.label);
     // Manual opening weights may have more precision than the import format.
     else if (grams > row.baseG) problems.push({ line, name, reason: "precision" });
     else changes.push({ row, quantities: { end: String(grams) } });
   }
   return { changes, unchanged, problems: problems.sort((left, right) => left.line - right.line),
+    ...(kept.length ? { kept } : {}),
     ...(header.unitColumn >= 0 ? { byUnit: true } : {}) };
 }
 

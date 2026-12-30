@@ -930,6 +930,117 @@ describe("инвентаризация", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  describe("правки во время импорта замеров", () => {
+    const flavors = ["Вишня", "Киви", "Лайм", "Мята", "Манго", "Груша"];
+    const csv = "Аромат;Ед.;Остаток\n" + flavors.map(name => name + ";кг;0,0625").join("\n");
+    const remaining = name => screen.getByLabelText(name + ": осталось");
+    const select = (text, pending = false) => {
+      const bytes = new TextEncoder().encode(text);
+      const file = new File([bytes], "остатки.csv", { type: "text/csv" });
+      let finish;
+      file.arrayBuffer = () => pending ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(bytes.buffer);
+      fireEvent.change(screen.getByLabelText("Файл замеров"), { target: { files: [file] } });
+      return () => act(async () => { finish(bytes.buffer); });
+    };
+    beforeEach(() => {
+      seed({ arrivals: flavors.map((name, i) => ({ id: String(i), name, grams: "125", price: "625" })),
+        inv: { Манго: { end: "15" }, Груша: { end: "25" } } });
+    });
+
+    it("сохраняет новые значения, ноль и очищенное поле за пределами превью после перезагрузки", async () => {
+      const first = await boot();
+      fireEvent.click(screen.getByText("2 Остатки"));
+      select(csv);
+      await screen.findByText("Будет обновлено");
+      fireEvent.change(remaining("Киви"), { target: { value: "0" } });
+      fireEvent.change(remaining("Манго"), { target: { value: "" } });
+      fireEvent.change(remaining("Груша"), { target: { value: "74,25" } });
+      fireEvent.click(screen.getByText("Применить замеры"));
+      expect(remaining("Груша")).toHaveValue("74,25");
+      expect(screen.getByText("Записано замеров: 3")).toBeVisible();
+      expect(screen.getByText("Сохранены ваши правки · 3")).toBeVisible();
+      first.unmount();
+      await boot();
+      fireEvent.click(screen.getByText("2 Остатки"));
+      expect(flavors.map(name => remaining(name).value)).toEqual(["62.5", "0", "62.5", "62.5", "", "74,25"]);
+      select("Аромат;Осталось г\nВишня;62,5\nКиви;0\nГруша;74,25");
+      expect(await screen.findByText("Совпало с полкой")).toBeVisible();
+      expect(screen.getByText("Применить замеры").closest("button")).toBeDisabled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("защищает правку во время чтения файла до явного повторного выбора", async () => {
+      await boot();
+      fireEvent.click(screen.getByText("2 Остатки"));
+      const text = "Аромат;Осталось г\nМанго;60";
+      const finish = select(text, true);
+      fireEvent.change(remaining("Манго"), { target: { value: "20" } });
+      await finish();
+      expect(screen.getByText("Применить замеры").closest("button")).toBeDisabled();
+      expect(screen.getByText(/Сохраним ваши правки/)).toBeVisible();
+      select(text);
+      await screen.findByText("Будет обновлено");
+      expect(screen.queryByText(/Сохраним ваши правки/)).toBeNull();
+      fireEvent.click(screen.getByText("Применить замеры"));
+      expect(remaining("Манго")).toHaveValue("60");
+    });
+
+    it("отменяет медленный или неверный файл, игнорирует запоздалый результат", async () => {
+      await boot();
+      fireEvent.click(screen.getByText("2 Остатки"));
+      const finish = select(csv, true);
+      fireEvent.click(screen.getByText("Отменить импорт замеров"));
+      await finish();
+      expect(screen.queryByText("Будет обновлено")).toBeNull();
+      select("Дата;Сумма\n1;2");
+      await screen.findByText(/В таблице нужны колонки/);
+      fireEvent.click(screen.getByText("Отменить импорт замеров"));
+      expect(screen.queryByText(/В таблице нужны колонки/)).toBeNull();
+      expect(remaining("Манго")).toHaveValue("15");
+    });
+
+    it("различает начальный вес и замер, в том числе очистку после начала ввода", async () => {
+      await boot();
+      fireEvent.click(screen.getByText("2 Остатки"));
+      select("Аромат;Осталось г\nМята;25\nКиви;55\nЛайм;12,5");
+      await screen.findByText("Будет обновлено");
+      fireEvent.change(screen.getByLabelText("Мята: было"), { target: { value: "30" } });
+      fireEvent.change(remaining("Киви"), { target: { value: "5" } });
+      fireEvent.change(remaining("Киви"), { target: { value: "" } });
+      fireEvent.change(remaining("Лайм"), { target: { value: "12,5" } });
+      fireEvent.click(screen.getByText("4 Отчёт"));
+      fireEvent.click(screen.getByText("2 Остатки"));
+      expect(screen.getByText("Сохраним ваши правки · 1")).toBeVisible();
+      expect(screen.getByText("Совпало с полкой")).toBeVisible();
+      fireEvent.click(screen.getByText("Применить замеры"));
+      expect(screen.getByLabelText("Мята: было")).toHaveValue("30");
+      expect(remaining("Мята")).toHaveValue("25");
+      expect(remaining("Киви")).toHaveValue("");
+      expect(remaining("Лайм")).toHaveValue("12,5");
+    });
+
+    it("не показывает черновик замеров удалённого профиля новому владельцу полки", async () => {
+      await boot();
+      fireEvent.click(screen.getByText("2 Остатки"));
+      select(csv);
+      await screen.findByText("Будет обновлено");
+      fireEvent.click(screen.getByRole("button", { name: "Профиль" }));
+      fireEvent.click(await screen.findByText("Удалить профиль и данные"));
+      const start = await screen.findByText("Начать считать");
+      for (const [label, value] of [["Заведение", "Второй зал"], ["Как вас зовут", "Тест"], ["Телефон", "+70000000000"]]) {
+        fireEvent.change(fieldByLabel(label), { target: { value } });
+      }
+      fireEvent.click(screen.getByText(/Согласен передать заведение/));
+      fireEvent.click(start);
+      await screen.findByText("Внесите накладные");
+      fireEvent.change(fieldByLabel("Цена пачки"), { target: { value: "500" } });
+      addFlavor("Мята");
+      fireEvent.click(screen.getByText("2 Остатки"));
+      expect(remaining("Мята")).toHaveValue("");
+      expect(screen.queryByText("Применить замеры")).toBeNull();
+    });
+  });
+
   it("показывает вес начальной полки в граммах и исключает неподходящие единицы до записи", async () => {
     seed({ arrivals: [] });
     await boot();

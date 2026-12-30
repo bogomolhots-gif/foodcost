@@ -1048,10 +1048,18 @@ function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
     </label>
     {state?.loading && <div className="row" role="status">Читаю таблицу замеров…</div>}
     {(state?.error || plan?.error) && <div className="row alert" role="alert">{state?.error || plan.error}</div>}
-    {state?.applied > 0 && <div className="row" role="status">Записано замеров: {f(state.applied)}</div>}
+    {state?.applied > 0 && <div className="row" role="status"><span className="lb">
+      Записано замеров: {f(state.applied)}
+      {state.kept > 0 && <small>Сохранены ваши правки · {f(state.kept)}</small>}
+    </span></div>}
     {plan && !plan.error && <>
       <Stat label="Будет обновлено" value={f(plan.changes.length)} note={stockWeightNote(plan, "end")} strong />
       {plan.unchanged > 0 && <Stat label="Совпало с полкой" value={f(plan.unchanged)} />}
+      {plan.kept && <div className="row" role="status"><span className="lb measurement-kept">
+        <b>Сохраним ваши правки · {f(plan.kept.length)}</b>
+        <small>{plan.kept.slice(0, 4).join(", ")}{plan.kept.length > 4 ? "…" : ""}</small>
+        <small>Чтобы заменить эти замеры данными из таблицы, выберите файл ещё раз.</small>
+      </span></div>}
       {plan.changes.slice(0, 4).map(({ row, quantities }) => <Stat key={row.key} label={row.label}
         note={row.invalidEnd ? "Исправление ошибочного замера" : row.counted ? `Текущий замер ${weight(row.endG)} г` : "Первый замер"}
         value={`${weight(Number(quantities.end))} г`} />)}
@@ -1063,8 +1071,8 @@ function MeasurementCard({ csv, state, plan, onFile, onApply, onCancel }) {
         </ul>
       </div>}
       <Tap disabled={plan.changes.length === 0} onClick={onApply}>Применить замеры</Tap>
-      <Tap tone="sub" onClick={onCancel}>Отменить импорт замеров</Tap>
     </>}
+    {state && !state.applied && <Tap tone="sub" onClick={onCancel}>Отменить импорт замеров</Tap>}
   </Section>;
 }
 
@@ -1636,7 +1644,7 @@ function FoodCostStation({ tg, current }) {
   const query = shelf.rows.length > 8 ? receiptSearchText(shelfQuery.trim()) : "";
   const inventoryOrder = useMemo(() => tab === "inv" ? [...shelf.rows].sort((a, b) => a.label.localeCompare(b.label, "ru")) : [], [tab, shelf.rows]);
   const measurementCsv = useMemo(() => tab === "inv" ? stockMeasurementCsv(inventoryOrder) : "", [tab, inventoryOrder]);
-  const measurementPlan = useMemo(() => measurements?.grid ? previewMeasurements(measurements.grid, shelf.rows) : null,
+  const measurementPlan = useMemo(() => measurements?.grid ? previewMeasurements(measurements.grid, shelf.rows, measurements.edited) : null,
     [measurements, shelf.rows]);
   const inventoryRows = useMemo(() => {
     if (!query) return inventoryOrder;
@@ -1770,7 +1778,14 @@ function FoodCostStation({ tg, current }) {
   const sessionG = sessionRows.reduce((t, a) => t + n(a.grams), 0);
   const sessionRub = sessionRows.reduce((t, a) => t + n(a.price), 0);
 
-  const updateInventory = (row, quantities, openingPrice) => setD(p => updateMeasurements(p, [{ row, quantities, openingPrice }]));
+  const updateInventory = (row, quantities, openingPrice) => {
+    // A later manual count wins, including zero and an intentional clear.
+    if ("end" in quantities) setMeasurements(current => {
+      if ((!current?.loading && !current?.grid) || current.edited?.has(row.key)) return current;
+      return { ...current, edited: new Set(current.edited).add(row.key) };
+    });
+    setD(p => updateMeasurements(p, [{ row, quantities, openingPrice }]));
+  };
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
   const clearPeriodDrafts = () => {
@@ -1885,7 +1900,7 @@ function FoodCostStation({ tg, current }) {
     setMeasurements({ loading: true });
     try {
       const grid = await readSpreadsheet(await file.arrayBuffer(), file.name);
-      if (request === measurementRead.current) setMeasurements({ grid });
+      if (request === measurementRead.current) setMeasurements(current => ({ grid, edited: current?.edited }));
     } catch {
       if (request === measurementRead.current) setMeasurements({ error: "Загрузите замеры в формате .xlsx, .xls или .csv." });
     }
@@ -1894,7 +1909,7 @@ function FoodCostStation({ tg, current }) {
   const applyMeasurements = () => {
     if (!measurementPlan?.changes.length) return;
     setD(current => current.venueId === d.venueId ? updateMeasurements(current, measurementPlan.changes) : current);
-    setMeasurements({ applied: measurementPlan.changes.length });
+    setMeasurements({ applied: measurementPlan.changes.length, kept: measurementPlan.kept?.length });
     buzz("success");
   };
 
@@ -2236,6 +2251,7 @@ function FoodCostStation({ tg, current }) {
       savedState.current = DEFAULTS;
       saveGuideProgress(guideKey, null);
       setGuideSession(null);
+      clearVenueView();
       setD(DEFAULTS); setSheet(null); setTab("cost");
     } finally {
       setDeleting(false);
@@ -2686,8 +2702,8 @@ function FoodCostStation({ tg, current }) {
                       <span className="lb two"><b>{r.name}</b>
                         {r.label !== r.name && <small>{r.brand || "Бренд не указан"}</small>}
                         <small className={r.invalidCount ? "warn" : ""}>
-                          {r.invalidCount ? "Проверьте вес" : r.counted ? `пришло ${weight(r.inG)} г · ушло ${weight(r.used)} г`
-                            : `пришло ${weight(r.inG)} г · впишите остаток`}</small>
+                          {r.invalidCount ? "Проверьте вес" : r.counted ? `пришло ${weight(r.inG)}\u00a0г · ушло\u00a0${weight(r.used)}\u00a0г`
+                            : `пришло ${weight(r.inG)}\u00a0г · впишите остаток`}</small>
                         {r.startG > 0 && <button className="mini" aria-expanded={openingPriceKey === r.key}
                           aria-label={`Цена на начало периода · ${r.label}`}
                           onClick={() => setOpeningPriceKey(current => current === r.key ? null : r.key)}>
@@ -3317,6 +3333,7 @@ const CSS = `
 .supplier-note { padding-bottom:12px; }
 .measurement-problems { padding-left:18px; margin:7px 0 0; font-size:14px; color:var(--sec); }
 .measurement-problems li { margin:5px 0; overflow-wrap:anywhere; }
+.measurement-kept { overflow-wrap:anywhere; }
 .receipt-row .lb { min-width:0; overflow-wrap:anywhere; }
 .receipt-row .receipt-action { min-height:44px; min-width:44px; margin:0; flex:none; }
 .hero .cap { font-size:13px; color:var(--sec); }
