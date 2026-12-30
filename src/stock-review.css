@@ -23,4 +23,13 @@
 .stock-review .sr-products li { display:flex; align-items:baseline; gap:8px; justify-content:space-between;
   padding:12px 0; border-top:.5px solid var(--sep); }
 .stock-review .sr-products li b { min-width:30%; text-align:right; font-variant-numeric:tabular-nums; }
+.stock-review .sr-products .sr-choice { display:block; padding:10px 0; }
+.stock-review .sr-choice label { margin:0; gap:6px; position:relative; }
+.stock-review .sr-choice label:after { content:"⌄"; position:absolute; right:14px; bottom:15px; line-height:1;
+  color:var(--sec); font-size:18px; pointer-events:none; }
+.stock-review .sr-choice span { flex:1; min-width:0; }
+.stock-review .sr-choice small { width:100%; }
+.stock-review .sr-choice select { appearance:none; -webkit-appearance:none; cursor:pointer; box-sizing:border-box;
+  width:100%; max-width:100%; min-width:0; min-height:44px; padding:8px 36px 8px 10px; text-overflow:ellipsis;
+  border:1px solid var(--sep); border-radius:9px; font-size:16px; background:var(--fill); color:inherit; }
 .stock-review .sr-high, .stock-review .sr-high small, .stock-review [role=alert] { color:var(--warn-text); }

@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { readWholeCount } from './calc.js';
 import { readSpreadsheet } from './invoice.js';
 import { dateForPurchaseForm, supplierChanges } from './supplier-prices.js';
-import { forecastStock, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
+import { forecastStock, menuSalesTemplate, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
 import './stock-review.css';
 
 const Labels = React.lazy(() => import('./StockLabels.jsx').catch(() => ({
@@ -10,6 +10,8 @@ const Labels = React.lazy(() => import('./StockLabels.jsx').catch(() => ({
 })));
 const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 4 });
 const number = value => decimal.format(value);
+const plurality = new Intl.PluralRules('ru');
+const rowsText = value => number(value) + ' ' + ({ one: 'строка', few: 'строки' }[plurality.select(value)] || 'строк');
 const signed = value => (value > 0 ? '+' : '') + number(value);
 const dateText = value => value.split('-').reverse().join('.');
 const productName = product => [product.name, product.brand].filter(Boolean).join(' · ');
@@ -23,11 +25,92 @@ function ProductList({ items, render }) {
   </>;
 }
 
-function SalesFile({ menu, onSales }) {
+function SalesPreview({ menu, station, file, preview, patch, apply }) {
+  const [showExact, setShowExact] = useState(false);
+  const manual = preview.groups.filter(group => !group.exact);
+  const exact = preview.groups.filter(group => group.exact);
+  const position = group => <li key={group.key} className="sr-choice">
+    <label>
+      <span>{group.title}</span>
+      <b>{number(group.count)} шт.</b>
+      {group.rowCount > 1 && <small>В файле {rowsText(group.rowCount)}</small>}
+      <select aria-label={'Рецепт для «' + group.title + '»'}
+        value={group.recipeId === null ? ':skip' : group.recipeId ?? ''}
+        onChange={event => {
+          const value = event.target.value;
+          patch({ decisions: new Map(file.decisions).set(group.key, value === ':skip' ? null : value) });
+        }}>
+        {!group.exact && <option value="">Выберите рецепт</option>}
+        <option value=":skip">Пропустить · не чаша</option>
+        {menu.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+    </label>
+  </li>;
+  const till = readWholeCount(file.till);
+  const previous = readWholeCount(station.factHookahs);
+  const before = readMenuSales(menu, station.menuSales);
+  const changes = preview.sales ? menu.flatMap(({ id, name }) => {
+    const from = readWholeCount(Object.hasOwn(before, id) ? before[id] : '');
+    const to = Object.hasOwn(preview.sales, id) ? Number(preview.sales[id]) : 0;
+    return from === 0 && to === 0 ? [] : [{ id, name, from, to }];
+  }) : [];
+  const matches = preview.sales && till === preview.total;
+  const unchanged = matches && previous === till && changes.every(row => row.from === row.to);
+  const resetCount = changes.filter(row => row.to === 0).length;
+  return <div>
+    <b>{file.name}</b>
+    <small>{station.profile?.venue || 'Текущая точка'} · {station.days} дн.</small>
+    {manual.length > 0 && <>
+      <p>Выберите рецепт или пропустите позицию. Выбор действует на все повторы в этом файле.</p>
+      <ProductList items={manual} render={position} />
+    </>}
+    {exact.length > 0 && <>
+      <button aria-expanded={showExact} onClick={() => setShowExact(!showExact)}>
+        {showExact ? 'Скрыть совпадения' : 'Проверить совпадения'} · {exact.length}
+      </button>
+      {showExact && <ProductList items={exact} render={position} />}
+    </>}
+    <div className="sr-summary" aria-live="polite">
+      <span>В файле · {number(preview.fileTotal)} шт. ({rowsText(preview.rowCount)})</span>
+      <strong>По рецептам · {number(preview.total)} шт.</strong>
+      <small>Пропущено · {number(preview.excluded)} шт. ({rowsText(preview.excludedRows)})</small>
+      {preview.pendingRows > 0 && <small>Без выбора · {number(preview.pending)} шт. ({rowsText(preview.pendingRows)})</small>}
+    </div>
+    {preview.error ? <p role="alert">{preview.error}</p> : <>
+      <label>Чаш по кассе
+        <input inputMode="numeric" placeholder="0" value={file.till} aria-invalid={!matches}
+          onChange={event => patch({ till: event.target.value })} />
+      </label>
+      {!till ? <p role="status">Введите итог по чашам за этот период, без еды и напитков.</p>
+        : !matches ? <p role="alert">Расхождение с кассой · {signed(preview.total - till)} шт. Проверьте рецепты и итог.</p>
+        : unchanged ? <p role="status">Продажи уже совпадают. Повторная запись не нужна.</p>
+        : <p role="status">Итог совпадает. Заменим продажи за период.</p>}
+      {!unchanged && <>
+        {resetCount > 0 && <p className="sr-high">Обнулим продажи по рецептам · {resetCount}</p>}
+        <small>Было → станет, шт.</small>
+        <ProductList items={changes} render={({ id, name, from, to }) =>
+          <li key={id}><span>{name}</span><b className={!to ? 'sr-high' : ''}>{from === null ? '?' : number(from)} → {number(to)}</b></li>} />
+      </>}
+      {matches && previous !== till && <small>Итог кассы · {previous ? number(previous) + ' → ' : ''}{number(till)} шт.</small>}
+    </>}
+    <button className="sr-primary" disabled={!matches || unchanged}
+      onClick={() => apply(preview.sales, String(till))}>Применить продажи</button>
+  </div>;
+}
+
+function SalesFile({ menu, station, onSales, onPendingSales, children }) {
   const [file, setFile] = useState(null);
+  const [opened, setOpened] = useState(false);
   const input = useRef(null);
   const request = useRef(0);
-  const preview = useMemo(() => file?.table && previewMenuSales(menu, file.table), [menu, file]);
+  const preview = useMemo(() => file?.table && previewMenuSales(menu, file.table, file.decisions),
+    [menu, file?.table, file?.decisions]);
+  const pending = Boolean(file?.loading || preview?.groups);
+  React.useLayoutEffect(() => {
+    if (!pending || !onPendingSales) return;
+    onPendingSales(true);
+    return () => onPendingSales(false);
+  }, [pending, onPendingSales]);
   const read = async event => {
     const source = event.target.files?.[0];
     event.target.value = '';
@@ -37,38 +120,53 @@ function SalesFile({ menu, onSales }) {
     setFile({ loading: true });
     try {
       const table = await readSpreadsheet(await source.arrayBuffer(), source.name);
-      if (id === request.current) setFile({ table });
+      if (id === request.current) setFile({ table, name: source.name, till: station.factHookahs ?? '', decisions: new Map() });
     } catch {
       if (id === request.current) setFile({ error: 'Не удалось прочитать файл. Сохраните таблицу в CSV или Excel.' });
     }
   };
-  return <details className="sr-details">
-    <summary>Загрузить продажи из кассы</summary>
-    <p>Выгрузите из 1С или iiko первый лист с колонками «Рецепт» и «Продано». Названия должны совпадать с меню. Повторы сложим.</p>
-    <input type="file" hidden ref={input} accept=".csv,.xls,.xlsx" onChange={read} />
-    <button onClick={() => input.current.click()}>Выбрать Excel или CSV</button>
+  const apply = (sales, till) => {
+    onSales(sales, till);
+    setFile({ applied: 'Записано · ' + number(preview.total) + ' шт. Пропущено · ' + number(preview.excluded) + ' шт.' });
+  };
+  return <>
+    <details className="sr-details" onToggle={event => setOpened(event.currentTarget.open)}>
+      <summary>Загрузить продажи из кассы</summary>
+      {!preview?.groups && <>
+        <p>Выгрузите продажи за период из 1С или iiko. На первом листе нужны «Рецепт» и «Продано» без итогов. Повторы сложим.</p>
+        {opened && <a download="foodcost-продажи.csv" href={'data:text/csv;charset=utf-8,' + encodeURIComponent(menuSalesTemplate(menu))}>
+          Шаблон CSV из меню</a>}
+      </>}
+      <input type="file" hidden ref={input} accept=".csv,.xls,.xlsx" onChange={read} />
+      <button onClick={() => input.current.click()}>{preview?.groups ? 'Выбрать другой файл' : 'Выбрать Excel или CSV'}</button>
+    </details>
     {file?.loading && <p role="status">Читаем таблицу…</p>}
-    {(file?.error || preview?.error) && <p role="alert">{file.error || preview.error}</p>}
-    {preview?.sales && <div>
-      <p>Проверьте продажи · {number(preview.total)} шт. Будут заменены количества всех рецептов, пропущенные обнулятся. Итог кассы сохранится.</p>
-      <ul className="sr-products">{menu.map(recipe => <li key={recipe.id}>{recipe.name}
-        <b>{Object.hasOwn(preview.sales, recipe.id) ? preview.sales[recipe.id] : '0'} шт.</b></li>)}</ul>
-      <button className="sr-primary" onClick={() => { onSales(preview.sales); setFile(null); }}>Применить продажи</button>
-      <button onClick={() => setFile(null)}>Отменить импорт</button>
-    </div>}
-  </details>;
+    {file?.applied && <p role="status">{file.applied}</p>}
+    {preview?.groups ? <SalesPreview menu={menu} station={station} file={file} preview={preview}
+      patch={changes => setFile(current => ({ ...current, ...changes }))} apply={apply} />
+      : (file?.error || preview?.error) && <p role="alert">{file.error || preview.error}</p>}
+    {file && !file.applied && <button onClick={() => { request.current++; setFile(null); }}>Отменить импорт</button>}
+    {!pending && children}
+  </>;
 }
 
-function Variance({ station, shelf, menu, onSales, onTill, onMeasure, onMenu }) {
-  const sales = readMenuSales(menu, station.menuSales);
-  const result = reconcileMenu(menu, sales, station.factHookahs, shelf, station.arrivals);
+function Variance({ onMenu, onPendingSales, ...props }) {
+  const { station, menu } = props;
   if (!menu.length) return <>
     <p>Сохраните рецепты в меню на шаге «3 Расчёт». После ввода продаж сравним расход каждого аромата с нормой.</p>
     <button onClick={onMenu}>К расчёту чаши</button>
   </>;
+  const scope = JSON.stringify([station.venueId, station.history?.[0]?.id, station.days, menu.map(row => [row.id, row.name])]);
+  return <SalesFile key={scope} menu={menu} station={station} onSales={props.onSales} onPendingSales={onPendingSales}>
+    <CurrentVariance {...props} />
+  </SalesFile>;
+}
+
+function CurrentVariance({ station, shelf, menu, onSales, onTill, onMeasure }) {
+  const sales = readMenuSales(menu, station.menuSales);
+  const result = reconcileMenu(menu, sales, station.factHookahs, shelf, station.arrivals);
   return <>
     <p>Введите количество проданных чаш по каждому рецепту за период. Пустое поле означает 0.</p>
-    <SalesFile menu={menu} onSales={onSales} />
     {menu.map(item => {
       const value = Object.hasOwn(sales, item.id) ? sales[item.id] : '';
       return <label key={item.id}>{item.name}

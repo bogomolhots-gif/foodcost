@@ -1457,6 +1457,7 @@ function FoodCostStation({ tg, current }) {
   const [usageLimit, setUsageLimit] = useState(SUMMARY_PAGE_SIZE);
   const [purchaseLimit, setPurchaseLimit] = useState(SUMMARY_PAGE_SIZE);
   const [measurements, setMeasurements] = useState(null);
+  const [pendingSales, setPendingSales] = useState(false);
   const [arrivalShelfQuery, setArrivalShelfQuery] = useState("");
   const [arrivalShelfLimit, setArrivalShelfLimit] = useState(SUMMARY_PAGE_SIZE);
   const [invoiceQuery, setInvoiceQuery] = useState("");
@@ -2063,7 +2064,7 @@ function FoodCostStation({ tg, current }) {
   // A native confirmation may arrive after changing the form, file or venue.
   const discardRequest = useRef(null);
   React.useLayoutEffect(() => { discardRequest.current = null; },
-    [d, tab, sheet, measurements, imp, entry, receiptDraft, backupPreview]);
+    [d, tab, sheet, measurements, pendingSales, imp, entry, receiptDraft, backupPreview]);
   const pendingMeasurements = measurements?.loading ? "Файл замеров ещё читается"
     : measurementPlan?.changes?.length ? `Не записано замеров · ${f(measurementPlan.changes.length)}`
     : measurementPlan?.problems?.length ? `Строк для проверки · ${f(measurementPlan.problems.length)}` : "";
@@ -2094,6 +2095,7 @@ function FoodCostStation({ tg, current }) {
   </>;
   const editWarning = changedReceipt ? " Правки поставки не сохранятся." : "";
   const draftWarning = (pendingMeasurements ? " Замеры из файла не запишутся." : "")
+    + (pendingSales ? " Продажи из файла не запишутся." : "")
     + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
     + editWarning;
   const venueWarning = draftWarning + (pendingEntry ? " Строка не добавится." : "");
@@ -3052,7 +3054,9 @@ function FoodCostStation({ tg, current }) {
 
             {shelf.rows.length > 0 && <Section title="Контроль склада">
               <StockReview key={d.venueId} station={d} shelf={shelf} menu={menu} onMeasure={measureIngredient}
-                onSales={input => set({ menuSales: readMenuSales(menu, input) })}
+                onPendingSales={setPendingSales}
+                onSales={(input, factHookahs = d.factHookahs) => setD(current => current === d
+                  ? { ...current, menuSales: readMenuSales(menu, input), factHookahs } : current)}
                 onTill={factHookahs => set({ factHookahs })} onMenu={() => go("cost")} />
             </Section>}
 
