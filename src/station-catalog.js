@@ -152,19 +152,22 @@ export function shelfMatch(flavor, rows) {
   return matches.length === 1 ? matches[0] : null;
 }
 
+// Check grouping before stripping spaces, both for new and corrected receipts.
+export function readReceiptAmount(input) {
+  if (!["number", "string"].includes(typeof input)) return null;
+  const text = String(input).trim().replace(/^[,.]/u, "0.");
+  if (!/^(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[,.]\d{0,2})?$/u.test(text)) return null;
+  const value = nonnegativeDecimal(text);
+  return value > 0 && value * 100 <= Number.MAX_SAFE_INTEGER / 2 ? value : null;
+}
+
 // Positive prices and weights in hundredths. The count is a count of whole packs.
 // Never turn an invalid number or a zero into a one-pack delivery.
 export function receiptTotals({ packG, packPrice, packs }) {
-  const amount = input => {
-    if (!["number", "string"].includes(typeof input)) return null;
-    const text = String(input).trim();
-    if (!/^(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[,.]\d{0,2})?$/u.test(text)) return null;
-    return nonnegativeDecimal(text);
-  };
-  const count = amount(packs);
-  const grams = amount(packG);
-  const price = amount(packPrice);
-  if (!(grams > 0 && price > 0) || !Number.isSafeInteger(count) || count < 1) return null;
+  const count = readReceiptAmount(packs);
+  const grams = readReceiptAmount(packG);
+  const price = readReceiptAmount(packPrice);
+  if (grams === null || price === null || !Number.isSafeInteger(count)) return null;
   const totalG = Math.round(grams * 100) * count;
   const totalRub = Math.round(price * 100) * count;
   // Keep the last cent/centigram representable after converting to display units.

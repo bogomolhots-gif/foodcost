@@ -879,6 +879,73 @@ describe("ручной приход · партия и ароматы", () => {
     });
   });
 
+  describe("точность правки поставки", () => {
+    const saved = () => JSON.parse(localStorage.getItem(KEY));
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    const change = (field, value) => fireEvent.change(field, { target: { value } });
+    const save = () => screen.getByRole("button", { name: "Сохранить поставку" });
+    const original = { id: "a", name: "Лайм", invoiceId: "first", grams: "75.5", price: "604" };
+    beforeEach(async () => {
+      seed({ arrivals: [original], invoices: [{ id: "first", name: "Север.csv" }],
+        inv: { Лайм: { end: "25" } }, gramSource: "auto" });
+      await boot();
+      click("1 Приход");
+      click("Исправить поставку Лайм");
+    });
+
+    it("не склеивает части веса и суммы, сохраняет исправленные дроби и замер", async () => {
+      const grams = fieldByLabel("Вес поставки"), price = fieldByLabel("Сумма поставки");
+      change(grams, "75 50");
+      expect(save()).toBeDisabled();
+      expect(grams).toHaveValue("75 50");
+      expect(grams).toHaveAttribute("aria-invalid", "true");
+      expect(grams).toHaveAccessibleDescription(/Пробел.*75,50/);
+      expect(price).not.toHaveAttribute("aria-invalid");
+      change(price, "604 00");
+      expect(price).toHaveValue("604 00");
+      expect(price).toHaveAccessibleDescription(/Пробел.*1 250,50/);
+      change(grams, "75,75");
+      expect(grams).not.toHaveAttribute("aria-invalid");
+      expect(grams).not.toHaveAttribute("aria-describedby");
+      expect(save()).toBeDisabled();
+      fireEvent.click(save());
+      expect(saved().arrivals).toEqual([original]);
+      change(price, "1\u202f250.50");
+      expect(price).not.toHaveAttribute("aria-invalid");
+      expect(save()).toBeEnabled();
+      fireEvent.click(save());
+      cleanup();
+      await boot();
+      expect(saved().arrivals).toEqual([expect.objectContaining({ ...original, grams: "75.75", price: "1250.5" })]);
+      expect(saved().inv.Лайм.end).toBe("25");
+    });
+
+    it("не округляет лишние знаки без согласия и оставляет прежние значения при отмене", () => {
+      const grams = fieldByLabel("Вес поставки"), price = fieldByLabel("Сумма поставки");
+      change(grams, "75,555");
+      expect(save()).toBeDisabled();
+      expect(grams).toHaveAccessibleDescription(/двух знаков/);
+      change(grams, "75,50");
+      change(price, "604.005");
+      expect(save()).toBeDisabled();
+      expect(price).toHaveValue("604.005");
+      expect(price).toHaveAccessibleDescription(/двух знаков/);
+      change(price, "0");
+      expect(price).toHaveAccessibleDescription(/больше нуля/);
+      click("Отменить исправление");
+      expect(saved().arrivals).toEqual([original]);
+    });
+
+    it("ошибочная группировка с теми же цифрами тоже считается незаписанной правкой", async () => {
+      change(fieldByLabel("Сумма поставки"), "6 04");
+      window.confirm.mockReturnValueOnce(false);
+      await act(async () => click("Убрать накладную Север.csv"));
+      expect(window.confirm.mock.lastCall[0]).toContain("Правки поставки");
+      expect(saved().arrivals).toEqual([original]);
+      expect(fieldByLabel("Сумма поставки")).toHaveValue("6 04");
+    });
+  });
+
   it("находит старую поставку по аромату и накладной и исправляет её на месте", async () => {
     const arrivals = Array.from({ length: 121 }, (_, index) => ({ id: `row-${index}`, name: `Мята ${index}`,
       brand: "Север", grams: "250", price: "1800", ...(index === 120 ? { invoiceId: "inv-1" } : {}) }));

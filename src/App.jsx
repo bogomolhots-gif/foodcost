@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
 import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs, supplyInputIssue, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
-import { readBowl, receiptTotals, acceptsGrams } from "./station-catalog.js";
+import { readBowl, readReceiptAmount, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
 import { canOpenStation } from "./food-start.js";
@@ -54,8 +54,8 @@ const NEW_RECEIPT = { brand: "", packG: "250", packPrice: "", name: "", packs: "
 const receiptChanged = (draft, original) => Object.keys(original).some(key => {
   if (String(draft[key] ?? "").trim() === String(original[key] ?? "").trim()) return false;
   if (!["grams", "price", "packG", "packPrice", "packs"].includes(key)) return true;
-  const previous = nonnegativeDecimal(original[key]);
-  return previous === null || previous !== nonnegativeDecimal(draft[key]);
+  const previous = readReceiptAmount(original[key]);
+  return previous === null || previous !== readReceiptAmount(draft[key]);
 });
 
 /* ── формат ────────────────────────────────────────────── */
@@ -288,18 +288,31 @@ const Step = ({ num, title, text, status }) => (
   </div>
 );
 
-const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type, inputMode, invalid, inputRef }) => (
+const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type, inputMode, invalid, describedBy, inputRef }) => (
   <label className="row">
     <span className="lb">{label}{hint && <small>{hint}</small>}</span>
     <span className={"val" + (readOnly ? "" : " pill")}>
       <input ref={inputRef} className="num" inputMode={inputMode || (type === "tel" ? "tel" : "decimal")} type={type || "text"}
-        aria-invalid={invalid || undefined}
+        aria-invalid={invalid || undefined} aria-describedby={describedBy}
         value={value} readOnly={readOnly} placeholder={placeholder}
         onChange={(e) => onChange && onChange(e.target.value)} />
       {unit && <em>{unit}</em>}
     </span>
   </label>
 );
+
+function ReceiptAmountField({ amount, example, ...field }) {
+  const issueId = React.useId();
+  const invalid = amount === null;
+  return <>
+    <Field {...field} invalid={invalid} describedBy={invalid ? issueId : undefined} />
+    {invalid && <div className="row alert" role="status" id={issueId}>
+      <small className="warn">{/\s/u.test(field.value.trim())
+        ? "Пробел отделяет тысячи. Для дроби нужна запятая или точка."
+        : "Введите число больше нуля, до двух знаков после запятой."} Например, {example} {field.unit}.</small>
+    </div>}
+  </>;
+}
 
 const Text = ({ label, hint, value, onChange, placeholder, maxLength }) => (
   <label className="row">
@@ -1631,9 +1644,9 @@ function FoodCostStation({ tg, current }) {
       return terms.every(term => text.includes(term));
     });
   }, [d.arrivals, invoicesById, receiptQuery]);
-  const draftGrams = r2(nonnegativeDecimal(receiptDraft?.grams) ?? 0);
-  const draftPrice = r2(nonnegativeDecimal(receiptDraft?.price) ?? 0);
-  const canSaveReceipt = [draftGrams, draftPrice].every(value => Number.isFinite(value) && value > 0);
+  const draftGrams = readReceiptAmount(receiptDraft?.grams);
+  const draftPrice = readReceiptAmount(receiptDraft?.price);
+  const canSaveReceipt = draftGrams !== null && draftPrice !== null;
   const stagedRows = imp?.items, stagedFile = imp?.mapping?.file;
   const duplicateInvoice = useMemo(() => compareInvoiceImport(stagedRows, stagedFile, invoices, d.arrivals)
     ?? previousInvoiceMatch(d, stagedRows, stagedFile),
@@ -2711,9 +2724,11 @@ function FoodCostStation({ tg, current }) {
                           onClick={() => removeReceipt(a.id)}>✕</button>
                       </div>
                       {receiptDraft?.id === a.id && <>
-                        <Field label="Вес поставки" unit="г" value={receiptDraft.grams} inputRef={receiptWeight}
+                        <ReceiptAmountField label="Вес поставки" unit="г" value={receiptDraft.grams} inputRef={receiptWeight}
+                          amount={draftGrams} example="75,50"
                           onChange={grams => setReceiptDraft(draft => ({ ...draft, grams }))} />
-                        <Field label="Сумма поставки" unit="₽" value={receiptDraft.price}
+                        <ReceiptAmountField label="Сумма поставки" unit="₽" value={receiptDraft.price}
+                          amount={draftPrice} example="1 250,50"
                           onChange={price => setReceiptDraft(draft => ({ ...draft, price }))} />
                         {invoice && <div className="row"><span className="lb"><small>Поставщик и дата относятся ко всей накладной.</small></span></div>}
                         <PurchaseSource value={receiptDraft} onChange={patch => setReceiptDraft(draft => ({ ...draft, ...patch }))} />

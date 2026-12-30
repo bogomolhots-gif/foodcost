@@ -24,6 +24,17 @@ describe("Поставки", () => {
     expect(receiptTotals(purchase)).toEqual({ grams: 201, price: 2000.5, packG: 100.5, count: 2, pricePerG: 1000.25 / 100.5 });
     expect(receiptTotals({ packG: "0,1", packPrice: "0,2", packs: "3" })).toMatchObject({ grams: .3, price: .6 });
   });
+  it("отделяет тысячи пробелами и не склеивает части десятичной дроби", () => {
+    expect(receiptTotals({ packG: ".7", packPrice: ",05", packs: 1 })).toMatchObject({ grams: 0.7, price: 0.05 });
+    for (const space of [" ", "\u00a0", "\u202f"]) {
+      expect(receiptTotals({ packG: " 1" + space + "250,50 ", packPrice: "10" + space + "004.15", packs: 1 }))
+        .toMatchObject({ grams: 1250.5, price: 10004.15 });
+    }
+    for (const input of ["75 50", "604 00", "6\u00a004", "1\u202f25,50", "1\t000", "60,4 0", "604,005", "1,2.3", "1e2", "99999999999999"]) {
+      expect(receiptTotals({ ...purchase, packG: input })).toBeNull();
+      expect(receiptTotals({ ...purchase, packPrice: input })).toBeNull();
+    }
+  });
   it("не подменяет ошибочное количество одной пачкой", () => {
     for (const packs of ["0", "", "2,1", "-1", "3шт", "1 4", "1e2", true, [1]]) {
       expect(receiptTotals({ ...purchase, packs })).toBeNull();
