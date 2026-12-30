@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { stockNotices } from './scripts/stock-notices.mjs'
 import { defineConfig, loadEnv } from 'vite'
 import { foodApiOrigin } from './src/food-origin.js'
 import react from '@vitejs/plugin-react'
@@ -13,6 +14,7 @@ const models = new Map(['rus', 'eng'].map(code => [
 const ocrAssets = {
   name: 'food-ocr-assets',
   generateBundle() {
+    this.emitFile({ type: 'asset', fileName: 'stock-notices.txt', source: stockNotices() })
     for (const [fileName, path] of models) this.emitFile({ type: 'asset', fileName, source: readFileSync(path) })
   },
   configureServer(server) {
