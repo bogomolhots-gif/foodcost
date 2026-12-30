@@ -17,7 +17,7 @@ import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
 import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
 import { interstitialBlockId, openAdsgram } from "./adsgram.js";
-import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
+import { buildPurchasePlan, collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
   guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
 import { recordFoodActivity, useFoodReward } from "./food-reward.js";
@@ -1354,7 +1354,9 @@ function FoodCostStation({ tg, current }) {
   const [storageStatus, setStorageStatus] = useState("device");
   const [backupMessage, setBackupMessage] = useState("");
   const [backupPreview, setBackupPreview] = useState(null);
-  const [copied, setCopied] = useState("");
+  const [copyReceipt, setCopyReceipt] = useState(null);
+  const copyAttempt = useRef(0);
+  const copied = copyReceipt?.ok ? copyReceipt.target : null;
   const [scrolled, setScrolled] = useState(false);
   const [sheet, setSheet] = useState(null);
   const bowlOpen = sheet === "station-bowl" || sheet === "mix-bowl";
@@ -1780,10 +1782,10 @@ function FoodCostStation({ tg, current }) {
   }), [stagedRows]);
   // An answer to a native dialog is only valid for the preview and shelf shown.
   React.useLayoutEffect(() => { committingInvoice.current = null; }, [imp, d.arrivals, d.invoices, d.venueId, tab]);
-  const purchase = useMemo(() => tab === "inv" ? shelf.rows.filter(row => row.toOrder >= 0.01)
-    .sort((a, b) => a.daysLeft - b.daysLeft) : [], [tab, shelf.rows]);
-  const purchaseCsv = useMemo(() => tab === "inv" ? purchasePlanCsv(purchase, shelf.purchaseDays) : "",
-    [tab, purchase, shelf.purchaseDays]);
+  // The confirmation belongs to this exact plan, including the venue and counts.
+  const orderPlan = useMemo(() => tab === "inv" ? buildPurchasePlan(shelf) : null, [tab, shelf, d.venueId]);
+  const purchase = orderPlan?.rows ?? [];
+  const orderWarning = orderPlan?.warning;
   const consumption = useMemo(() => tab === "inv" ? shelf.rows.filter(row => row.used > 0 && !row.invalidCount) : [], [tab, shelf.rows]);
   const query = shelf.rows.length > 8 ? receiptSearchText(shelfQuery.trim()) : "";
   const inventoryOrder = useMemo(() => tab === "inv" ? [...shelf.rows].sort((a, b) => a.label.localeCompare(b.label, "ru")) : [], [tab, shelf.rows]);
@@ -2298,11 +2300,19 @@ function FoodCostStation({ tg, current }) {
     }
   };
 
-  const copy = async (text, what) => {
+  const copy = async (text, target) => {
+    const attempt = ++copyAttempt.current;
+    setCopyReceipt(null);
+    let ok = false;
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(what); setTimeout(() => setCopied(""), 1800);
-    } catch (e) { setCopied("fail"); setTimeout(() => setCopied(""), 2500); }
+      ok = true;
+    } catch { /* Report the failure next to the relevant export. */ }
+    if (attempt !== copyAttempt.current) return;
+    setCopyReceipt({ target, ok });
+    setTimeout(() => {
+      if (attempt === copyAttempt.current) setCopyReceipt(null);
+    }, ok ? 1800 : 2500);
   };
 
   const reloadStation = async (useCloud = false) => {
@@ -3058,12 +3068,16 @@ function FoodCostStation({ tg, current }) {
                     <div className="row alert" role="alert">Укажите запас от одного дня или возьмите срок между пересчётами.</div>
                     <Tap onClick={() => set({ purchaseDays: "" })}>Взять период · {weight(n(d.days))} дн.</Tap>
                   </>}
+                  {orderWarning && <>
+                    <div className="row warn" role="status" style={{ textWrap: "balance" }}>{orderWarning}</div>
+                    <Tap onClick={reviewInventory}>{firstProblem ? "Исправить вес на полке" : "К пропущенному замеру"}</Tap>
+                  </>}
                   {purchase.some(row => row.latest?.packG) && <Pick label="Формат заказа" value={d.purchaseMode}
                     onChange={purchaseMode => set({ purchaseMode })} options={[["grams", "Нужный вес"], ["packs", "Целые пачки"]]} />}
                   {purchase.slice(0, purchaseLimit).map((r) => (
                     <div className="row" key={r.key}>
                       <span className="lb two"><b>{r.label}</b>
-                        <small>осталось {weight(r.stockNow)} г · уходит {f(r.perDay, 1)} г в день</small>
+                        <small>осталось {weight(r.stockNow)} г · уходит {dose(r.perDay)} г в день</small>
                         {r.priceBasis && <small>По накладной {weight(r.priceBasis.grams)}&nbsp;г за {money(r.priceBasis.rubles)}&nbsp;₽</small>}
                         {r.packMismatch && <small className="warn">Вес поставки не кратен пачке. Заказ в граммах.</small>}
                         {r.orderRub === null && <small className="warn">Цена закупки неизвестна</small>}</span>
@@ -3071,23 +3085,27 @@ function FoodCostStation({ tg, current }) {
                         <b className={r.daysLeft !== null && r.daysLeft < 7 ? "warn" : ""}>
                           {r.daysLeft === null ? "—" : `хватит на ${weight(r.daysLeft)} дн.`}</b>
                         <small>{r.orderPacks === null ? `заказать ${weight(r.orderG)} г`
-                          : `${f(r.orderPacks)} × ${weight(r.latest.packG)} г · ${weight(r.orderG)} г`}</small></span>
+                          : `${f(r.orderPacks)} × ${weight(r.latest.packG)} г · ${weight(r.orderG)} г`}</small>
+                        {purchase.length > 1 && r.orderRub !== null && <small>на {money(r.orderRub)} ₽</small>}</span>
                     </div>
                   ))}
                   {purchase.length > purchaseLimit && <Tap onClick={() => setPurchaseLimit(limit => limit + SUMMARY_PAGE_SIZE)}>
                     Ещё {Math.min(SUMMARY_PAGE_SIZE, purchase.length - purchaseLimit)} позиций заказа
                   </Tap>}
                   {shelf.purchaseDays === null ? null : purchase.length ? <>
-                    <Stat label={shelf.purchaseQuoteMissing ? "Бюджет по известным ценам" : "Ориентир бюджета"}
-                      note={shelf.purchaseQuoteMissing ? `Без цены у ${shelf.purchaseQuoteMissing} позиций` : undefined}
+                    <Stat label={orderWarning ? "Бюджет неполного заказа" : shelf.purchaseQuoteMissing ? "Бюджет по известным ценам" : "Ориентир бюджета"}
+                      note={shelf.purchaseQuoteMissing ? `Без цены в заказе · ${aromas(shelf.purchaseQuoteMissing)}` : undefined}
                       value={shelf.purchaseQuoteMissing === purchase.length ? "—" : `${money(shelf.purchaseRub)} ₽`} strong />
-                    <Tap onClick={() => copy(`Заказ на ${weight(shelf.purchaseDays)} дн.\n${purchase
+                    <Tap onClick={() => copy(`${orderWarning ? orderWarning + "\n" : ""}Заказ на ${weight(shelf.purchaseDays)} дн.\n${purchase
                       .map(row => `${mixFlavorLabel(row)} — ${row.orderPacks === null ? `${weight(row.orderG)} г`
                         : `${f(row.orderPacks)} × ${weight(row.latest.packG)} г (${weight(row.orderG)} г)`}`).join("\n")}`,
-                    "purchase")}>{copied === "purchase" ? "Список скопирован" : "Скопировать список закупки"}</Tap>
-                    <a className="row tap" download="foodcost-закупка.csv"
-                      href={"data:text/csv;charset=utf-8," + encodeURIComponent(purchaseCsv)}>
-                      Скачать закупку CSV</a>
+                    orderPlan)}>{copied === orderPlan ? "Список скопирован" : orderWarning ? "Скопировать неполный заказ" : "Скопировать список закупки"}</Tap>
+                    {copyReceipt?.target === orderPlan && !copyReceipt.ok && <div className="row warn" role="alert">
+                      Не удалось скопировать заказ. Скачайте CSV или повторите попытку.
+                    </div>}
+                    <a className="row tap" download={orderWarning ? "foodcost-закупка-неполная.csv" : "foodcost-закупка.csv"}
+                      href={"data:text/csv;charset=utf-8," + encodeURIComponent(orderPlan.csv)}>
+                      {orderWarning ? "Скачать неполный заказ CSV" : "Скачать закупку CSV"}</a>
                   </> : <div className="empty">{shelf.unmeasuredCount || shelf.hasNegative
                     ? "Завершите замеры, чтобы проверить запас по всей полке."
                     : shelf.usedG > 0 ? `Полки хватает на ${weight(shelf.purchaseDays)} дн.`
@@ -3305,7 +3323,7 @@ function FoodCostStation({ tg, current }) {
             </Section>
 
             <Section title="Таблица по ароматам"
-              footer={copied === "fail"
+              footer={copyReceipt?.ok === false && typeof copyReceipt.target === "string"
                 ? "Буфер обмена недоступен — выделите текст вручную."
                 : "Файл открывается в Excel и Google Таблицах."}>
               <a className="row tap" href={"data:text/csv;charset=utf-8," + encodeURIComponent(csv)}
@@ -3723,7 +3741,7 @@ const CSS = `
 .box:focus { box-shadow:inset 0 0 0 2px var(--blue); }
 #food-inventory-problem { scroll-margin-top:calc(224px + var(--food-safe-top, 0px)); }
 /* A hidden overflow clips the scroll margin of the first input in Chromium. */
-#food-supplies > .card { overflow:clip; }
+#food-supplies > .card, #foodcost-inventory > .card { overflow:clip; }
 .supply-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(128px,36%) 44px; gap:4px 8px; }
 .supply-row input { scroll-margin-top:calc(190px + var(--food-safe-top, 0px)); }
 .supply-row .grow { width:100%; min-height:44px; border-radius:7px; }

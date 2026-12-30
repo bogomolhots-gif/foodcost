@@ -2823,6 +2823,92 @@ it("даёт задать временную цену грамма без сме
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+describe("проверка полноты заказа", () => {
+  const station = { days: "30", purchaseDays: "42", purchaseMode: "packs",
+    arrivals: [
+      { id: "1", name: "Лайм", grams: "1000", price: "8000", packG: "100" },
+      { id: "2", name: "Груша", grams: "200", price: "800", packG: "50" },
+      { id: "3", name: "Мята", grams: "100", price: "500", packG: "25" },
+    ], inv: { Лайм: { end: "400" }, Груша: { end: "" }, Мята: { end: "125" } } };
+  const click = name => fireEvent.click(screen.getByText(name, { selector: "button, button > span" }).closest("button"));
+  const plan = () => within(screen.getByRole("region", { name: "Что заказать" }));
+  const csv = () => decodeURIComponent(plan().getByRole("link").getAttribute("href").split(",")[1])
+    .split("\n").map(line => line.split(";"));
+  const fill = (name, value) => fireEvent.change(fieldByLabel(name), { target: { value } });
+
+  it("сверяет пропуски, строки и бюджет на экране, в буфере и CSV вплоть до полного замера", async () => {
+    seed(station);
+    await boot();
+    click("2 Остатки");
+    const check = async (warning, amount, order) => {
+      const [header, ...lines] = csv();
+      expect(header).toHaveLength(warning ? 13 : 12);
+      expect(lines.map(line => line[0])).toEqual(order.map(([name]) => name));
+      expect(lines.reduce((sum, line) => sum + Number(line[9]), 0)).toBe(amount);
+      for (const [index, cells] of lines.entries()) {
+        expect(cells.slice(6, 9)).toEqual(order[index].slice(1));
+        expect(cells[12]).toBe(warning || undefined);
+      }
+      if (warning) expect(plan().getByRole("status")).toHaveTextContent(warning);
+      else expect(plan().queryByRole("status")).toBeNull();
+      const budget = plan().getByText(warning ? "Бюджет неполного заказа" : "Ориентир бюджета");
+      expect(budget.closest(".row")).toHaveTextContent(amount.toLocaleString("ru-RU").replace(/\s/g, " ") + " ₽");
+      expect(plan().queryAllByText(/₽$/)).toHaveLength(order.length > 1 ? order.length + 1 : 1);
+      click(warning ? "Скопировать неполный заказ" : "Скопировать список закупки");
+      const expected = order.map(([name, grams, packs, pack]) => name + " — " + packs + " × " + pack + " г (" + grams + " г)");
+      expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith([warning,"Заказ на 42 дн.",...expected].filter(Boolean).join("\n"));
+      await plan().findByText("Список скопирован");
+    };
+    const lime = ["Лайм", "500", "5", "100"], mint = ["Мята", "100", "4", "25"], pear = ["Груша", "250", "5", "50"];
+    await check("Неполный заказ. С ошибкой веса — 1. Без замера — 1.", 4000, [lime]);
+    click("Исправить вес на полке");
+    expect(screen.getByLabelText("Мята: осталось")).toHaveFocus();
+    fill("Мята: осталось", "25");
+    await check("Неполный заказ. Без замера — 1.", 4500, [mint, lime]);
+    click("К пропущенному замеру");
+    expect(screen.getByLabelText("Груша: осталось")).toHaveFocus();
+    fill("Груша: осталось", "25");
+    await check("", 5500, [pear, mint, lime]);
+    expect(plan().getByText(/уходит 5,83 г в день/)).toBeVisible();
+    expect(plan().getByText("на 1 000 ₽")).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("снимает подтверждение копирования сразу после правки и игнорирует запоздалый ответ", async () => {
+    seed({ ...station, inv: { Лайм: { end: "400" }, Груша: { end: "25" }, Мята: { end: "25" } } });
+    await boot();
+    click("2 Остатки");
+    let done;
+    navigator.clipboard.writeText.mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));
+    click("Скопировать список закупки");
+    fill("Запас на", "30");
+    await act(async () => done());
+    expect(plan().queryByText("Список скопирован")).toBeNull();
+    click("Скопировать список закупки");
+    await plan().findByText("Список скопирован");
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(expect.stringContaining("Заказ на 30 дн."));
+    fill("Лайм: осталось", "450");
+    expect(plan().queryByText("Список скопирован")).toBeNull();
+  });
+
+  it("показывает сбой копирования рядом с CSV, не выдаёт запоздалый отказ за результат повтора", async () => {
+    seed(station);
+    await boot();
+    click("2 Остатки");
+    navigator.clipboard.writeText.mockRejectedValueOnce(new Error("denied"));
+    click("Скопировать неполный заказ");
+    expect(await plan().findByRole("alert")).toHaveTextContent("Скачайте CSV");
+    let reject;
+    navigator.clipboard.writeText.mockImplementationOnce(() => new Promise((ok, fail) => { reject = fail; }));
+    click("Скопировать неполный заказ");
+    click("Скопировать неполный заказ");
+    await plan().findByText("Список скопирован");
+    await act(async () => reject(new Error("late")));
+    expect(plan().getByText("Список скопирован")).toBeVisible();
+    expect(plan().queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("безопасный прогноз закупки", () => {
   const station = { days: "30", purchaseDays: "42", purchaseMode: "packs",
     arrivals: [{ id: "one", name: "Лайм", grams: "1000", price: "8000", packG: "100",

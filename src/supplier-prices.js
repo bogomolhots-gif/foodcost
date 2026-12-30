@@ -55,11 +55,32 @@ export function supplierOrderEstimate(offer, wantedG) {
   return { packs, grams, rubles: r2(grams * offer.rubles / offer.grams) };
 }
 
-export function purchasePlanCsv(rows, days) {
+// A row can have both an invalid opening weight and an empty final count.
+// Count it once, in the same order as the inventory review action.
+export function buildPurchasePlan(shelf) {
+  const rows = [];
+  let errors = 0, missing = 0;
+  if (shelf.purchaseDays !== null) {
+    for (const row of shelf.rows) {
+      if (row.invalidCount) errors++;
+      else if (row.needsMeasurement) missing++;
+      else if (row.toOrder >= 0.01) rows.push(row);
+    }
+  }
+  rows.sort((a, b) => a.daysLeft - b.daysLeft);
+  const warning = errors || missing ? ['Неполный заказ.', errors && `С ошибкой веса — ${errors}.`,
+    missing && `Без замера — ${missing}.`].filter(Boolean).join(' ') : '';
+  return { rows, warning, csv: rows.length ? purchasePlanCsv(rows, shelf.purchaseDays, warning) : '' };
+}
+
+export function purchasePlanCsv(rows, days, warning = '') {
   const header = 'Аромат;Бренд;Осталось г;Расход в день г;Запас на дней;Нужно г;Заказать г;Пачек;Фасовка г;Сумма ₽;Поставщик;Дата цены';
   const number = value => Number.isFinite(value) ? String(r2(value)).replace('.', ',') : '';
+  // Keep the 12 established columns intact. A warning must never be
+  // mistaken for a product or a total when reimporting a partial file.
+  const suffix = warning ? ';' + invoiceCsvText(warning) : '';
   const body = rows.map(row => [invoiceCsvText(row.name), invoiceCsvText(row.brand), number(row.stockNow), number(row.perDay),
     number(days), number(row.toOrder), number(row.orderG), number(row.orderPacks), number(row.latest?.packG),
-    number(row.orderRub), invoiceCsvText(row.latest?.supplier), row.latest?.date ?? ''].join(';'));
-  return "\uFEFF" + [header, ...body].join('\n');
+    number(row.orderRub), invoiceCsvText(row.latest?.supplier), row.latest?.date ?? ''].join(';') + suffix);
+  return "\uFEFF" + [header + (warning ? ';Проверка полки' : ''), ...body].join('\n');
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeShelf, receiptFlavor } from './calc.js';
-import { collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierOrderEstimate } from './supplier-prices.js';
+import { buildPurchasePlan, collectSupplierPrices, dateForPurchaseForm, purchasePlanCsv, supplierOrderEstimate } from './supplier-prices.js';
 
 const receipt = (patch) => ({ id: 'one', name: 'Mint', brand: 'B1', grams: '200', price: '2000', packG: '100', ...patch });
 const stored = (patch) => ({ key: receiptFlavor(receipt()).key, name: 'Mint', brand: 'B1', supplier: 'Склад Север',
@@ -112,6 +112,29 @@ describe('цены поставщиков', () => {
   });
 });
 
+
+it('проверка полноты заказа отделяет ошибки от пропущенных замеров и не считает пустые строки', () => {
+  const shelf = computeShelf({days:'30', inv:{ Мята:{start:'100',end:'0'}, Лайм:{start:'5x'},
+    Вишня:{start:'50'}, Пусто:{start:'0'}, Киви:{start:'5',end:'6'} }, prices:{Мята:'0'}});
+  const plan = buildPurchasePlan(shelf);
+  expect(plan.warning).toBe('Неполный заказ. С ошибкой веса — 2. Без замера — 1.');
+  expect(plan.rows.map(row => row.name)).toEqual(['Мята']);
+  const [header,line] = plan.csv.split('\n');
+  expect(header.split(';').at(-1)).toBe('Проверка полки');
+  expect(line.split(';')).toHaveLength(13);
+  expect(line.split(';')[9]).toBe('0');
+  expect(line.split(';')[12]).toBe(plan.warning);
+});
+
+it('проверка полноты заказа оставляет прежние 12 колонок при полном замере даже без цены', () => {
+  const shelf = computeShelf({days:'3', purchaseDays:'1', inv:{Мята:{start:'5',end:'0'}, Лайм:{start:'45',end:'42'}}});
+  const plan = buildPurchasePlan(shelf);
+  expect(plan.warning).toBe('');
+  expect(plan.csv).toBe(purchasePlanCsv(plan.rows,1));
+  expect(plan.csv.split('\n')[1].split(';')).toEqual(['Мята','','0','1,67','1','1,67','1,67','','','','','']);
+  expect(buildPurchasePlan(computeShelf({days:'', inv:{Мята:{start:'5',end:'0'}}})))
+    .toMatchObject({ rows:[], csv:'' });
+});
 
 it('выгружает нужный вес, целые пачки, конечную сумму и дату цены', () => {
   const csv = purchasePlanCsv([
