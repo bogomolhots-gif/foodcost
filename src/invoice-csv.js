@@ -12,7 +12,7 @@ function guessSeparator(text) {
 
 // Fast path for rectangular text exports only. Returning null always sends the
 // original decoded text (never a partial table) through the workbook reader.
-export function readSimpleCsv(text) {
+export function readSimpleCsv(text, { menuSales = false } = {}) {
   if (text.length > 1024 * 1024 || !/^[a-zа-яё"]/iu.test(text) ||
       /^(?:ID|TABL|socialcalc:version:)|[\x00-\x08\x0b\x0c\x0e-\x1f\ufeff\ufffd]/.test(text)) return null;
   const directive = /^sep=([;,\t|])(?:\r\n|\r|\n)/.exec(text);
@@ -21,6 +21,10 @@ export function readSimpleCsv(text) {
   if (!sep) return null;
 
   const rows = [];
+  // The sales preview accepts 4096 data rows plus a header. Keep one
+  // extra row on this path so it can also reject 4097 without loading
+  // SheetJS. Never truncate the input or change other imports' threshold.
+  const maxRows = menuSales ? 4096 + 2 : 4096;
   let row = [], width = 0, start = directive?.[0].length ?? 0, quoted = false;
   for (let i = start; i <= text.length; i++) {
     const char = text[i];
@@ -46,7 +50,7 @@ export function readSimpleCsv(text) {
       if (!width) width = row.length;
       if (width < 2 || row.length !== width) return null;
       if (row.some(Boolean)) rows.push(row);
-      if (rows.length > 4096) return null;
+      if (rows.length > maxRows) return null;
     }
     row = [];
   }

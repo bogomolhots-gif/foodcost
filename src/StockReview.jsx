@@ -171,7 +171,7 @@ function SalesFile({ menu, station, onSales, onPendingSales, children }) {
     if (source.size > 5_000_000) return setFile({ error: 'Подойдёт файл до 5 МБ.' });
     setFile({ loading: true });
     try {
-      const table = await readSpreadsheet(await source.arrayBuffer(), source.name);
+      const table = await readSpreadsheet(await source.arrayBuffer(), source.name, { menuSales: true });
       if (id === request.current) setFile({ table, name: source.name, till: station.factHookahs ?? '', decisions: new Map() });
     } catch {
       if (id === request.current) setFile({ error: 'Не удалось прочитать файл. Сохраните таблицу в CSV или Excel.' });
