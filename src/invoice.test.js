@@ -334,6 +334,22 @@ describe("сверка повторного прихода", () => {
     expect(incoming[1].name).toBe("Мята");
   });
 
+  it("совпадает вес 0,0524 кг в названии, фасовке и старой записи с погрешностью пересчёта", () => {
+    const named = preview(["Товар", "Кол-во, шт", "Сумма"], [["Мята 0,0524 кг", 2, "3051,25"]]).items[0];
+    const column = preview(["Товар", "Количество", "Фасовка, кг", "Сумма"], [["Мята", 2, "0,0524", "3051,25"]]).items[0];
+    const legacy = { ...named, packG: "52.400000000000006" };
+    const match = (a, b) => compareInvoiceImport([a], { name: "Новый.csv" }, [doc], [{ ...b, invoiceId: doc.id }]);
+    for (const entry of [named, legacy]) {
+      expect(match(entry, column)?.sameRows).toBe(true);
+      expect(match(column, entry)?.sameRows).toBe(true);
+    }
+    expect(named.packG).toBe("52.4");
+    expect(named.grams).toBe("104.8");
+    expect(match(column, { ...legacy, packG: "52.4001" })).toBeNull();
+    expect(match({ ...column, price: "3051.26" }, legacy)).toBeNull();
+    expect(legacy.packG).toBe("52.400000000000006");
+  });
+
   it("оставляет вес в названии при несовпадении с фасовкой или без её подтверждения", () => {
     const name = "Лёд и лайм 125 г";
     for (const packG of ["", "250"]) {

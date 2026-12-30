@@ -203,7 +203,7 @@ const returnFlag = /^(?:возврат|признак возврата|стор�
 function packWeight(name) {
   const parts = [...name.matchAll(/(?:^|[^\p{L}\p{N}])(\d+(?:[.,]\d+)?)\s*(кг|kg|грамм(?:ов|а)?|гр?\.?|g)(?![\p{L}\p{N}])/giu)];
   const match = parts[parts.length - 1];
-  return match ? numeric(match[1]) * (isKg(match[2]) ? 1000 : 1) : 0;
+  return match ? packGrams(match[1] + match[2]) : 0;
 }
 
 function packGrams(cell, unit) {
@@ -322,11 +322,16 @@ function invoiceLines(rows) {
   for (const row of rows) {
     const name = comparable(row.name);
     const brand = comparable(row.brand);
-    const pack = n(row.packG);
+    const recorded = n(row.packG);
     // A re-export can move the trailing weight into a dedicated pack column.
     // Ignore only a suffix confirmed by the parsed pack, never edit the row.
-    const suffix = pack > 0 && /\s+(\d+(?:[.,]\d+)?\s*(?:кг|kg|грамм(?:ов|а)?|гр?\.?|g))$/u.exec(name);
-    const shortName = suffix && packGrams(suffix[1]) === pack ? name.slice(0, suffix.index) : name;
+    const suffix = recorded > 0 && /\s+(\d+(?:[.,]\d+)?\s*(?:кг|kg|грамм(?:ов|а)?|гр?\.?|g))$/u.exec(name);
+    const grams = suffix && packGrams(suffix[1]);
+    // Older imports multiplied a kg suffix by 1000 after parsing it. Accept
+    // that exact conversion only, without rounding away edits to the pack.
+    const legacy = suffix && isKg(suffix[1]) && n(suffix[1]) * 1000 === recorded;
+    const pack = legacy ? grams : recorded;
+    const shortName = suffix && grams === pack ? name.slice(0, suffix.index) : name;
     products.push(JSON.stringify([shortName, brand]));
     const values = [brand, n(row.grams), n(row.price)];
     const line = JSON.stringify([name, ...values]);
