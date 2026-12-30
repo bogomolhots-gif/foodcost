@@ -101,7 +101,12 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     return result;
   }
 
-  const owned = data => signed ? data?.profile == null || String(data.profile.tgId) === String(userId)
+  // Older profiles lack tgId. The signed device key and Telegram CloudStorage
+  // are scoped to one account. The shared local key still requires an ID match.
+  const sameUser = id => signed && (id === userId || id === String(userId));
+  const legacyScoped = data => signed && data?.profile?.consent === true && data.profile.tgId == null;
+  const owned = data => signed
+    ? data?.profile == null || sameUser(data.profile.tgId) || legacyScoped(data)
     : data?.profile?.tgId == null;
 
   const readDevice = (key) => {
@@ -219,7 +224,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     if (!signed) return recovery ? accept(null) : { data: stored ?? null, status: localStatus };
 
     const legacy = readDevice(LEGACY_KEY);
-    const old = String(legacy?.profile?.tgId) === String(userId) && inspectStation(legacy);
+    const old = sameUser(legacy?.profile?.tgId) && inspectStation(legacy);
     if (!useCloud && !recovery && !checked && old?.skipped) {
       recovery = { skipped: old.skipped };
       return accept({ data: old.data, dirty: true, base: null, known: false });
@@ -229,8 +234,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
 
     if (!cloud) return accept(local, local ? "device" : localStatus);
     const cached = () => accept(local, local ? (local.dirty ? pendingStatus(local.data) : "cached") : "unavailable");
-    if (preferDevice && !useCloud && local?.data?.profile?.consent &&
-      String(local.data.profile.tgId) === String(userId)) return cached();
+    if (preferDevice && !useCloud && local?.data?.profile?.consent && owned(local.data)) return cached();
 
     const superseded = () => ({ data: draft?.data ?? null, status, superseded: true });
     const stale = () => readGeneration !== atStart || !shouldApply();
@@ -266,7 +270,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
       // copy can win automatically. Drop the untrusted base so a normal sync
       // cannot write over this or any later cloud revision.
       const ambiguous = base && local?.known && local.base === base && local.dirty === false &&
-        !local.pendingCommit && local.data.profile?.consent && String(local.data.profile.tgId) === String(userId);
+        !local.pendingCommit && local.data.profile?.consent && owned(local.data);
       if (!useCloud && (local?.dirty || diverged || ambiguous) && JSON.stringify(local.data) !== JSON.stringify(data)) {
         if (ambiguous) return accept({ ...local, base: null, dirty: true }, "conflict");
         if (!ownCommit && local.base !== base && (local.known || base)) return accept({ ...local, dirty: true }, "conflict");
@@ -284,7 +288,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
   }
 
   function saveLocal(data) {
-    if (!isCurrent() || !owned(data)) return "failed";
+    if (!isCurrent() || !owned(data) || (legacyScoped(data) && !legacyScoped(draft?.data))) return "failed";
     readGeneration++;
     // A signed edit is not synced just because this WebView lacks CloudStorage.
     // Keep it pending for a later launch that has the bridge available.
@@ -305,8 +309,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
   }
 
   function confirmRecovery() {
-    if (!recovery?.skipped || !isCurrent() || !draft?.data?.profile?.consent ||
-        (signed && String(draft.data.profile.tgId) !== String(userId))) return status;
+    if (!recovery?.skipped || !isCurrent() || !draft?.data?.profile?.consent || !owned(draft.data)) return status;
     readGeneration++;
     if (!persist(draft, true)) return (status = "review-failed");
     deviceSaved = true;
@@ -426,7 +429,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
 
   function clearLegacy() {
     if (!signed || !isCurrent()) return;
-    if (String(readDevice(LEGACY_KEY)?.profile?.tgId) === String(userId)) {
+    if (sameUser(readDevice(LEGACY_KEY)?.profile?.tgId)) {
       try { device()?.removeItem(LEGACY_KEY); } catch { /* сохранение управляется отдельным ключом */ }
     }
     if (cloud?.removeItems) remove([LEGACY_KEY]);

@@ -70,6 +70,74 @@ describe("сохранение склада", () => {
       menuSales: { bad: "4", m: "3" }, mixQuote: [null] };
     const record = data => JSON.stringify({ data, dirty: true, base: null, known: false });
 
+    it.each([undefined, null])("читает старый профиль без tgId только под именным ключом владельца (%s)", async tgId => {
+      const old = { ...good, profile: { consent: true, venue: "Старый зал", tgId } };
+      const shared = JSON.stringify({ ...old, price: "500" });
+      const raw = record(old);
+      const local = device({ [key]: raw, [LEGACY_KEY]: shared });
+      const scoped = userId => createStationStorage({ ...telegram(new Map(), { userId }), CloudStorage: null }, local);
+      expect((await scoped(84).load()).data).toBeNull();
+      const store = scoped(42);
+      expect(await store.load()).toMatchObject({ status: "device", data: { price: good.price, inv: good.inv } });
+      expect(local.getItem(key)).toBe(raw);
+      expect(store.saveLocal({ ...old, price: "1500" })).toBe("device");
+      expect((await scoped(42).load()).data.price).toBe("1500");
+      expect(JSON.parse(local.getItem(key)).data.profile.tgId).toBe(tgId);
+      expect(local.getItem(LEGACY_KEY)).toBe(shared);
+      expect(await scoped(84).load()).toEqual({ data: null, status: "device" });
+    });
+
+    it("восстанавливает на новом устройстве синхронизированную именную запись без tgId", async () => {
+      const old = { ...good, profile: { consent: true, venue: "Старый зал" } };
+      const local = device({ [key]: record(old) });
+      const cloud = new Map();
+      const store = createStationStorage(telegram(cloud), local);
+      expect(await store.load()).toEqual({ status: "pending", data: old });
+      const edited = { ...old, price: "1500" };
+      expect(store.saveLocal(edited)).toBe("pending");
+      expect(await store.sync()).toBe("cloud");
+      expect(cloud.has(manifestKey)).toBe(true);
+      const fresh = device();
+      const second = createStationStorage(telegram(cloud), fresh);
+      expect(await second.load()).toEqual({ status: "cloud", data: edited });
+      expect(JSON.parse(fresh.getItem(key)).data).toEqual(edited);
+      expect(await second.load({ useCloud: true })).toEqual({ status: "cloud", data: edited });
+      expect(second.saveLocal(station("999", 0, 84))).toBe("failed");
+    });
+
+    it("читает старый профиль без tgId из личного CloudStorage Telegram", async () => {
+      const old = { ...good, profile: { consent: true, venue: "Старый зал" } };
+      const cloud = new Map([[LEGACY_KEY, JSON.stringify(old)]]);
+      const store = createStationStorage(telegram(cloud), device());
+      expect(await store.load()).toEqual({ status: "cloud", data: old });
+      expect(store.saveLocal({ ...old, price: "1500" })).toBe("pending");
+      expect(await store.sync()).toBe("cloud");
+      expect((await createStationStorage(telegram(cloud), device()).load()).data.price).toBe("1500");
+    });
+
+    it.each([true, false])("не принимает чужой tgId из CloudStorage, старый формат %s", async legacy => {
+      const raw = JSON.stringify(station("999", 0, 84));
+      const cloud = new Map(legacy ? [[LEGACY_KEY, raw]] : [
+        [manifestKey, JSON.stringify({ revision: "old", count: 1 })], [manifestKey + "_old_0", raw],
+      ]);
+      const local = device();
+      const store = createStationStorage(telegram(cloud), local);
+      expect(await store.load()).toEqual({ status: "unavailable", data: null });
+      expect(await store.load({ useCloud: true })).toEqual({ status: "unavailable", data: null });
+      expect(local.getItem(key)).toBeNull();
+    });
+
+    it("не связывает запись без tgId из общего ключа с активным Telegram-профилем", async () => {
+      const old = { ...good, profile: { consent: true, venue: "Старый зал" } };
+      const shared = JSON.stringify(old);
+      const local = device({ [LEGACY_KEY]: shared });
+      const store = createStationStorage({ ...telegram(), CloudStorage: null }, local);
+      expect((await store.load()).data).toBeNull();
+      expect(store.saveLocal(old)).toBe("failed");
+      expect(local.getItem(key)).toBeNull();
+      expect(local.getItem(LEGACY_KEY)).toBe(shared);
+    });
+
     it("показывает уцелевшие замеры и рецепты без перезаписи источника до проверки", async () => {
       const local = device({ [key]: record(bad) }), cloud = new Map(), app = telegram(cloud);
       const store = createStationStorage(app, local);
@@ -104,7 +172,8 @@ describe("сохранение склада", () => {
       expect(next.data).toMatchObject({ price: "1350", inv: good.inv, menuRecipes: [mint] });
     });
 
-    it.each(["{", "{}", JSON.stringify({ data: [] }), record(station("910", 1, 84))])
+    it.each(["{", "{}", JSON.stringify({ data: [] }), record(station("910", 1, 84)),
+      record(station("910", 1, [42])), record(station("910", 1, { toString: "42" }))])
     ("не стирает повреждённую или чужую запись пустым облаком", async raw => {
       const local = device({ [key]: raw }), cloud = new Map();
       const store = createStationStorage(telegram(cloud), local);

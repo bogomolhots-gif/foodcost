@@ -185,7 +185,7 @@ describe("черновик чаши после перезагрузки", () => 
     expect(screen.queryByDisplayValue("Закат")).toBeNull();
   });
 
-  it("подтверждённая смена точки и сброс очищают черновик, отказ сохраняет", async () => {
+  it("подтверждённая смена точки очищает черновик, отказ сохраняет", async () => {
     await start();
     telegram.showConfirm = (_, done) => done(false);
     click("Сменить заведение");
@@ -197,8 +197,13 @@ describe("черновик чаши после перезагрузки", () => 
     expect(saved().venueId).toBe("two");
     click("Сменить заведение");
     click("Открыть " + profile.venue);
-    cleanup();
+    expect(saved().profile.venue).toBe(profile.venue);
+    expect(draft()).toHaveLength(0);
+  });
+
+  it("сброс расчётов очищает черновик новой чаши", async () => {
     await start(false);
+    telegram.showConfirm = (_, done) => done(true);
     click("4 Отчёт");
     await act(async () => click("Очистить расчёты"));
     expect(draft()).toHaveLength(0);
@@ -292,10 +297,8 @@ describe("черновик чаши после перезагрузки", () => 
     change(/^Название чаши/, "Летний вечер", region());
     await waitFor(() => expect(draft()).toHaveLength(2));
     await reload();
-    await restore();
-    click("Восстановить черновик");
-    await restore();
-    click("Восстановить черновик");
+    fireEvent.click(await restore());
+    fireEvent.click(await restore());
     expect(region().getByLabelText(/^Название чаши/)).toHaveValue("Летний вечер");
     click("Отменить", region());
     expect(draft()).toHaveLength(1);
