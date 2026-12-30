@@ -1,12 +1,35 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig, loadEnv } from 'vite'
 import { foodApiOrigin } from './src/food-origin.js'
 import react from '@vitejs/plugin-react'
+
+// The local OCR worker loads <language>.traineddata.gz by name. Keep the
+// language files beside the hashed bundles without preloading them.
+const models = new Map(['rus', 'eng'].map(code => [
+  'assets/ocr-v1/' + code + '.traineddata.gz',
+  new URL('./node_modules/@tesseract.js-data/' + code + '/4.0.0_best_int/' + code + '.traineddata.gz', import.meta.url),
+]))
+
+const ocrAssets = {
+  name: 'food-ocr-assets',
+  generateBundle() {
+    for (const [fileName, path] of models) this.emitFile({ type: 'asset', fileName, source: readFileSync(path) })
+  },
+  configureServer(server) {
+    server.middlewares.use((request, response, next) => {
+      const file = models.get(request.url.slice(server.config.base.length))
+      if (!file) return next()
+      response.setHeader('Content-Type', 'application/octet-stream')
+      response.end(readFileSync(file))
+    })
+  },
+}
 
 export default defineConfig(({ mode }) => {
   const { VITE_TBF_API_ORIGIN } = loadEnv(mode, import.meta.dirname, 'VITE_TBF_')
   const apiOrigin = foodApiOrigin(VITE_TBF_API_ORIGIN)
   return {
-    plugins: [react(), {
+    plugins: [react(), ocrAssets, {
       name: 'food-api-preconnect',
       transformIndexHtml() {
         return [{ tag: 'link', attrs: { rel: 'preconnect', href: apiOrigin, crossorigin: 'anonymous' }, injectTo: 'head-prepend' }]

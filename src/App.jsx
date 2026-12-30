@@ -25,6 +25,8 @@ import { recordFoodActivity, useFoodReward } from "./food-reward.js";
 import { foodPilotLaunch, useCalculationActivity, useFirstCost, useReportInterest } from "./food-pilot.js";
 import SalesPlan from "./SalesPlan.jsx";
 import StockReview from "./StockReview.jsx";
+import PhotoInvoice from "./PhotoInvoice.jsx";
+import { ownerSummary } from "./owner-summary.js";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -2157,6 +2159,19 @@ function FoodCostStation({ tg, current }) {
     return file.size <= MAX_IMPORT_BYTES ? request : 0;
   };
 
+  const onPhoto = async (photo) => {
+    const request = openInvoice(photo, "Подготавливаем фото…");
+    if (!request) return;
+    try {
+      const fingerprint = await invoiceFingerprint(await photo.arrayBuffer());
+      if (request !== invoiceRead.current) return;
+      setImp({ stage: "photo", photo, text: "", control: "", file: { name: "Фото накладной", fingerprint } });
+      setGuideTarget({ id: "food-invoice-photo" });
+    } catch {
+      if (request === invoiceRead.current) setImp({ stage: "error", msg: "Не удалось открыть фото. Попробуйте PNG или JPEG." });
+    }
+  };
+
   /* ── импорт накладной: Excel / CSV ── */
   const onExcel = async (file) => {
     const request = openInvoice(file, "Читаю файл…");
@@ -2307,6 +2322,9 @@ function FoodCostStation({ tg, current }) {
       (c.price > 0 ? ` · выручка ${money(c.monthRevenue)} ₽ · остаток после себестоимости ${money(monthRemaining)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
   }, [tab, d, shelf, coverage, c, prev, costChanges, monthRemaining, needsCostFix]);
+
+  const ownerText = useMemo(() => tab === "rep" && !needsReportFix ? ownerSummary(d, shelf, c, menu) : "",
+    [tab, needsReportFix, d, shelf, c, menu]);
 
   const csv = useMemo(() => {
     if (tab !== "rep") return "";
@@ -2712,7 +2730,7 @@ function FoodCostStation({ tg, current }) {
 
             {/* импорт файлом */}
             <Section id={guideTargets.invoice.id} title="Загрузить накладную файлом"
-              footer="Всё разбирается прямо на устройстве, файл никуда не уходит. PDF подойдёт, если это выгрузка из учётной системы: в скане и фотографии текста нет, распознать нечего.">
+              footer="Файлы остаются на устройстве. PDF подойдёт с текстовым слоем. Для снимка или скана выберите фото.">
               <label className="row tap">
                 <span>Выбрать Excel или CSV</span>
                 <input type="file" accept=".xlsx,.xls,.csv" className="hidden"
@@ -2723,10 +2741,24 @@ function FoodCostStation({ tg, current }) {
                 <input type="file" accept="application/pdf" className="hidden"
                   onChange={(e) => { onPdf(e.target.files?.[0]); e.target.value = ""; }} />
               </label>
+              <label className="row tap">
+                <span>Выбрать фото накладной</span>
+                <input type="file" accept="image/*" className="hidden"
+                  onChange={event => { onPhoto(event.target.files?.[0]); event.target.value = ""; }} />
+              </label>
               <a className="row tap sub" download="shablon-nakladnoy.csv"
                 href={"data:text/csv;charset=utf-8," + encodeURIComponent("\uFEFFНаименование;Вес г;Сумма ₽\nGrape;250;1900\nMint;250;1750\n")}>
                 <span>Скачать шаблон таблицы</span></a>
             </Section>
+
+            {imp?.stage === "photo" && <Section id="food-invoice-photo" title="Сверка с фото">
+              <PhotoInvoice key={invoiceRead.current} draft={imp} nextId={uid} close={() => setImp(null)}
+                patch={patch => setImp(current => current?.photo === imp.photo ? { ...current, ...patch } : current)}
+                preview={result => {
+                  setImp({ stage: "preview", ...result, mapping: imp });
+                  setGuideTarget({ id: "food-invoice-preview" });
+                }} />
+            </Section>}
 
             {imp?.stage === "loading" && (
               <Section>
@@ -2825,7 +2857,10 @@ function FoodCostStation({ tg, current }) {
                 <InvoiceItems items={imp.items} showPacks={!!imp.mapping.colPack || imp.mapping.unit === "row"} />
                 <PurchaseSource value={imp.mapping} onChange={patch =>
                   setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
-                <Tap onClick={() => { setImp(imp.mapping); setGuideTarget({ id: "food-invoice-map" }); }}>Изменить колонки</Tap>
+                <Tap onClick={() => {
+                  setImp(imp.mapping);
+                  setGuideTarget({ id: imp.mapping.photo ? "food-invoice-photo" : "food-invoice-map" });
+                }}>{imp.mapping.photo ? "Вернуться к фото и строкам" : "Изменить колонки"}</Tap>
                 <Tap onClick={commitImport} disabled={needsWeightReview}>{!duplicateInvoice ? "Добавить всё в приход"
                   : duplicateInvoice.previous ? "Добавить новую поставку"
                   : duplicateInvoice.sameRows ? "Добавить повторно" : "Добавить отдельно"}</Tap>
@@ -3411,6 +3446,15 @@ function FoodCostStation({ tg, current }) {
               <Tap onClick={reviewPeriod}>Проверить период</Tap>
             </Section>}
             {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
+
+            {ownerText && <Section title="Выгрузка без личных данных">
+              <details className="formulas-pane">
+                <summary className="row block">Сводка владельцу</summary>
+                <div className="row block" style={{ whiteSpace: "pre-line", fontSize: 15 }}>{ownerText}</div>
+                <a className="row tap" download="foodcost-сводка.txt"
+                  href={"data:text/plain;charset=utf-8," + encodeURIComponent(ownerText)}>Скачать сводку TXT</a>
+              </details>
+            </Section>}
 
             <Section id={guideTargets.report.id} title="Текст для управляющего">
               {coverage && !needsReportFix && <>
