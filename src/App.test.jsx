@@ -1483,6 +1483,37 @@ it("принимает скопированные граммы из Миксол
 });
 
 describe("инвентаризация", () => {
+  it("предупреждает о несохранённых продажах и отделяет их от одноимённого меню другой точки", async () => {
+    const data = { ...DEFAULTS, inv: { Мята: { start: "100", end: "60" } }, prices: { Мята: "8" },
+      menuRecipes: [{ id: "m1", name: "Вечер", parts: [{ key: "Мята", label: "Мята", grams: "20" }] }],
+      menuSales: { m1: "2" }, factHookahs: "2" };
+    seed({ ...data, profile: PROFILE, seenDemo: true,
+      venueArchives: [{ id: "other", name: "Парк", data: { ...data, menuSales: { m1: "7" }, factHookahs: "7" } }] });
+    const { container } = await boot();
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    click("2 Остатки");
+    click("План и факт");
+    fireEvent.click(screen.getByText("Загрузить продажи из кассы"));
+    const file = new File([], "sales.csv");
+    file.arrayBuffer = async () => new TextEncoder().encode("Рецепт;Продано\nЧаша;4").buffer;
+    upload(container, ".csv,.xls,.xlsx", file);
+    fireEvent.change(await screen.findByLabelText("Рецепт для «Чаша»"), { target: { value: "m1" } });
+    fireEvent.change(screen.getByLabelText("Чаш по кассе"), { target: { value: "4" } });
+    window.confirm.mockReturnValueOnce(false);
+    await act(async () => click("Закрыть период и начать новый"));
+    expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Продажи из файла не запишутся"));
+    expect(screen.getByLabelText("Рецепт для «Чаша»")).toHaveValue("m1");
+    click("Сменить заведение");
+    await act(async () => click("Открыть Парк"));
+    expect(window.confirm).toHaveBeenCalledTimes(2);
+    click("2 Остатки");
+    click("План и факт");
+    expect(screen.queryByText("Применить продажи")).toBeNull();
+    expect(screen.getByLabelText("Продано · Вечер")).toHaveValue("7");
+    expect(JSON.parse(localStorage.getItem(KEY)).venueArchives[0].data).toMatchObject({ menuSales: { m1: "2" }, factHookahs: "2" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("находит незамеренный остаток за первой страницей и не объявляет ложную экономию", async () => {
     const rows = Array.from({ length: 50 }, (_, i) => ({ id: String(i), name: "Аромат " + i, grams: "50", price: "500" }));
     const inv = Object.fromEntries(rows.map(row => [row.name, { end: "50" }]));

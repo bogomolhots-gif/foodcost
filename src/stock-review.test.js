@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULTS, computeShelf, receiptFlavor } from './calc.js';
 import { exportCalculations, readCalculations, switchVenue } from './stations.js';
 import { supplierChanges } from './supplier-prices.js';
-import { forecastStock, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
+import { forecastStock, menuSalesTemplate, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
+import { readSpreadsheet } from './invoice.js';
 import { matchStockTag } from './StockLabels.jsx';
 
 const menu = [
@@ -51,7 +52,8 @@ describe('сверка по меню', () => {
   });
   it('складывает повторные строки кассы по названию рецепта и отвергает неполные данные целиком', () => {
     const headers = ['Номенклатура', 'Количество, шт.', 'Сумма'];
-    expect(previewMenuSales(menu, [headers, ['вечер', '1'], ['Вечер ', 1], ['Утро', '1,0']])).toEqual({ sales: sold, total: 3 });
+    expect(previewMenuSales(menu, [headers, ['вечер', '1'], ['Вечер ', 1], ['Утро', '1,0']]))
+      .toMatchObject({ sales: sold, total: 3, fileTotal: 3, rowCount: 3, excluded: 0, pending: 0 });
     for (const row of [['Вечер', '1,2'], ['Вечер', ''], ['Вечер', '-1'], ['Неизвестный', '2']]) {
       const result = previewMenuSales(menu, [headers, ['Утро', 1], row]);
       expect(result.error).toContain('Строка 3');
@@ -67,6 +69,65 @@ describe('сверка по меню', () => {
     expect(switchVenue(other, 'primary').menuSales).toEqual(state.menuSales);
     expect(readMenuSales([{ id: 'constructor' }], {})).toEqual({});
     expect(readMenuSales(menu, [])).toEqual({});
+  });
+});
+
+describe('позиции кассы', () => {
+  const headers = ['Блюдо', 'Кол-во'];
+  const table = [headers, ['Вечер', 1], ['Вечер XL', 1], ['вечер  XL', 2], ['Чай', 3], ['Чай', 1], ['Утро', 2]];
+  it('принимает однозначные заголовки блюд и номенклатуры, но не выбирает между двумя количествами', () => {
+    for (const columns of [['Блюдо', 'Кол-во блюд'], ['Наименование блюда', 'Количество (шт.)'],
+      ['Номенклатура.Наименование', 'Количество, шт.']]) {
+      expect(previewMenuSales(menu, [columns, ['Утро', 1]]).sales).toEqual({ m2: '1' });
+      expect(previewMenuSales(menu, [[...columns, 'Продано'], ['Утро', 1, 2]]).sales).toBeUndefined();
+    }
+  });
+  it('показывает все строки, не угадывает похожие названия и ждёт решения по каждому', () => {
+    const report = previewMenuSales(menu, table);
+    expect(report).toMatchObject({ fileTotal: 10, rowCount: 6, total: 3, pending: 7, pendingRows: 4, excluded: 0 });
+    expect(report.groups).toMatchObject([
+      { title: 'Вечер', count: 1, recipeId: 'm1' },
+      { title: 'Вечер XL', count: 3, rowCount: 2 },
+      { title: 'Чай', count: 4, rowCount: 2 },
+      { title: 'Утро', count: 2, recipeId: 'm2' },
+    ]);
+    expect(report.sales).toBeUndefined();
+    const partial = previewMenuSales(menu, table, new Map([['вечер xl', 'm1']]));
+    expect(partial).toMatchObject({ total: 6, pending: 4, pendingRows: 2 });
+    expect(partial.sales).toBeUndefined();
+  });
+  it('суммирует алиасы один раз, отдельно учитывает пропуски и пересчитывает при смене выбора', () => {
+    const decisions = new Map([['вечер xl', 'm1'], ['чай', null]]);
+    const ready = previewMenuSales(menu, table, decisions);
+    expect(ready).toMatchObject({ pending: 0, excludedRows: 2, excluded: 4, fileTotal: 10, total: 6, sales: { m1: '4', m2: '2' } });
+    expect(ready.total + ready.excluded).toBe(ready.fileTotal);
+    decisions.set('вечер xl', 'm2');
+    expect(previewMenuSales(menu, table, decisions).sales).toEqual({ m1: '1', m2: '5' });
+    decisions.set('вечер xl', 'удалённый рецепт');
+    expect(previewMenuSales(menu, table, decisions).sales).toBeUndefined();
+    expect(previewMenuSales(menu, [headers, ['Чай', 4]], decisions).sales).toBeUndefined();
+  });
+  it('не прячет нулевую строку, ошибку количества, пустое название или подытог даже при пропуске', () => {
+    expect(previewMenuSales(menu, [headers, ['Вечер', 1], ['Чай', 0]]))
+      .toMatchObject({ pending: 0, pendingRows: 1, error: expect.stringContaining('Строка 3') });
+    for (const row of [['Чай', '1,5'], ['Чай', '-2'], ['Чай', ''], ['Чай', Number.MAX_SAFE_INTEGER],
+      [' ', 2], ['Итого:', 1], ['Всего', 1], ['Утро', 1, 5]]) {
+      const report = previewMenuSales(menu, [headers, ['Вечер', 1], row], new Map([['чай', null]]));
+      expect(report.error).toContain('Строка 3');
+      expect(report.sales).toBeUndefined();
+    }
+  });
+  it('не смешивает служебные имена с ключами объектов', () => {
+    const special = [{ id: '__proto__', name: 'constructor' }];
+    const report = previewMenuSales(special, [headers, ['constructor', 2], ['__proto__', 4]], new Map([['__proto__', '__proto__']]));
+    expect(Object.entries(report.sales)).toEqual([['__proto__', '6']]);
+  });
+  it('заполняет шаблон из меню, экранирует формулы и читает CSV после ввода продаж', async () => {
+    const template = menuSalesTemplate([{ name: 'Мята; "лёд"' }, { name: '=2+2' }]);
+    expect(template).toBe('\uFEFFРецепт;Продано\r\n"Мята; ""лёд""";0\r\n\'=2+2;0');
+    const filled = menuSalesTemplate(menu).replace('Вечер;0', 'Вечер;2').replace('Утро;0', 'Утро;1');
+    const parsed = await readSpreadsheet(new TextEncoder().encode(filled).buffer, 'меню.csv');
+    expect(previewMenuSales(menu, parsed).sales).toEqual(sold);
   });
 });
 
