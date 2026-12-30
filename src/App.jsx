@@ -23,6 +23,8 @@ import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreference
 import { recordFoodActivity, useFoodReward } from "./food-reward.js";
 import { foodPilotLaunch, useCalculationActivity, useFirstCost, useReportInterest } from "./food-pilot.js";
 import SalesPlan from "./SalesPlan.jsx";
+import StockReview from "./StockReview.jsx";
+import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -1801,8 +1803,11 @@ function FoodCostStation({ tg, current }) {
   };
   const removeMenuRecipe = async (entry) => {
     if (!(await ask(`Убрать чашу «${entry.name}» из меню?`))) return;
-    setD(current => current.venueId === d.venueId
-      ? { ...current, menuRecipes: readMenuRecipes(current.menuRecipes).filter(row => row.id !== entry.id) } : current);
+    setD(current => {
+      if (current.venueId !== d.venueId) return current;
+      const menuRecipes = readMenuRecipes(current.menuRecipes).filter(row => row.id !== entry.id);
+      return { ...current, menuRecipes, menuSales: readMenuSales(menuRecipes, current.menuSales) };
+    });
   };
   const autoPriceNote = shelf.pricedUsedG > 0 ? "Цена грамма по учтённой реализации на шаге 2."
     : shelf.pricedAvailableG > 0 ? "Средняя цена грамма с учётом начального остатка и поставок." : undefined;
@@ -2093,7 +2098,9 @@ function FoodCostStation({ tg, current }) {
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
+    const variance = reconcileMenu(menu, d.menuSales, d.factHookahs, shelf, d.arrivals);
     const snap = {
+      ...(!variance.error && !variance.pending.length && { menuOver: { grams: variance.overG, rubles: variance.overRub } }),
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       unmeasuredCount: missing,
       // The next period may start at zero and no longer carry the missing price.
@@ -2108,7 +2115,7 @@ function FoodCostStation({ tg, current }) {
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
     setD((p) => p === d ? ({
-      ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "",
+      ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "", menuSales: {},
       history: [snap, ...(p.history || [])].slice(0, 24),
       previousInvoiceFiles: rememberInvoiceFiles(snap.id, invoices),
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
@@ -3000,6 +3007,12 @@ function FoodCostStation({ tg, current }) {
             {shelf.rows.length > 0 && <MeasurementCard csv={measurementCsv} state={measurements} plan={measurementPlan}
               onFile={readMeasurements} onApply={applyMeasurements} onCancel={clearMeasurements} />}
 
+            {shelf.rows.length > 0 && <Section title="Контроль склада">
+              <StockReview key={d.venueId} station={d} shelf={shelf} menu={menu} onMeasure={measureIngredient}
+                onSales={input => set({ menuSales: readMenuSales(menu, input) })}
+                onTill={factHookahs => set({ factHookahs })} onMenu={() => go("cost")} />
+            </Section>}
+
             <Section id={guideTargets.inventory.id} title="Остатки по ароматам" footer="Ушло = было + пришло − осталось.">
               {shelf.rows.length === 0 ? (
                 <div className="empty">Добавьте начальные остатки или поставку на вкладке «1 Приход».</div>
@@ -3478,6 +3491,8 @@ function FoodCostStation({ tg, current }) {
                       <small>{!coverageNote(h.priceCoverage?.used) &&
                         <>{countNote(h) ? "По замерам" : "реализация"} {weight(n(h.usedG))} г · </>}food cost {f(h.fc, 1)}%
                         {h.factGrams > 0 && !doseNote(h) ? ` · закладка ${dose(h.factGrams)}\u00a0г` : ""}</small>
+                      {Number.isFinite(h.menuOver?.grams) && <small>Сверх рецептов · {weight(h.menuOver.grams)} г
+                        {Number.isFinite(h.menuOver.rubles) ? ' · ' + money(h.menuOver.rubles, 2) + ' ₽' : ' · нет цены'}</small>}
                       {countNote(h) && <small className="warn">{countNote(h)}</small>}</span>
                     <span className="out two">{money(h.total, 1)} ₽{h.priceCoverage && <small>за чашу</small>}</span>
                     <button className="del" aria-label="Удалить период"
