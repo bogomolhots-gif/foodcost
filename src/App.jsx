@@ -2028,6 +2028,8 @@ function FoodCostStation({ tg, current }) {
     const snap = {
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       unmeasuredCount: missing,
+      // The next period may start at zero and no longer carry the missing price.
+      ...(coverage && { priceCoverage: coverage }),
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
       stockG: r2(shelf.stockG), stockRub: r2(shelf.stockRub),
       avgGram: r2(c.avgGram), gramsPerBowl: c.gramsPerBowl,
@@ -2243,15 +2245,28 @@ function FoodCostStation({ tg, current }) {
     if (tab !== "rep") return "";
     const head = "Дата;Дней;Себестоимость ₽;Табак ₽;Уголь ₽;Чаши ₽;Расходники ₽;Цена ₽;Food cost %;Маржа ₽;Цена грамма ₽;Норма г;Факт закладка г;Реализация г;Реализация ₽;Остаток г;Остаток ₽;Замеры";
     const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
-    const lines = [...(d.history || [])].reverse().map((h) => [
-      new Date(h.closedAt).toLocaleDateString("ru-RU"), weight(n(h.days)).replace(/\s/g, ""),
-      dec(h.total), dec(h.tobacco), dec(h.coal), dec(h.bowls), dec(h.supplies),
-      dec(h.price), dec(h.fc), dec(h.margin), dec(h.avgGram),
-      dec(h.gramsPerBowl), doseNote(h) ? "" : dec(h.factGrams),
-      dec(h.usedG), dec(h.usedRub), dec(h.stockG), dec(h.stockRub),
-      h.unmeasuredCount == null ? "Нет отметки" : countNote(h) || "Полные",
-    ].join(";"));
-    return "\uFEFF" + [head, ...lines].join("\n");
+    const periods = [...(d.history || [])].reverse();
+    const extra = periods.some(h => h.priceCoverage);
+    // Keep partial sums out of exact totals. A known zero still exports as 0,00.
+    const amount = (rubles, part) => {
+      const note = coverageNote(part);
+      return { total: note ? "" : dec(rubles), partial: note && part.pricedG > 0 ? dec(rubles) : "", note };
+    };
+    const lines = periods.map(h => {
+      const used = amount(h.usedRub, h.priceCoverage?.used);
+      const stock = amount(h.stockRub, h.priceCoverage?.stock);
+      return [
+        new Date(h.closedAt).toLocaleDateString("ru-RU"), weight(n(h.days)).replace(/\s/g, ""),
+        dec(h.total), dec(h.tobacco), dec(h.coal), dec(h.bowls), dec(h.supplies),
+        dec(h.price), dec(h.fc), dec(h.margin), dec(h.avgGram),
+        dec(h.gramsPerBowl), doseNote(h) ? "" : dec(h.factGrams),
+        dec(h.usedG), used.total, dec(h.stockG), stock.total,
+        h.unmeasuredCount == null ? "Нет отметки" : countNote(h) || "Полные",
+        ...(extra ? [used.partial, stock.partial, invoiceCsvText(used.note), invoiceCsvText(stock.note)] : []),
+      ].join(";");
+    });
+    const checks = extra ? ";Реализация к сверке ₽;Остаток к сверке ₽;Цены реализации;Цены остатка" : "";
+    return "\uFEFF" + [head + checks, ...lines].join("\n");
   }, [tab, d.history]);
 
   const payload = useMemo(() => ({
@@ -3397,16 +3412,25 @@ function FoodCostStation({ tg, current }) {
                   <Tap onClick={reopenPeriod}>Вернуть последний период</Tap>
                 </>}
                 {d.history.map((h) => (
-                  <div className="row" key={h.id}>
+                  <div className={h.priceCoverage ? "row history-prices" : "row"} key={h.id}>
                     <span className="lb two"><b>{shortDate(h.closedAt)} · {weight(h.days)} дн.</b>
-                      <small>{countNote(h) ? "По замерам" : "реализация"} {weight(n(h.usedG))} г · food cost {f(h.fc, 1)}%
+                      <small>{!coverageNote(h.priceCoverage?.used) &&
+                        <>{countNote(h) ? "По замерам" : "реализация"} {weight(n(h.usedG))} г · </>}food cost {f(h.fc, 1)}%
                         {h.factGrams > 0 && !doseNote(h) ? ` · закладка ${dose(h.factGrams)}\u00a0г` : ""}</small>
                       {countNote(h) && <small className="warn">{countNote(h)}</small>}</span>
-                    <span className="out">{money(h.total, 1)} ₽</span>
+                    <span className="out two">{money(h.total, 1)} ₽{h.priceCoverage && <small>за чашу</small>}</span>
                     <button className="del" aria-label="Удалить период"
                       onClick={async () => { if (await ask("Удалить этот период из истории?"))
                         setD((p) => ({ ...p, history: p.history.filter((x) => x.id !== h.id),
                           previousInvoiceFiles: p.previousInvoiceFiles?.id === h.id ? null : p.previousInvoiceFiles })); }}>✕</button>
+                    {h.priceCoverage && <div className="history-valuation">
+                      {coverageNote(h.priceCoverage.used) && <div>
+                        Реализация · {reportAmount(h.usedG, h.usedRub, h.priceCoverage.used)}
+                      </div>}
+                      {coverageNote(h.priceCoverage.stock) && <div>
+                        Остаток · {reportAmount(h.stockG, h.stockRub, h.priceCoverage.stock)}
+                      </div>}
+                    </div>}
                   </div>
                 ))}
                 <a className="row tap" download="foodcost-history.csv"
@@ -3673,6 +3697,10 @@ const CSS = `
 .row { display:flex; align-items:center; gap:10px; min-height:48px; padding:9px 16px;
   position:relative; width:100%; text-align:left; background:none; border:0; }
 .row + .row:before { content:""; position:absolute; left:16px; right:0; top:0; height:.5px; background:var(--sep); }
+.history-prices { flex-wrap:wrap; row-gap:6px; }
+.history-valuation { flex-basis:100%; border-left:3px solid var(--orange); padding-left:9px;
+  line-height:1.4; font-size:14px; text-wrap:pretty; font-variant-numeric:tabular-nums; }
+.history-valuation div + div { margin-top:5px; }
 .row.block { display:block; padding:12px 16px; }
 .coal-hint { color:var(--warn-text); font-size:15px; }
 .coal-sizes { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:6px; padding:0 16px 10px; }

@@ -2682,6 +2682,84 @@ describe("цена остатка в отчёте", () => {
   });
 });
 
+describe("цены полки в истории", () => {
+  const click = name => fireEvent.click(screen.getByText(name, { selector: "button, button > span" }).closest("button"));
+  const rows = () => decodeURIComponent(screen.getByText("Скачать историю CSV").closest("a").getAttribute("href").split(",")[1])
+    .split("\n").map(row => row.split(";"));
+  const close = async () => {
+    click("2 Остатки");
+    click("Закрыть период и начать новый");
+    await screen.findByText("Скачать историю CSV");
+  };
+  const history = () => screen.getByText("Скачать историю CSV").closest("section");
+  const arrivals = [{ id: "1", name: "Лайм", grams: "100", price: "900" }];
+
+  it("при нулевом остатке отличает неизвестную цену от нулевой после возврата и уточнения", async () => {
+    seed({ inv: { Мята: { start: "100", end: "0" } } });
+    const app = await boot();
+    await close();
+    app.unmount();
+    await boot();
+    click("4 Отчёт");
+    expect.soft(history()).toHaveTextContent("Реализация · 100 г / нет цены");
+    expect.soft(rows()[1].slice(13)).toEqual(["100,00", "", "0,00", "0,00", "Полные", "", "", "Без цены 100 г", ""]);
+    click("Вернуть последний период");
+    await screen.findByLabelText("Мята: осталось");
+    click("Уточнить цену остатка");
+    fireEvent.change(fieldByLabel("Цена начального остатка"), { target: { value: "0" } });
+    await close();
+    expect(rows()[0]).toHaveLength(18);
+    expect(rows()[1].slice(13)).toEqual(["100,00", "0,00", "0,00", "0,00", "Полные"]);
+    expect(history()).not.toHaveTextContent("нет цены");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("сохраняет отдельно известные суммы и вес без цены после замены из файла", async () => {
+    seed({ arrivals, inv: { Мята: { start: "100", end: "50" }, Лайм: { end: "80" } } });
+    const app = await boot();
+    await close();
+    const text = JSON.stringify(exportCalculations(JSON.parse(localStorage.getItem(KEY))));
+    app.unmount();
+    seed();
+    await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Профиль" }));
+    const file = new File([text], "копия.json", { type: "application/json" });
+    file.text = async () => text;
+    fireEvent.change(screen.getByLabelText("Выбрать файл копии"), { target: { files: [file] } });
+    await screen.findByText("Заменить расчёты");
+    click("Заменить расчёты");
+    await screen.findByText("Расчёты восстановлены");
+    click("Готово");
+    click("4 Отчёт");
+    expect.soft(history()).toHaveTextContent("Реализация · 70 г / 180 ₽ за 20 г. Без цены 50 г.");
+    expect.soft(history()).toHaveTextContent("Остаток · 130 г / 720 ₽ за 80 г. Без цены 50 г.");
+    expect.soft(rows()[0].slice(18)).toEqual(["Реализация к сверке ₽", "Остаток к сверке ₽", "Цены реализации", "Цены остатка"]);
+    expect(rows()[1].slice(13)).toEqual(["70,00", "", "130,00", "", "Полные", "180,00", "720,00", "Без цены 50 г", "Без цены 50 г"]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("помечает оценку по поставке, сохраняет старые суммы и число столбцов в каждой строке", async () => {
+    const prior = { id: "p", closedAt: "2026-03-01", days: 30, total: 250, usedG: 200, usedRub: 0, stockG: 40, stockRub: 99.95 };
+    seed({ arrivals, inv: { Лайм: { start: "100", end: "60" } }, history: [prior] });
+    await boot();
+    await close();
+    expect.soft(history()).toHaveTextContent("Реализация · 140 г / ≈1 260 ₽");
+    expect.soft(rows().map(row => row.length)).toEqual([22, 22, 22]);
+    const [, old, last] = rows();
+    expect.soft(old.slice(13)).toEqual(["200,00", "0,00", "40,00", "99,95", "Нет отметки", "", "", "", ""]);
+    expect(last.slice(13)).toEqual(["140,00", "", "60,00", "", "Полные", "1260,00", "540,00",
+      "Оценка по поставкам для 140 г", "Оценка по поставкам для 60 г"]);
+  });
+
+  it("не теряет реальный нулевой расход, когда нет цены оставшейся части", async () => {
+    seed({ inv: { Мята: { start: "55,75", end: "55,75" } } });
+    await boot();
+    await close();
+    expect(rows()[1].slice(13)).toEqual(["0,00", "0,00", "55,75", "", "Полные", "", "", "", "Без цены 55,75 г"]);
+    expect(history()).toHaveTextContent("Остаток · 55,75 г / нет цены");
+  });
+});
+
 describe("полнота замеров в истории", () => {
   const click = name => fireEvent.click(screen.getByText(name, { selector: "button, button > span" }).closest("button"));
   const chart = () => screen.getByRole("region", { name: "Динамика по периодам" });
