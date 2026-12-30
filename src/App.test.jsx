@@ -508,7 +508,7 @@ describe("импорт накладной .xlsx", () => {
 describe("импорт накладной .pdf", () => {
   const withPdfJs = async () => {
     const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    pdfFixture.open = data => getDocument({ data: new Uint8Array(data), useWasm: false, useSystemFonts: false });
+    pdfFixture.open = data => getDocument({ data: new Uint8Array(data), useWasm: false, useSystemFonts: true });
   };
 
   it("вытаскивает те же 8 позиций из текстового слоя", async () => {
@@ -564,6 +564,95 @@ describe("импорт накладной .pdf", () => {
     await screen.findByText(/Нашлось позиций: 8/);
     expect(previewTotals(container).grams).toBe(5100);
   }, 30000);
+
+  describe("пустые ячейки PDF", () => {
+    const header = ["Товар", "Вес, г", "Скидка", "Сумма", "НДС"];
+    const lime = ["Лайм", "75,50", "", "604,00", "100,67"];
+    const mango = ["Манго", "100", "20", "780,50", "130,08"];
+    const open = async (rows, shift = 0, titles = header) => {
+      // PDF.js emits no text item for an empty cell. The data are right-aligned.
+      const items = [titles, ...rows].flatMap((row, i) => row.flatMap((str, j) => {
+        if (!str) return [];
+        const width = str.length * 6;
+        const x = 20 + j * 100 + (j ? 60 - width : 0) + (i === 1 && j === 3 ? shift : 0);
+        return [{ str, width, transform: [10, 0, 0, 10, x, 750 - i * 18] }];
+      }));
+      pdfFixture.open = () => ({
+        promise: Promise.resolve({ numPages: 1, getPage: async () => ({ getTextContent: async () => ({ items }) }) }),
+        destroy: async () => {},
+      });
+      seed();
+      const { container } = await boot();
+      fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+      upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+      await screen.findByText(/Что в каких колонках|Не вышло/);
+    };
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    const saved = () => JSON.parse(localStorage.getItem(KEY)).arrivals;
+
+    it("пропуск скидки не подставляет НДС вместо суммы в приход", async () => {
+      await open([lime, mango]);
+      click("Показать, что получилось");
+      expect(document.querySelector(".invoice-total")).toHaveTextContent("1 384,50 ₽");
+      click("Добавить всё в приход");
+      expect(saved()).toHaveLength(2);
+      expect(saved().find(row => row.name === "Лайм")).toMatchObject({ grams: "75.5", price: "604" });
+      expect(saved().find(row => row.name === "Манго")).toMatchObject({ grams: "100", price: "780.5" });
+    });
+
+    it("сверяет с заголовком, даже если во всех строках пустует одна колонка", async () => {
+      await open([lime]);
+      click("Показать, что получилось");
+      expect(document.querySelector(".invoice-total")).toHaveTextContent("604,00 ₽");
+    });
+
+    it("пустой заголовок скидки не переносит сумму на соседнюю колонку", async () => {
+      await open([mango], 0, ["Товар", "Вес, г", "", "Сумма", "НДС"]);
+      const amount = fieldByLabel("Сумма или цена");
+      expect(amount.value).toBe("3");
+      expect(amount.selectedOptions[0].text).toBe("Сумма");
+      click("Показать, что получилось");
+      expect(document.querySelector(".invoice-total")).toHaveTextContent("780,50 ₽");
+      click("Добавить всё в приход");
+      expect(saved()).toEqual([expect.objectContaining({ name: "Манго", price: "780.5" })]);
+    });
+
+    it("при пустой сумме не присваивает поставке соседний налог", async () => {
+      await open([["Мята", "100", "25", "", "125"], mango]);
+      click("Показать, что получилось");
+      expect(screen.getByText(/Пропущено строк: 1/)).toBeVisible();
+      click("Добавить всё в приход");
+      expect(saved()).toEqual([expect.objectContaining({ name: "Манго", price: "780.5" })]);
+    });
+
+    it("при неоднозначной позиции суммы останавливает импорт до записи", async () => {
+      await open([lime, mango], -50);
+      expect(screen.getByText(/Не удалось сопоставить колонки PDF/)).toBeVisible();
+      expect(screen.queryByText("Добавить всё в приход")).toBeNull();
+      expect(saved()).toEqual([]);
+    });
+  });
+
+  it("отмена длинного PDF останавливает чтение после текущей страницы", async () => {
+    let finish;
+    const text = new Promise(resolve => { finish = resolve; });
+    const getTextContent = vi.fn(() => text);
+    const getPage = vi.fn(async () => ({ getTextContent }));
+    const destroy = vi.fn(async () => {});
+    pdfFixture.open = () => ({ promise: Promise.resolve({ numPages: 50, getPage }), destroy });
+    seed();
+    const { container } = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "1 Приход" }));
+    upload(container, "application/pdf", fileFrom(PDF_FILE, "application/pdf"));
+    await waitFor(() => expect(getTextContent).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await act(async () => finish({ items: [] }));
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(getPage).toHaveBeenCalledOnce();
+    expect(getTextContent).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Не вышло")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toEqual([]);
+  });
 
   it("PDF без текстового слоя объясняет, что это скан", async () => {
     pdfFixture.open = () => ({

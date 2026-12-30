@@ -105,12 +105,40 @@ function splitCells(items) {
       cur.s += (gap > 0.6 ? " " : "") + it.s;
       cur.w = it.x + it.w - cur.x;
     } else {
-      if (cur) out.push(cur.s.trim());
+      if (cur) out.push(cur);
       cur = { x: it.x, w: it.w, s: it.s };
     }
   });
-  if (cur) out.push(cur.s.trim());
-  return out.filter((x) => x !== "");
+  if (cur) out.push(cur);
+  return out;
+}
+
+const pdfValues = cells => cells.map(cell => cell.s.trim());
+
+// An empty PDF cell has no text item. Appending blanks at the end can move
+// VAT into the amount column. Keep only unambiguous horizontal matches.
+function pdfRow(cells, width, references) {
+  if (cells.length === width) return pdfValues(cells);
+  const values = Array(width).fill("");
+  let previous = -1;
+  for (const [i, cell] of cells.entries()) {
+    let column = -1;
+    for (let j = previous + 1; j <= i + width - cells.length; j++) {
+      const aligned = references.some(row => {
+        const other = row[j];
+        const overlap = Math.min(cell.x + cell.w, other.x + other.w) - Math.max(cell.x, other.x);
+        const shorter = Math.min(cell.w, other.w);
+        return shorter > 0 ? overlap >= shorter / 2 : Math.abs(cell.x - other.x) < COL_GAP;
+      });
+      if (!aligned) continue;
+      if (column !== -1) throw new Error("pdf-columns");
+      column = j;
+    }
+    if (column === -1) throw new Error("pdf-columns");
+    values[column] = cell.s.trim();
+    previous = column;
+  }
+  return values;
 }
 
 /* Строка накладной: есть название и минимум два числа, нет реквизитов и итогов */
@@ -125,16 +153,21 @@ function isItemRow(r) {
   return true;
 }
 
-async function pdfToGrid(buffer) {
+async function pdfToGrid(buffer, cancelled) {
   const { openPdf } = await import("./pdf-engine.js").catch(() => { throw new Error("pdf-module"); });
+  if (cancelled()) return null;
   const task = openPdf(buffer);
-  const lines = [];
+  const items = [];
+  let head;
   try {
     const doc = await task.promise;
     if (doc.numPages > 50) throw new Error("pages");
     for (let p = 1; p <= doc.numPages; p++) {
+      if (cancelled()) return null;
       const page = await doc.getPage(p);
+      if (cancelled()) return null;
       const tc = await page.getTextContent();
+      if (cancelled()) return null;
       const byLine = new Map();
       tc.items.forEach((it) => {
         if (typeof it.str !== "string" || !it.str.trim()) return;
@@ -143,26 +176,27 @@ async function pdfToGrid(buffer) {
         arr.push({ x: it.transform[4], w: it.width || 0, s: it.str });
         byLine.set(y, arr);
       });
-      [...byLine.entries()].sort((a, b) => b[0] - a[0]).forEach(([, items]) => lines.push(splitCells(items)));
+      for (const [, fragments] of [...byLine].sort((a, b) => b[0] - a[0])) {
+        const cells = splitCells(fragments);
+        if (cells.length < 3) continue;
+        const values = pdfValues(cells);
+        if (!head && values.filter(c => HEAD_WORDS.some(w => c.toLowerCase().includes(w))).length >= 2) head = cells;
+        if (isItemRow(values)) items.push(cells);
+      }
     }
   } finally {
     await task.destroy();
   }
 
-  const items = lines.filter(isItemRow);
   if (!items.length) throw new Error("empty");
 
-  const width = Math.max(...items.map((r) => r.length));
-  const pad = (r) => [...r, ...Array(Math.max(width - r.length, 0)).fill("")];
-
-  // заголовок таблицы, если он есть
-  const head = lines.find((r) => r.length >= 3 &&
-    r.filter((c) => HEAD_WORDS.some((w) => String(c).toLowerCase().includes(w))).length >= 2);
-  const headers = head && head.length >= width - 1
-    ? pad(head).map((h, k) => String(h).trim() || `Колонка ${k + 1}`)
-    : Array.from({ length: width }, (_, k) => `Колонка ${k + 1}`);
-
-  return { headers, grid: [headers, ...items.map(pad)] };
+  // The missing cell can also be a heading above a fully populated row.
+  const widest = items.reduce((best, row) => row.length > best.length ? row : best);
+  const width = Math.max(widest.length, head?.length ?? 0);
+  const references = [head, widest].filter(row => row?.length === width);
+  const titles = head && head.length >= width - 1 ? pdfRow(head, width, references) : [];
+  const headers = Array.from({ length: width }, (_, k) => titles[k] || `Колонка ${k + 1}`);
+  return { headers, grid: [headers, ...items.map(row => pdfRow(row, width, references))] };
 }
 
 /* ── Telegram ──────────────────────────────────────────── */
@@ -1992,8 +2026,8 @@ function FoodCostStation({ tg, current }) {
       if (request !== invoiceRead.current) return;
       const fingerprint = await invoiceFingerprint(buffer);
       if (request !== invoiceRead.current) return;
-      const g = await pdfToGrid(buffer);
-      if (request !== invoiceRead.current) return;
+      const g = await pdfToGrid(buffer, () => !mounted.current || request !== invoiceRead.current);
+      if (!g || request !== invoiceRead.current) return;
       setImp({ stage: "map", grid: g.grid, headers: g.headers, headerRow: 0,
         file: { name: file.name, fingerprint },
         ...inferInvoiceColumns(g.headers, g.grid.slice(1, 26)) });
@@ -2003,6 +2037,7 @@ function FoodCostStation({ tg, current }) {
         stage: "error",
         msg: e.message === "pdf-module"
           ? "Не загрузился модуль чтения PDF — проверьте интернет или загрузите Excel."
+          : e.message === "pdf-columns" ? "Не удалось сопоставить колонки PDF. В строках есть пропуски. Загрузите Excel или CSV, чтобы суммы попали в нужные колонки."
           : e.message === "pages" ? "В PDF может быть до 50 страниц. Разделите документ на части."
             : e.message === "empty" ? "В этом PDF нет текста — похоже, это скан или фотография. Попросите накладную в Excel либо выгрузите её из учётной системы."
               : e.name === "PasswordException" ? "PDF защищён паролем. Попросите копию без пароля или накладную в Excel."
