@@ -619,30 +619,48 @@ const METRICS = [
 const shortDate = (iso) =>
   new Date(iso).toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
 
-function Chart({ points, digits, unit }) {
+// A partial count is useful in the ledger, but cannot stand in for the
+// whole period in a comparison or be divided by all sales from the till.
+const countNote = h => h.unmeasuredCount > 0 ? `Без замера ещё ${aromas(h.unmeasuredCount)}` : "";
+const doseNote = h => countNote(h) || (h.factHookahs === 0 ? "Для расчёта нужны продажи по кассе"
+  : nonnegativeDecimal(h.factGrams) === null ? "Нет данных о закладке" : "");
+
+function Chart({ points }) {
+  const vs = points.filter(p => !p.gap).map(p => p.v);
+  if (vs.length < 2 && vs.length !== points.length) return null;
   if (points.length < 2) {
     return <div className="empty">Нужно два закрытых периода, чтобы было что сравнивать.<br />
       Сейчас закрыт {points.length === 1 ? "один" : "ни один"}.</div>;
   }
   const W = 320, H = 128, P = 10;
-  const vs = points.map((p) => p.v);
   const max = Math.max(...vs), min = Math.min(...vs);
   const span = (max - min) || Math.max(Math.abs(max), 1) * 0.2;
   const lo = min - span * 0.2, hi = max + span * 0.2;
   const x = (i) => P + (i * (W - P * 2)) / (points.length - 1);
   const y = (v) => H - P - ((v - lo) / (hi - lo)) * (H - P * 2);
-  const line = points.map((p, i) => `${x(i)},${y(p.v)}`).join(" ");
-  const area = `${P},${H - P} ${line} ${W - P},${H - P}`;
+  // Keep the original dates on the x-axis. A missing count breaks the line.
+  const runs = [];
+  points.forEach((point, i) => {
+    if (point.gap) return;
+    if (!i || points[i - 1].gap) runs.push([]);
+    runs.at(-1).push(i);
+  });
   const last = points[points.length - 1];
 
   return (
     <div className="chart">
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img"
-        aria-label={`Динамика: ${points.map((p) => p.label + " " + p.v).join(", ")}`}>
-        <polygon points={area} fill="var(--blue)" opacity="0.10" />
-        <polyline points={line} fill="none" stroke="var(--blue)" strokeWidth="2"
-          strokeLinejoin="round" strokeLinecap="round" />
-        {points.map((p, i) => (
+        aria-label={`Динамика: ${points.map((p) => p.label + " " + (p.gap || p.v)).join(", ")}`}>
+        {runs.map(run => {
+          if (run.length < 2) return null;
+          const line = run.map(i => `${x(i)},${y(points[i].v)}`).join(" ");
+          return <g key={run[0]}>
+            <polygon points={`${x(run[0])},${H - P} ${line} ${x(run.at(-1))},${H - P}`} fill="var(--blue)" opacity="0.10" />
+            <polyline points={line} fill="none" stroke="var(--blue)" strokeWidth="2"
+              strokeLinejoin="round" strokeLinecap="round" />
+          </g>;
+        })}
+        {points.map((p, i) => !p.gap && (
           <circle key={i} cx={x(i)} cy={y(p.v)} r={i === points.length - 1 ? 4.5 : 2.5}
             fill={i === points.length - 1 ? "var(--blue)" : "var(--group)"}
             stroke="var(--blue)" strokeWidth="2" />
@@ -1924,6 +1942,7 @@ function FoodCostStation({ tg, current }) {
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
     const snap = {
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
+      unmeasuredCount: missing,
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
       stockG: r2(shelf.stockG), stockRub: r2(shelf.stockRub),
       avgGram: r2(c.avgGram), gramsPerBowl: c.gramsPerBowl,
@@ -2137,14 +2156,15 @@ function FoodCostStation({ tg, current }) {
 
   const historyCsv = useMemo(() => {
     if (tab !== "rep") return "";
-    const head = "Дата;Дней;Себестоимость ₽;Табак ₽;Уголь ₽;Чаши ₽;Расходники ₽;Цена ₽;Food cost %;Маржа ₽;Цена грамма ₽;Норма г;Факт закладка г;Реализация г;Реализация ₽;Остаток г;Остаток ₽";
+    const head = "Дата;Дней;Себестоимость ₽;Табак ₽;Уголь ₽;Чаши ₽;Расходники ₽;Цена ₽;Food cost %;Маржа ₽;Цена грамма ₽;Норма г;Факт закладка г;Реализация г;Реализация ₽;Остаток г;Остаток ₽;Замеры";
     const dec = (x, k = 2) => f(x, k).replace(/\s/g, "");
     const lines = [...(d.history || [])].reverse().map((h) => [
       new Date(h.closedAt).toLocaleDateString("ru-RU"), weight(n(h.days)).replace(/\s/g, ""),
       dec(h.total), dec(h.tobacco), dec(h.coal), dec(h.bowls), dec(h.supplies),
       dec(h.price), dec(h.fc), dec(h.margin), dec(h.avgGram),
-      dec(h.gramsPerBowl), dec(h.factGrams),
+      dec(h.gramsPerBowl), doseNote(h) ? "" : dec(h.factGrams),
       dec(h.usedG), dec(h.usedRub), dec(h.stockG), dec(h.stockRub),
+      h.unmeasuredCount == null ? "Нет отметки" : countNote(h) || "Полные",
     ].join(";"));
     return "\uFEFF" + [head, ...lines].join("\n");
   }, [tab, d.history]);
@@ -3216,30 +3236,39 @@ function FoodCostStation({ tg, current }) {
             <section id={guideTargets.history.id} className="sect food-guide-target" aria-label="Динамика по периодам" tabIndex={-1}>
               <h2 className="hd">Динамика по периодам</h2>
               <div className="card">
-                <div className="segctl mini">
+                <div className="segctl history-metrics" role="group" aria-label="Показатель графика">
                   {METRICS.map(([k, t]) => (
-                    <button key={k} data-on={metric === k ? "1" : "0"} onClick={() => setMetric(k)}>{t}</button>
+                    <button key={k} data-on={metric === k ? "1" : "0"} aria-pressed={metric === k}
+                      onClick={() => setMetric(k)}>{t}</button>
                   ))}
                 </div>
                 {(() => {
                   const m = METRICS.find((x) => x[0] === metric);
                   const hist = [...(d.history || [])].reverse();
-                  const points = hist.map((h) => ({ label: shortDate(h.closedAt), v: n(h[metric]) }));
+                  const points = hist.map(h => ({ label: shortDate(h.closedAt), v: n(h[metric]),
+                    gap: metric === "usedG" ? countNote(h) : metric === "factGrams" ? doseNote(h) : "" }));
                   const cur = points[points.length - 1];
                   const before = points[points.length - 2];
                   return (
                     <>
-                      {points.length > 0 && (
+                      {cur && !cur.gap && (
                         <div className="chart-hd">
                           <b>{f(cur.v, m[3])} {m[2]}</b>
-                          {before && (
+                          {before && !before.gap && (
                             <em className={cur.v - before.v > 0 ? "up" : cur.v - before.v < 0 ? "down" : ""}>
                               {cur.v - before.v >= 0 ? "+" : "−"}{f(Math.abs(cur.v - before.v), m[3])} {m[2]} к прошлому
                             </em>
                           )}
                         </div>
                       )}
-                      <Chart points={points} digits={m[3]} unit={m[2]} />
+                      {cur?.gap ? <div className="row" role="status">
+                        <span className="lb">{cur.gap}.
+                          <small>{lastClosure(d) ? "Верните последний период, чтобы дополнить данные."
+                            : "В этом периоде не хватает данных для сравнения."}</small>
+                        </span>
+                      </div>
+                        : before?.gap && <div className="row" role="status">Прошлый период пропущен. {before.gap}.</div>}
+                      <Chart points={points} />
                     </>
                   );
                 })()}
@@ -3255,8 +3284,9 @@ function FoodCostStation({ tg, current }) {
                 {d.history.map((h) => (
                   <div className="row" key={h.id}>
                     <span className="lb two"><b>{shortDate(h.closedAt)} · {weight(h.days)} дн.</b>
-                      <small>реализация {weight(n(h.usedG))} г · food cost {f(h.fc, 1)}%
-                        {h.factGrams > 0 ? ` · закладка ${dose(h.factGrams)}\u00a0г` : ""}</small></span>
+                      <small>{countNote(h) ? "По замерам" : "реализация"} {weight(n(h.usedG))} г · food cost {f(h.fc, 1)}%
+                        {h.factGrams > 0 && !doseNote(h) ? ` · закладка ${dose(h.factGrams)}\u00a0г` : ""}</small>
+                      {countNote(h) && <small className="warn">{countNote(h)}</small>}</span>
                     <span className="out">{money(h.total, 1)} ₽</span>
                     <button className="del" aria-label="Удалить период"
                       onClick={async () => { if (await ask("Удалить этот период из истории?"))
@@ -3485,8 +3515,9 @@ const CSS = `
 .pill-fc.ok { background:rgba(52,199,89,.15); color:var(--ok-text); }
 .pill-fc.mid { background:rgba(255,149,0,.16); color:var(--mid-text); }
 .pill-fc.warn { background:rgba(255,59,48,.14); color:var(--warn-text); }
-.segctl.mini { margin:12px 16px 6px; width:auto; }
-.segctl.mini button { font-size:12px; padding:5px 2px; }
+.segctl.history-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 16px 6px; }
+.segctl.history-metrics button { font-size:13px; min-height:44px; overflow-wrap:anywhere; }
+@media (max-width:500px) { .segctl.history-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .chart { padding:2px 12px 12px; }
 .chart svg { display:block; overflow:visible; }
 .chart-x { display:flex; justify-content:space-between; font-size:11.5px; color:var(--sec);

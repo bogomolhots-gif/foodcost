@@ -2476,6 +2476,79 @@ describe("дробные суммы в примере и на станции", (
   });
 });
 
+describe("полнота замеров в истории", () => {
+  const click = name => fireEvent.click(screen.getByText(name, { selector: "button, button > span" }).closest("button"));
+  const chart = () => screen.getByRole("region", { name: "Динамика по периодам" });
+  const rows = () => decodeURIComponent(screen.getByText("Скачать историю CSV").closest("a").getAttribute("href"))
+    .split("\n").map(row => row.split(";"));
+  const prior = { id: "p", closedAt: "2026-03-01", days: 30, total: 250, usedG: 200, factGrams: 20, factHookahs: 10 };
+  const close = async () => {
+    click("2 Остатки");
+    click("Закрыть период и начать новый");
+    await screen.findByText("Закрытые периоды · 2");
+  };
+
+  it("не сравнивает неполный расход со всем прошлым периодом и даёт дозаполнить замер", async () => {
+    seed({ history: [prior], factHookahs: "10", inv: { Лайм: { end: "50,25" } },
+      arrivals: [{ id: "1", name: "Лайм", grams: "100,25", price: "1002,50" },
+        { id: "2", name: "Мята", grams: "150", price: "1500" }] });
+    const app = await boot();
+    await close();
+    app.unmount();
+    await boot();
+    click("4 Отчёт");
+    click("Реализация");
+    expect.soft(chart()).not.toHaveTextContent("−150,00 г к прошлому");
+    expect.soft(chart().querySelector("polyline")).toBeNull();
+    expect.soft(screen.getByText("Закрытые периоды · 2").closest("section")).toHaveTextContent("По замерам 50 г");
+    click("Закладка");
+    expect.soft(chart()).not.toHaveTextContent("−20,00 г к прошлому");
+    expect.soft(chart()).toHaveTextContent("Без замера ещё 1 аромат");
+    expect.soft(chart()).toHaveTextContent("Верните последний период");
+    expect.soft(within(chart()).getByRole("button", { name: "Закладка" })).toHaveAttribute("aria-pressed", "true");
+    const [head, legacy, last] = rows();
+    expect.soft(head.at(-1)).toBe("Замеры");
+    expect.soft(legacy.at(-1)).toBe("Нет отметки");
+    expect.soft(last.slice(12)).toEqual(["", "50,00", "500,00", "200,25", "2002,50", "Без замера ещё 1 аромат"]);
+    click("Вернуть последний период");
+    fireEvent.change(await screen.findByLabelText("Мята: осталось"), { target: { value: "0" } });
+    await close();
+    click("Закладка");
+    expect(chart()).toHaveTextContent("20,00 г+0,00 г к прошлому");
+    expect(rows()[2].slice(12)).toEqual(["20,00", "200,00", "2000,00", "50,25", "502,50", "Полные"]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([["", "Без замера ещё 1 аромат"], ["100", "Полные"]])(
+    "различает частичный и фактический нулевой расход без продаж, осталось «%s»", async (end, status) => {
+      seed({ history: [prior], inv: { Лайм: { end }, Мята: { end: "100" } },
+        arrivals: [{ id: "1", name: "Лайм", grams: "100", price: "900" },
+          { id: "2", name: "Мята", grams: "100", price: "900" }] });
+      await boot();
+      await close();
+      click("Реализация");
+      expect.soft(chart().querySelector("polyline") !== null).toBe(!!end);
+      expect.soft(rows()[2].slice(12)).toEqual(["", "0,00", "0,00", "200,00", "1800,00", status]);
+      click("Закладка");
+      expect(chart().querySelector("polyline")).toBeNull();
+      expect(chart()).toHaveTextContent(end ? "Для расчёта нужны продажи по кассе" : status);
+    });
+
+  it("оставляет разрыв между замеренными периодами и не портит график себестоимости", async () => {
+    seed({ history: [{ ...prior, id: "last", closedAt: "2026-03-03", usedG: 215 },
+      { ...prior, id: "gap", closedAt: "2026-03-02", usedG: 25, unmeasuredCount: 1 }, prior] });
+    await boot();
+    click("4 Отчёт");
+    expect(chart().querySelectorAll("circle")).toHaveLength(3);
+    click("Реализация");
+    expect(chart()).toHaveTextContent("215,00 г");
+    expect(chart()).not.toHaveTextContent("к прошлому");
+    expect(chart().querySelectorAll("circle")).toHaveLength(2);
+    expect(chart().querySelector("polyline")).toBeNull();
+    expect(chart().querySelector("svg")).toHaveAttribute("aria-label", expect.stringContaining("Без замера ещё 1 аромат"));
+  });
+});
+
 it("графики сохраняют сотые грамма реализации и закладки из истории", async () => {
   seed({ history: [{ id: "two", closedAt: "2026-03-02", usedG: 99.99, factGrams: 13.51 },
     { id: "one", closedAt: "2026-03-01", usedG: 100, factGrams: 13.50 }] });
