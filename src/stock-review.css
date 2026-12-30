@@ -1,0 +1,26 @@
+.stock-review { padding:12px 14px; font-size:15px; overflow-wrap:anywhere; }
+.stock-review button, .stock-review a, .stock-review summary { border:0; background:none; cursor:pointer; padding:10px 0;
+  color:var(--blue); font-weight:550; min-height:44px; text-align:left; box-sizing:border-box; }
+.stock-review a { display:inline-block; text-decoration:none; }
+.stock-review button:not(.sr-options button) { display:block; }
+.stock-review button:disabled { opacity:.55; cursor:default; }
+.stock-review .sr-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.stock-review .sr-options button, .stock-review .sr-primary { padding:9px 5px; background:var(--fill); border-radius:11px; text-align:center; }
+.stock-review .sr-options button[aria-expanded=true], .stock-review button.sr-primary { background:var(--action-blue); color:white; }
+.stock-review button.sr-primary { width:100%; margin-top:10px; }
+.stock-review p, .stock-review small { display:block; color:var(--sec); font-size:14px; line-height:1.4; font-weight:400; }
+.stock-review p { margin:12px 0 6px; }
+.stock-review label { display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; justify-content:space-between; margin:9px 0; }
+.stock-review input:not([hidden]) { box-sizing:border-box; max-width:100%; min-width:0; font-size:16px;
+  min-height:44px; padding:8px; border-radius:9px; border:1px solid transparent; background:var(--fill); }
+.stock-review input[inputmode=numeric] { width:88px; text-align:right; }
+.stock-review input[aria-invalid=true] { border-color:var(--warn-text); }
+.stock-review .sr-details { margin-bottom:12px; border-bottom:.5px solid var(--sep); }
+.stock-review .sr-details[open] { padding-bottom:10px; }
+.stock-review .sr-summary { display:grid; gap:4px; background:var(--fill); padding:12px; border-radius:12px; margin:12px 0; }
+.stock-review .sr-summary strong { font-size:21px; font-weight:650; font-variant-numeric:tabular-nums; }
+.stock-review .sr-products { list-style:none; padding:0; margin:6px 0; }
+.stock-review .sr-products li { display:flex; align-items:baseline; gap:8px; justify-content:space-between;
+  padding:12px 0; border-top:.5px solid var(--sep); }
+.stock-review .sr-products li b { min-width:30%; text-align:right; font-variant-numeric:tabular-nums; }
+.stock-review .sr-high, .stock-review .sr-high small, .stock-review [role=alert] { color:var(--warn-text); }

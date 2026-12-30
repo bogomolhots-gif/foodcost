@@ -16,7 +16,7 @@ function priceRow(flavor, supplier, date, grams, rubles, packG) {
 
 const priceKey = ({ key, supplier, packG }) => JSON.stringify([key, supplier.toLocaleLowerCase('ru'), packG]);
 
-export function collectSupplierPrices(saved, arrivals, invoices) {
+function supplierQuotes(saved, arrivals, invoices) {
   const sources = new Map(invoices.map(invoice => [invoice.id, invoice]));
   const current = new Map();
   for (const row of arrivals) {
@@ -31,21 +31,49 @@ export function collectSupplierPrices(saved, arrivals, invoices) {
       earlier.rubles = addAmount(earlier.rubles, candidate.rubles);
     } else current.set(transaction, candidate);
   }
-  const latest = new Map();
-  const keepLatest = offer => {
-    const key = priceKey(offer);
-    if (!latest.has(key) || latest.get(key).date < offer.date) latest.set(key, offer);
-  };
-  current.forEach(keepLatest);
+  const quotes = [...current.values()];
   if (Array.isArray(saved)) {
     for (const row of saved) {
       if (!row || typeof row !== 'object') continue;
       const price = priceRow(receiptFlavor(row), supplierName(row.supplier), row.date,
         nonnegativeDecimal(row.grams), nonnegativeDecimal(row.rubles), nonnegativeDecimal(row.packG));
-      if (price) keepLatest(price);
+      if (price) quotes.push(price);
     }
   }
+  return quotes;
+}
+
+export function collectSupplierPrices(saved, arrivals, invoices) {
+  const latest = new Map();
+  for (const offer of supplierQuotes(saved, arrivals, invoices)) {
+    const key = priceKey(offer);
+    if (!latest.has(key) || latest.get(key).date < offer.date) latest.set(key, offer);
+  }
   return [...latest.values()];
+}
+
+// Compare like with like. The first quote on a date is the same one
+// retained by the order planner. A correction that day is not a trend.
+export function supplierChanges(saved, arrivals, invoices) {
+  const groups = new Map();
+  for (const offer of supplierQuotes(saved, arrivals, invoices)) {
+    const key = priceKey(offer);
+    const dates = groups.get(key) ?? new Map();
+    if (!dates.has(offer.date)) dates.set(offer.date, offer);
+    groups.set(key, dates);
+  }
+  const changes = [];
+  for (const dates of groups.values()) {
+    if (dates.size < 2) continue;
+    const [now, before] = [...dates.values()].sort((a, b) => b.date.localeCompare(a.date));
+    const perHundred = price => price.rubles / price.grams * 100;
+    const current = perHundred(now), previous = perHundred(before);
+    const percent = (current / previous - 1) * 100;
+    if (![current, previous, percent].every(Number.isFinite) || r2(current) === r2(previous)) continue;
+    changes.push({ ...now, previousDate: before.date, previous: r2(previous), current: r2(current),
+      percent: r2(percent), difference: r2(current - previous) });
+  }
+  return changes.sort((a, b) => b.percent - a.percent);
 }
 
 export function supplierOrderEstimate(offer, wantedG) {

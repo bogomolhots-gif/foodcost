@@ -506,7 +506,7 @@ export const DEFAULTS = {
     { id: "s2", name: "Ершики", cost: "1000" },
   ],
   price: "900", targetFoodCost: "30",
-  mixQuote: [], menuRecipes: [],
+  mixQuote: [], menuRecipes: [], menuSales: {},
   seenDemo: false,
   history: [],            // закрытые периоды, свежие сверху
   previousInvoiceFiles: null, // отпечатки файлов только за прошлый период

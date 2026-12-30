@@ -2,9 +2,10 @@ import { computeCost, computeShelf, DEFAULTS, invalidCostInputs, r2 } from "./ca
 import { compareInvoiceImport, invoiceCsvText } from "./invoice.js";
 import { collectSupplierPrices } from "./supplier-prices.js";
 import { readMenuRecipes } from "./menu.js";
+import { readMenuSales } from "./stock-review.js";
 import { acceptsGrams, readBowl } from "./station-catalog.js";
 
-export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs"];
+export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales"];
 
 const ACCOUNT_FIELDS = ["profile", "queue", "venueId", "venueArchives"];
 const CALCULATION_FIELDS = Object.keys(DEFAULTS).filter(key => !ACCOUNT_FIELDS.includes(key));
@@ -85,6 +86,7 @@ function readVenueData(raw) {
   const grams = data.mixQuote.reduce((sum, part) => sum + Number(part.grams), 0);
   data.mixBowlModel = acceptsGrams(recipe, r2(grams)) && data.mixQuote.every(part => Number(part.grams) > 0) ? recipe : null;
   data.menuRecipes = readMenuRecipes(data.menuRecipes);
+  data.menuSales = readMenuSales(data.menuRecipes, data.menuSales);
   return data;
 }
 
