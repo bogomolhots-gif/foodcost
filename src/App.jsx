@@ -12,6 +12,7 @@ import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFinge
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
+import { readRecipeLink } from "./recipe-link.js";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
@@ -920,13 +921,13 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onM
   </Section>;
 }
 
-function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure }) {
-  const [expanded, setExpanded] = useState(false);
+function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure }) {
+  const [expanded, setExpanded] = useState(!!incoming);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(6);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [pasted, setPasted] = useState("");
+  const [pasteOpen, setPasteOpen] = useState(!!incoming);
+  const [pasted, setPasted] = useState(incoming || "");
   const [addingToMenu, setAddingToMenu] = useState(false);
   const [menuNotice, setMenuNotice] = useState("");
   if (!expanded) return <Section id={guideTargets.mix.id} label="Себестоимость микса">
@@ -956,6 +957,7 @@ function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onF
   }
 
   function closePaste() {
+    if (incoming) onDismissIncoming();
     setPasted("");
     setPasteOpen(false);
   }
@@ -990,6 +992,7 @@ function MixQuote({ draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onF
         note={model ? `${model.brand} ${model.model} · ${weight(quote.grams)}\u00a0г` : "Вес по модели и пересчёт пропорций"} />}
       {shelf.rows.length > 0 && !pasteOpen && <Tap onClick={() => setPasteOpen(true)}>Вставить рецепт из Миксолога</Tap>}
       {pasteOpen && <>
+        {incoming && <div className="row block" role="status">Из Миксолога · сверьте ароматы и вес. Цены возьмём с вашей полки. Остатки не изменятся.</div>}
         <label className="row block quote-paste">
           <span>Рецепт в граммах</span>
           <textarea aria-label="Рецепт в граммах" value={pasted} maxLength={6000} onChange={event => setPasted(event.target.value)}
@@ -1435,6 +1438,7 @@ function FoodCostStation({ tg, current }) {
   const helpButton = useRef(null);
   const [guideSession, setGuideSession] = useState(null);
   const [guideTarget, setGuideTarget] = useState(null);
+  const [recipePreview, setRecipePreview] = useState(null);
   const [imp, setImp] = useState(null);         // состояние импорта накладной
   const showInvoicePacks = useMemo(() => imp?.stage === "map" && invoiceUsesPacks(imp),
     [imp?.stage, imp?.grid, imp?.headerRow, imp?.unit, imp?.colUnit]);
@@ -1562,7 +1566,12 @@ function FoodCostStation({ tg, current }) {
       savedState.current = next;
       setD(next);
       const launch = guideLaunch(window.location, tg);
-      if (launch.destination) {
+      const recipeText = readRecipeLink(window.location, tg);
+      if (recipeText) {
+        setRecipePreview({ text:recipeText, venue:next.venueId });
+        setTab(guideTargets.mix.tab);
+        setGuideTarget(guideTargets.mix);
+      } else if (launch.destination) {
         setTab(launch.destination.tab);
         setGuideTarget(launch.destination);
       }
@@ -3242,7 +3251,8 @@ function FoodCostStation({ tg, current }) {
                   value={`${money(c.tobacco, 1)} ₽`} strong />}
             </Section>
 
-            <MixQuote key={`mix-${d.venueId}`} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
+            <MixQuote key={`mix-${d.venueId}`} incoming={recipePreview && recipePreview.venue === d.venueId ? recipePreview.text : ""}
+              onDismissIncoming={()=>setRecipePreview(null)} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
               priceMix={priceMix} onFinish={commitCostEdit}
               onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
               model={mixModel} invalidCost={needsCostFix} onMeasure={measureIngredient}

@@ -13,7 +13,8 @@ export function readMixRecipe(text, inventory) {
   const ingredients = [];
   for (const line of content.slice(totalLine + 1)) {
     if (/^https?:\/\/\S+$/iu.test(line)) continue;
-    const part = /^(.+)\s+—\s+(.+?)\s*г$/u.exec(line);
+    if (!ingredients.length && /^(?:Слои · выложи ароматы по порядку снизу вверх|Сектора · раздели чашу по долям ароматов|Компот · перемешай все ароматы перед выкладкой)\.$/u.test(line)) continue;
+    const part = /^(.+)\s+—\s+(.+?)\s*г(?:\s*\(\d{1,3}(?:[.,]\d+)?%\))?$/u.exec(line);
     const grams = nonnegativeDecimal(part?.[2]);
     if (!part || !(grams > 0)) return { error: "Укажите положительный вес для каждого аромата." };
     ingredients.push({ label: part[1], grams });
