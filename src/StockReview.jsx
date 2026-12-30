@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { readWholeCount } from './calc.js';
+import { menuNameKey } from './menu.js';
 import { readSpreadsheet } from './invoice.js';
 import { dateForPurchaseForm, supplierChanges } from './supplier-prices.js';
 import { forecastStock, menuSalesTemplate, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
@@ -23,6 +24,55 @@ function ProductList({ items, render }) {
     <ul className="sr-products">{items.slice(0, limit).map(render)}</ul>
     {items.length > limit && <button onClick={() => setLimit(limit + 12)}>Показать ещё · {items.length - limit}</button>}
   </>;
+}
+
+const SALES_PAGE = 12;
+
+// Only the visible choices are mounted. Decisions stay with the imported file,
+// so hiding a line or changing pages never changes the till reconciliation.
+function SalesPositions({ manual, exact, render }) {
+  const [query, setQuery] = useState('');
+  const [unresolved, setUnresolved] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const head = useRef(null);
+  const term = menuNameKey(query);
+  const pending = manual.filter(group => group.recipeId === undefined);
+  const pool = unresolved ? pending : manual.concat(exact);
+  const rows = term ? pool.filter(group => group.key.includes(term)) : pool;
+  const last = Math.max(0, Math.ceil(rows.length / SALES_PAGE) - 1) * SALES_PAGE;
+  const start = Math.min(offset, last);
+  const page = rows.slice(start, start + SALES_PAGE);
+  const move = next => {
+    setOffset(next);
+    head.current?.scrollIntoView?.({ block: 'start' });
+  };
+  const filter = value => { setUnresolved(value); setOffset(0); };
+  return <div className="sr-find" ref={head}>
+    <input type="search" aria-label="Найти в выгрузке" placeholder="Найти в выгрузке" autoComplete="off"
+      value={query} onChange={event => { setQuery(event.target.value); setOffset(0); }} />
+    <div className="sr-options" role="group" aria-label="Отбор позиций">
+      <button type="button" aria-pressed={!unresolved} onClick={() => filter(false)}>
+        Все · {number(manual.length + exact.length)}
+      </button>
+      <button type="button" aria-pressed={unresolved} onClick={() => filter(true)}>
+        Без выбора · {number(pending.length)}
+      </button>
+    </div>
+    {!page.length ? <>
+      <p role="status">{unresolved && !pending.length ? 'Все позиции разобраны' : 'Ничего не найдено'}</p>
+      <button type="button" onClick={() => { setQuery(''); filter(false); }}>Сбросить фильтры</button>
+    </> : <>
+      <div className="sr-pager">
+        {last > 0 && <button type="button" disabled={!start} onClick={() => move(start-SALES_PAGE)}>Назад</button>}
+        <small role="status">{number(start+1)}–{number(start+page.length)} из {number(rows.length)}</small>
+        {last > 0 && <button type="button" disabled={start === last} onClick={() => move(start+SALES_PAGE)}>Далее</button>}
+      </div>
+      <ul className="sr-products">{page.map(render)}</ul>
+      {start < last && <button type="button" onClick={() => move(start+SALES_PAGE)}>
+        Следующие позиции · {number(Math.min(SALES_PAGE, rows.length-start-SALES_PAGE))}
+      </button>}
+    </>}
+  </div>;
 }
 
 function SalesPreview({ menu, station, file, preview, patch, apply }) {
@@ -60,16 +110,18 @@ function SalesPreview({ menu, station, file, preview, patch, apply }) {
   return <div>
     <b>{file.name}</b>
     <small>{station.profile?.venue || 'Текущая точка'} · {station.days} дн.</small>
-    {manual.length > 0 && <>
-      <p>Выберите рецепт или пропустите позицию. Выбор действует на все повторы в этом файле.</p>
-      <ProductList items={manual} render={position} />
-    </>}
-    {exact.length > 0 && <>
-      <button aria-expanded={showExact} onClick={() => setShowExact(!showExact)}>
-        {showExact ? 'Скрыть совпадения' : 'Проверить совпадения'} · {exact.length}
-      </button>
-      {showExact && <ProductList items={exact} render={position} />}
-    </>}
+    {manual.length > 0 && <p>Выберите рецепт или пропустите позицию. Выбор действует на все повторы в этом файле.</p>}
+    {preview.groups.length > SALES_PAGE
+      ? <SalesPositions manual={manual} exact={exact} render={position} />
+      : <>
+        {manual.length > 0 && <ProductList items={manual} render={position} />}
+        {exact.length > 0 && <>
+          <button aria-expanded={showExact} onClick={() => setShowExact(!showExact)}>
+            {showExact ? 'Скрыть совпадения' : 'Проверить совпадения'} · {exact.length}
+          </button>
+          {showExact && <ProductList items={exact} render={position} />}
+        </>}
+      </>}
     <div className="sr-summary" aria-live="polite">
       <span>В файле · {number(preview.fileTotal)} шт. ({rowsText(preview.rowCount)})</span>
       <strong>По рецептам · {number(preview.total)} шт.</strong>

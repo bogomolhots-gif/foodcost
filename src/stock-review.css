@@ -33,3 +33,14 @@
   width:100%; max-width:100%; min-width:0; min-height:44px; padding:8px 36px 8px 10px; text-overflow:ellipsis;
   border:1px solid var(--sep); border-radius:9px; font-size:16px; background:var(--fill); color:inherit; }
 .stock-review .sr-high, .stock-review .sr-high small, .stock-review [role=alert] { color:var(--warn-text); }
+
+.stock-review .sr-find { scroll-margin-top:calc(58px + env(safe-area-inset-top)); }
+.stock-review .sr-find input[type=search] { width:100%; margin:8px 0; padding-inline:12px; }
+.stock-review .sr-find .sr-options { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.stock-review .sr-find :is(input, button, select):focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+.stock-review .sr-pager { display:flex; align-items:center; justify-content:space-between; gap:4px;
+  min-height:32px; font-variant-numeric:tabular-nums; }
+.stock-review .sr-pager button { min-width:48px; }
+.stock-review .sr-pager button:last-child { text-align:right; }
+.stock-review .sr-pager small { margin-inline:auto; text-align:center; }
+.stock-review .sr-find .sr-products { margin-top:0; }
