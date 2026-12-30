@@ -18,6 +18,7 @@ import path from "node:path";
 import { webcrypto } from "node:crypto";
 import App from "./App.jsx";
 import { DEFAULTS } from "./calc.js";
+import { exportCalculations } from "./stations.js";
 
 const pdfFixture = vi.hoisted(() => ({ open: null }));
 vi.mock("./pdf-engine.js", () => ({ openPdf: buffer => pdfFixture.open(buffer) }));
@@ -945,6 +946,131 @@ describe("инвентаризация", () => {
     beforeEach(() => {
       seed({ arrivals: flavors.map((name, i) => ({ id: String(i), name, grams: "125", price: "625" })),
         inv: { Манго: { end: "15" }, Груша: { end: "25" } } });
+    });
+
+    describe("замеры в разных заведениях", () => {
+      const read = () => JSON.parse(localStorage.getItem(KEY));
+      const click = name => fireEvent.click(screen.getByRole("button", { name }));
+      const station = async (slow = false) => {
+        const current = read();
+        seed({ ...current, venueArchives: [{ id: "two", name: "Парк", data: {
+          ...DEFAULTS, arrivals: current.arrivals, inv: { Лайм: { end: "11.25" } },
+        } }] });
+        await boot();
+        click("2 Остатки");
+        const finish = select("Аромат;Ед.;Остаток\nМанго;кг;0,0625\nЛайм;кг;0,04125", slow);
+        if (!slow) await screen.findByText("Будет обновлено");
+        fireEvent.change(remaining("Манго"), { target: { value: "16,75" } });
+        return finish;
+      };
+
+      it("отказ от перехода оставляет файл и фокус на сверке, ручной ввод остаётся за первой точкой", async () => {
+        await station();
+        click("Сменить заведение");
+        window.confirm.mockReturnValueOnce(false);
+        await act(async () => click("Открыть Парк"));
+        expect(window.confirm).toHaveBeenLastCalledWith(expect.stringContaining("Замеры из файла не запишутся"));
+        const dialog = within(screen.getByRole("dialog", { name: "Заведения" }));
+        expect(dialog.getByText(/41,25 г/)).toBeVisible();
+        fireEvent.click(dialog.getByRole("button", { name: "Проверить замеры из файла" }));
+        expect(screen.getByRole("region", { name: "Импорт замеров" })).toHaveFocus();
+        click("Применить замеры");
+        click("Сменить заведение");
+        click("Открыть Парк");
+        click("2 Остатки");
+        expect(remaining("Лайм")).toHaveValue("11.25");
+        expect(remaining("Манго")).toHaveValue("");
+        expect(window.confirm).toHaveBeenCalledTimes(1);
+        cleanup();
+        await boot();
+        click("Сменить заведение");
+        click("Открыть " + PROFILE.venue);
+        click("2 Остатки");
+        expect(remaining("Манго")).toHaveValue("16,75");
+        expect(remaining("Лайм")).toHaveValue("41.25");
+      });
+
+      it("ответ после закрытия окна не переключает заведение и не стирает правки", async () => {
+        await station();
+        click("Сменить заведение");
+        let finish;
+        window.confirm.mockReturnValueOnce(new Promise(done => { finish = done; }));
+        click("Открыть Парк");
+        expect(window.confirm).toHaveBeenCalledTimes(1);
+        click("Готово");
+        fireEvent.change(remaining("Груша"), { target: { value: "0" } });
+        await act(async () => finish(true));
+        expect(read().profile.venue).toBe(PROFILE.venue);
+        expect(remaining("Груша")).toHaveValue("0");
+        expect(screen.getByText("Применить замеры")).toBeVisible();
+      });
+
+      it("явный переход отменяет медленное чтение, старый файл не затрагивает те же вкусы нового заведения", async () => {
+        const finish = await station(true);
+        click("Сменить заведение");
+        await act(async () => click("Открыть Парк"));
+        expect(window.confirm).toHaveBeenCalledTimes(1);
+        click("2 Остатки");
+        select("Аромат;Осталось г\nЛайм;24,25");
+        await screen.findByText("Будет обновлено");
+        await finish();
+        click("Применить замеры");
+        expect(remaining("Лайм")).toHaveValue("24.25");
+        expect(remaining("Манго")).toHaveValue("");
+        expect(read().venueArchives[0].data.inv.Манго.end).toBe("16,75");
+      });
+
+      it("поздняя очистка предыдущего заведения не сбрасывает импорт в следующем", async () => {
+        await station();
+        click("Отменить импорт замеров");
+        click("4 Отчёт");
+        let finish;
+        window.confirm.mockReturnValueOnce(new Promise(done => { finish = done; }));
+        click("Очистить расчёты");
+        click("Сменить заведение");
+        click("Открыть Парк");
+        click("2 Остатки");
+        select("Аромат;Осталось г\nЛайм;24,25");
+        await screen.findByText("Будет обновлено");
+        await act(async () => finish(true));
+        expect(read().venueId).toBe("two");
+        expect(screen.queryByText("Применить замеры")).not.toBeNull();
+        click("Применить замеры");
+        expect(remaining("Лайм")).toHaveValue("24.25");
+      });
+
+      it("отказ от создания новой точки сохраняет название и вес в исходной", async () => {
+        await station();
+        click("Профиль");
+        click("Заведения");
+        click("Добавить заведение");
+        fireEvent.change(fieldByLabel("Название или адрес"), { target: { value: "Лес" } });
+        window.confirm.mockReturnValueOnce(false);
+        await act(async () => click("Создать заведение"));
+        expect(read().venueArchives).toHaveLength(1);
+        expect(fieldByLabel("Название или адрес")).toHaveValue("Лес");
+        click("Готово");
+        click("Применить замеры");
+        expect(remaining("Манго")).toHaveValue("16,75");
+        expect(remaining("Лайм")).toHaveValue("41.25");
+      });
+
+      it("добавление отдельной копии не закрывает импорт активной точки", async () => {
+        await station();
+        click("Профиль");
+        const text = JSON.stringify(exportCalculations({ ...DEFAULTS, profile: PROFILE }));
+        const file = new File([text], "копия.json", { type: "application/json" });
+        file.text = async () => text;
+        fireEvent.change(screen.getByLabelText("Выбрать файл копии"), { target: { files: [file] } });
+        await screen.findByText("Добавить как отдельные заведения");
+        click("Добавить как отдельные заведения");
+        click("Готово");
+        expect(read().venueArchives).toHaveLength(2);
+        expect(screen.queryByText("Применить замеры")).not.toBeNull();
+        click("Применить замеры");
+        expect(remaining("Манго")).toHaveValue("16,75");
+        expect(remaining("Лайм")).toHaveValue("41.25");
+      });
     });
 
     it("сохраняет новые значения, ноль и очищенное поле за пределами превью после перезагрузки", async () => {

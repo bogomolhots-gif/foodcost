@@ -883,7 +883,7 @@ function ReportInterest({ signed, interested, busy, error, request }) {
   </Section>;
 }
 
-function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest }) {
+function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest, reviewMeasurements }) {
   const [adding, setAdding] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [name, setName] = useState("");
@@ -897,6 +897,7 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest }
   return <ModalSheet label="Заведения" close={onClose}>
     <Section>
       <Stat label={current || "Заведение"} note="Текущее заведение" />
+      {reviewMeasurements}
       {others.map(venue => <button key={venue.id} type="button" className="row tap venue-option" disabled={busy}
         aria-label={`Открыть ${venue.name}`} onClick={() => onOpen(venue.id)}>{venue.name}<span aria-hidden="true">›</span></button>)}
       {!adding && <Tap onClick={() => setAdding(true)} disabled={busy}>Добавить заведение</Tap>}
@@ -935,8 +936,8 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest }
   </ModalSheet>;
 }
 
-function stockWeightNote(plan, key) {
-  if (!plan.byUnit || !plan.changes.length) return;
+function stockWeightNote(plan, key, always = false) {
+  if ((!always && !plan.byUnit) || !plan.changes.length) return;
   const total = plan.changes.reduce((sum, change) => sum + Number(change.quantities[key]), 0);
   return `Вес к записи · ${weight(r2(total))} г`;
 }
@@ -1784,7 +1785,7 @@ function FoodCostStation({ tg, current }) {
       if ((!current?.loading && !current?.grid) || current.edited?.has(row.key)) return current;
       return { ...current, edited: new Set(current.edited).add(row.key) };
     });
-    setD(p => updateMeasurements(p, [{ row, quantities, openingPrice }]));
+    setD(p => p.venueId === d.venueId ? updateMeasurements(p, [{ row, quantities, openingPrice }]) : p);
   };
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
@@ -1800,29 +1801,33 @@ function FoodCostStation({ tg, current }) {
     setReceiptNote("");
     setSession([]);
   };
-  const periodRequest = useRef(null);
-  // Selecting or finishing a file can change what a confirmation would discard.
-  React.useLayoutEffect(() => { periodRequest.current = null; }, [d, tab, measurements]);
+  // A native confirmation may arrive after changing the form, file or venue.
+  const discardRequest = useRef(null);
+  React.useLayoutEffect(() => { discardRequest.current = null; },
+    [d, tab, sheet, measurements, imp, receiptDraft, backupPreview]);
   const pendingMeasurements = measurements?.loading ? "Файл замеров ещё читается"
     : measurementPlan?.changes?.length ? `Не записано замеров · ${f(measurementPlan.changes.length)}`
     : measurementPlan?.problems?.length ? `Строк для проверки · ${f(measurementPlan.problems.length)}` : "";
   const reviewMeasurements = pendingMeasurements && <>
-    <div className="row" role="status"><span className="lb">
+    <div className="row" role="status" aria-atomic="true"><span className="lb">
       <b>{pendingMeasurements}</b>
-      <small>При смене периода файл закроется без записи.</small>
+      {sheet === "venues" && !!measurementPlan?.changes?.length &&
+        <small>{stockWeightNote(measurementPlan, "end", true)}</small>}
+      <small>При переходе файл закроется без записи.</small>
     </span></div>
     <Tap onClick={() => {
+      setSheet(null);
       setGuideTarget({ id: "food-measurement-import" });
       setTab("inv");
     }}>Проверить замеры из файла</Tap>
   </>;
-  const confirmPeriod = async question => {
+  const draftWarning = (pendingMeasurements ? " Замеры из файла не запишутся." : "")
+    + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
+    + (receiptDraft ? " Правки поставки не сохранятся." : "");
+  const confirmDiscard = async question => {
     const pending = {};
-    periodRequest.current = pending;
-    const warning = (pendingMeasurements ? " Замеры из файла не запишутся." : "")
-      + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
-      + (receiptDraft ? " Правки поставки не сохранятся." : "");
-    return await ask(question + warning) && periodRequest.current === pending;
+    discardRequest.current = pending;
+    return await ask(question + draftWarning) && discardRequest.current === pending;
   };
 
   const closePeriod = async () => {
@@ -1830,7 +1835,7 @@ function FoodCostStation({ tg, current }) {
     const missing = shelf.unmeasuredCount;
     const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
       (shelf.openingPricesMissing ? ` Без начальной цены ещё ${aromas(shelf.openingPricesMissing)}.` : "");
-    if (!(await confirmPeriod("Закрыть период? Перенесём остатки, обнулим поставки." + note))) return;
+    if (!(await confirmDiscard("Закрыть период? Перенесём остатки, обнулим поставки." + note))) return;
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
@@ -1859,7 +1864,7 @@ function FoodCostStation({ tg, current }) {
 
   const reopenPeriod = async () => {
     const closure = lastClosure(d);
-    if (!closure || !(await confirmPeriod("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать."))) return;
+    if (!closure || !(await confirmDiscard("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать."))) return;
     setD((current) => {
       if (lastClosure(current) !== closure) return current;
       const history = current.history.slice(1);
@@ -2178,14 +2183,18 @@ function FoodCostStation({ tg, current }) {
     if (!asNew) {
       const question = preview.restored.venues ? `Заменить расчёты всех заведений? В копии заведений: ${preview.count}.`
         : `Заменить расчёты текущего заведения? В копии ${preview.receipts} поставок и ${preview.periods} периодов.`;
-      if (!(await ask(question)) || preview.request !== backupRead.current) return;
+      if (!(await confirmDiscard(question)) || preview.request !== backupRead.current) return;
     }
     const prefix = `venue_${uniqueId()}`;
     setD(current => {
       if (current.venueId !== preview.venueId) return current;
       return asNew ? appendVenueCalculations(current, preview.restored, prefix) : restoreCalculations(current, preview.restored);
     });
-    clearVenueView();
+    // Appending a separate venue leaves the active calculation and its drafts intact.
+    if (asNew) {
+      backupRead.current++;
+      setBackupPreview(null);
+    } else clearVenueView();
     setBackupMessage(asNew ? `Добавлено заведений: ${preview.count}` : "Расчёты восстановлены");
   };
 
@@ -2204,7 +2213,9 @@ function FoodCostStation({ tg, current }) {
     setSent("");
   };
 
-  const openVenue = (id, name) => {
+  const openVenue = async (id, name) => {
+    if (adminBusy.current) return;
+    if (draftWarning && !(await confirmDiscard(name ? "Создать заведение и перейти в него?" : "Сменить заведение?"))) return;
     if (adminBusy.current) return;
     setD(current => switchVenue(current, id, name));
     clearVenueView();
@@ -2275,7 +2286,7 @@ function FoodCostStation({ tg, current }) {
   };
 
   const resetAll = async () => {
-    if (!(await ask("Очистить расчёты текущего заведения и вернуть значения по умолчанию?"))) return;
+    if (!(await confirmDiscard("Очистить расчёты текущего заведения и вернуть значения по умолчанию?"))) return;
     setD(current => current.venueId === d.venueId ? {
       ...DEFAULTS, profile: current.profile, queue: current.queue,
       venueId: current.venueId, venueArchives: current.venueArchives,
@@ -2866,7 +2877,7 @@ function FoodCostStation({ tg, current }) {
 
                 <Section id={guideTargets.closing.id} label="Закрытие периода"
                   footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
-                  {reviewMeasurements}
+                  {sheet !== "venues" && reviewMeasurements}
                   <Tap onClick={closePeriod} disabled={needsReportFix}>Закрыть период и начать новый</Tap>
                 </Section>
               </>
@@ -3132,7 +3143,7 @@ function FoodCostStation({ tg, current }) {
             {(d.history || []).length > 0 && (
               <Section title={`Закрытые периоды · ${d.history.length}`}>
                 {lastClosure(d) && <>
-                  {reviewMeasurements}
+                  {sheet !== "venues" && reviewMeasurements}
                   <Tap onClick={reopenPeriod}>Вернуть последний период</Tap>
                 </>}
                 {d.history.map((h) => (
@@ -3239,7 +3250,7 @@ function FoodCostStation({ tg, current }) {
           </p>
         </ModalSheet>
       )}
-      {sheet === "venues" && <VenueSheet station={d} reportInterest={reportInterest}
+      {sheet === "venues" && <VenueSheet station={d} reportInterest={reportInterest} reviewMeasurements={reviewMeasurements}
         busy={deleting || sent === "wait"} onOpen={openVenue}
         onCreate={name => openVenue(`venue_${uniqueId()}`, name)} onClose={() => setSheet(null)} />}
     </div>
