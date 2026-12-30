@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 /* вся арифметика живёт в отдельном модуле — её покрывают тесты в src/calc.test.js */
-import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, DEFAULTS, invalidCostInputs, supplyInputIssue, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
+import { n, r2, unitMargin, nonnegativeDecimal, receiptFlavor, computeShelf, computeCost, priceRecipe, priceCoverage, DEFAULTS, invalidCostInputs, supplyInputIssue, tobaccoInputIssues, coalInputIssues, coalPurchasePlan } from "./calc.js";
 import { readBowl, readReceiptAmount, receiptTotals, acceptsGrams } from "./station-catalog.js";
 import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
@@ -75,6 +75,18 @@ const money = (value, min = 0) => {
 };
 const metricFormat = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
 const weight = value => metricFormat.format(value);
+const usageAmount = row => !row.hasPrice ? "нет цены" : `${row.missingOpeningPrice ? "≈" : ""}${money(row.usedRub)} ₽`;
+const coverageNote = part => [
+  part?.unknownG > 0 && `Без цены ${weight(part.unknownG)} г`,
+  part?.estimatedG > 0 && `Оценка по поставкам для ${weight(part.estimatedG)} г`,
+].filter(Boolean).join(". ");
+function reportAmount(grams, rubles, part) {
+  const amount = `${weight(grams)} г / `;
+  if (part?.unknownG > 0 && !part.pricedG) return amount + "нет цены";
+  const note = coverageNote(part);
+  return amount + (part?.estimatedG > 0 ? "≈" : "") + money(rubles) + " ₽"
+    + (part?.unknownG > 0 ? ` за ${weight(part.pricedG)} г` : "") + (note ? ". " + note + "." : "");
+}
 const dose = value => f(r2(value) || 0, Number.isInteger(r2(value) * 10) ? 1 : 2);
 const plurality = new Intl.PluralRules("ru-RU");
 const aromas = count => count + " " + ({ one: "аромат", few: "аромата" }[plurality.select(count)] || "ароматов");
@@ -322,11 +334,11 @@ const Step = ({ num, title, text, status }) => (
   </div>
 );
 
-const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type, inputMode, invalid, describedBy, inputRef }) => (
+const Field = ({ label, hint, unit, value, onChange, readOnly, placeholder, type, inputMode, invalid, describedBy, inputRef, inputId }) => (
   <label className="row">
     <span className="lb">{label}{hint && <small>{hint}</small>}</span>
     <span className={"val" + (readOnly ? "" : " pill")}>
-      <input ref={inputRef} className="num" inputMode={inputMode || (type === "tel" ? "tel" : "decimal")} type={type || "text"}
+      <input ref={inputRef} id={inputId} className="num" inputMode={inputMode || (type === "tel" ? "tel" : "decimal")} type={type || "text"}
         aria-invalid={invalid || undefined} aria-describedby={describedBy}
         value={value} readOnly={readOnly} placeholder={placeholder}
         onChange={(e) => onChange && onChange(e.target.value)} />
@@ -1028,7 +1040,8 @@ const measurementIssue = {
 const emptyOpeningStock = { name: "", brand: "", weight: "", price: "" };
 const openingProblem = {
   unit: measurementIssue.unit,
-  name: "нет названия", duplicate: "строка повторяется", exists: "позиция уже на полке", weight: "проверьте вес", price: "проверьте цену",
+  name: "нет названия", duplicate: "строка повторяется", exists: "позиция уже на полке", weight: "проверьте вес",
+  price: "проверьте цену за грамм, например 8,50",
 };
 
 function OpeningStock({ rows, apply }) {
@@ -1480,6 +1493,8 @@ function FoodCostStation({ tg, current }) {
   const { arrivals, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays } = d;
   const shelf = useMemo(() => computeShelf({ arrivals, invoices: d.invoices, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays }),
     [arrivals, d.invoices, inv, prices, purchaseTerms, purchaseMode, days, purchaseDays]);
+  const coverage = useMemo(() => shelf.openingPricesMissing && (tab === "inv" || tab === "rep")
+    ? priceCoverage(shelf) : null, [shelf, tab]);
   const supplierPrices = useMemo(() => collectSupplierPrices(d.supplierPrices, d.arrivals, d.invoices),
     [d.supplierPrices, d.arrivals, d.invoices]);
   const c = useMemo(() => computeCost(d, shelf), [d, shelf]);
@@ -1736,14 +1751,23 @@ function FoodCostStation({ tg, current }) {
     setGuideTarget({ id: "food-period" });
     setTab("inv");
   };
-  const reviewInventory = () => {
-    if (!reviewTarget) return;
+  const focusInventory = (row, target) => {
+    if (!row) return;
     // Search for the requested row instead of rendering an entire large
     // inventory or scrolling to a hidden row on a later page.
-    setShelfQuery(shelf.rows.length > 8 ? [reviewTarget.name, reviewTarget.brand].join(" ").trim() : "");
+    setShelfQuery(shelf.rows.length > 8 ? [row.name, row.brand].join(" ").trim() : "");
     setShelfLimit(STOCK_PAGE_SIZE);
-    setGuideTarget({ id: "food-inventory-problem" });
+    setGuideTarget(target);
     setTab("inv");
+  };
+  const reviewInventory = () => focusInventory(reviewTarget, { id: "food-inventory-problem" });
+  const reviewPrice = () => {
+    if (firstProblem) return reviewInventory();
+    const row = shelf.rows.find(item => item.missingOpeningPrice && !item.hasPrice)
+      ?? shelf.rows.find(item => item.missingOpeningPrice);
+    if (!row) return;
+    setOpeningPriceKey(row.key);
+    focusInventory(row, { id: "food-opening-price", block: "center" });
   };
   const prev = (d.history || [])[0] || null;
   const costChanges = useMemo(() => compareCostPeriods(prev, c), [prev, c]);
@@ -2111,7 +2135,7 @@ function FoodCostStation({ tg, current }) {
     if (shelf.invalidDays) return "Укажите, сколько дней прошло между пересчётами, на вкладке «2 Остатки».";
     if (shelf.hasNegative) return "Исправьте отмеченные веса на вкладке «2 Остатки», чтобы подготовить отчёт.";
     const top = shelf.rows.filter((r) => r.used > 0 && !r.invalidCount).slice(0, 5)
-      .map((r, i) => `${i + 1}. ${r.label} — ${weight(r.used)} г / ${money(r.usedRub)} ₽`).join("\n");
+      .map((r, i) => `${i + 1}. ${r.label} — ${weight(r.used)} г / ${usageAmount(r)}`).join("\n");
     return [
       `FOOD COST · период ${weight(n(d.days))} дн.`,
       [d.profile?.venue, d.profile?.role, d.profile?.name].filter(Boolean).join(" · "),
@@ -2124,8 +2148,8 @@ function FoodCostStation({ tg, current }) {
       c.price > 0 ? `Цена ${money(c.price)} ₽ · food cost ${f(c.fc, 1)}% · маржа ${money(c.margin, 1)} ₽` : `Цена не задана`,
       ``,
       shelf.anyCounted && shelf.unmeasuredCount ? `Без замера ещё ${aromas(shelf.unmeasuredCount)}. Расход указан по замерам, остальные остатки расчётные.` : "",
-      shelf.anyCounted ? `Реализация: ${weight(shelf.usedG)} г / ${money(shelf.usedRub)} ₽` : `Инвентаризация не проведена`,
-      shelf.anyCounted ? `Остаток полки: ${weight(shelf.stockG)} г / ${money(shelf.stockRub)} ₽` : ``,
+      shelf.anyCounted ? `Реализация: ${reportAmount(shelf.usedG, shelf.usedRub, coverage?.used)}` : `Инвентаризация не проведена`,
+      shelf.anyCounted ? `Остаток полки: ${reportAmount(shelf.stockG, shelf.stockRub, coverage?.stock)}` : ``,
       c.factGrams > 0
         ? `Факт. закладка: ${dose(c.factGrams)} г при норме ${weight(c.gramsPerBowl)} г (${r2(c.deltaG) > 0 ? "+" : ""}${dose(c.deltaG)} г → ${r2(c.deltaRub) > 0 ? "+" : ""}${money(c.deltaRub)} ₽ за период)`
         : ``,
@@ -2136,7 +2160,7 @@ function FoodCostStation({ tg, current }) {
       `План месяца (${weight(c.hookahs)} кальянов): бюджет ${money(c.monthTotal)} ₽` +
       (c.price > 0 ? ` · выручка ${money(c.monthRevenue)} ₽ · остаток после себестоимости ${money(monthRemaining)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
-  }, [tab, d, shelf, c, prev, costChanges, monthRemaining, needsCostFix]);
+  }, [tab, d, shelf, coverage, c, prev, costChanges, monthRemaining, needsCostFix]);
 
   const csv = useMemo(() => {
     if (tab !== "rep") return "";
@@ -2878,9 +2902,17 @@ function FoodCostStation({ tg, current }) {
                           onChange={(e) => updateInventory(r, { end: e.target.value })} />
                       </span>
                     </div>
-                    {openingPriceKey === r.key && r.startG > 0 &&
-                      <Field label="Цена начального остатка" hint={r.label} unit="₽/г" value={r.openingPrice}
-                        onChange={value => updateInventory(r, {}, value)} />}
+                    {openingPriceKey === r.key && r.startG > 0 && <>
+                      <Field label="Цена начального остатка" inputId="food-opening-price" hint={r.label} unit="₽/г" value={r.openingPrice}
+                        invalid={r.missingOpeningPrice && !!r.openingPrice.trim()}
+                        describedBy={r.missingOpeningPrice ? "food-price-hint" : undefined}
+                        onChange={value => updateInventory(r, {}, value)} />
+                      {r.missingOpeningPrice && <div className="row" id="food-price-hint">
+                        {r.openingPrice.trim()
+                          ? <small className="warn">Проверьте цену грамма. Пример — 8,50. Пробел отделяет только тысячи.</small>
+                          : <small>Укажите цену грамма, например 6,25. Для бесплатного остатка введите 0.</small>}
+                      </div>}
+                    </>}
                     </React.Fragment>
                   ))}
                   {inventoryRows.length > shelfLimit && <>
@@ -2901,7 +2933,7 @@ function FoodCostStation({ tg, current }) {
                   {consumption.slice(0, usageLimit).map((r) => (
                     <div className="row bar" key={r.key}>
                       <div className="bar-top"><span>{r.label}</span>
-                        <span className="out">{weight(r.used)} г · {weight(r2(r.usedRub))} ₽</span></div>
+                        <span className="out">{weight(r.used)} г · {usageAmount(r)}</span></div>
                       <div className="track">
                         <i style={{ width: `${shelf.usedG > 0 ? (r.used / shelf.usedG) * 100 : 0}%` }} /></div>
                     </div>
@@ -2911,10 +2943,12 @@ function FoodCostStation({ tg, current }) {
                   </Tap>}
                   <Stat label="Всего ушло табака" note={shelf.unmeasuredCount ? "Только по замеренным позициям" : undefined}
                     value={`${weight(shelf.usedG)} г`} />
-                  <Stat label="В деньгах" note={shelf.pricedUsedG < shelf.usedG ? "Сумма по позициям с известной или оценочной ценой" : undefined}
-                    value={shelf.pricedUsedG > 0 ? `${money(shelf.usedRub)} ₽` : "—"} />
-                  <Stat label="Грамм по реализации" note="По учтённой стоимости и весу"
-                    value={shelf.pricedUsedG > 0 ? `${f(shelf.avgSold, 2)} ₽` : "—"} strong />
+                  <Stat label="В деньгах" note={coverageNote(coverage?.used)}
+                    value={shelf.pricedUsedG > 0 ? `${coverage?.used.estimatedG ? "≈" : ""}${money(shelf.usedRub)} ₽` : "—"} />
+                  <Stat label="Грамм по реализации" note={coverage?.used.unknownG && shelf.pricedUsedG
+                    ? `По ${weight(shelf.pricedUsedG)} г с ценой` : "По учтённой стоимости и весу"}
+                    value={shelf.pricedUsedG > 0 ? `${coverage?.used.estimatedG ? "≈" : ""}${f(shelf.avgSold, 2)} ₽` : "—"} strong />
+                  {coverage && !shelf.hasNegative && <Tap onClick={reviewPrice}>Уточнить цену остатка</Tap>}
                 </Section>
             )}
 
@@ -3028,7 +3062,7 @@ function FoodCostStation({ tg, current }) {
                 : "Если не знаете цифру — внесите поставки на шаге 1 и переключите на «Считать из таблицы»."}>
               {d.gramSource === "auto" && shelf.openingPricesMissing > 0 && <>
                 <div className="row alert" role="status">Расчёт предварительный. Для {shelf.openingPricesMissing} позиций нужна цена начального остатка.</div>
-                <Tap onClick={() => go("inv")}>Уточнить цены остатков</Tap>
+                <Tap onClick={reviewPrice}>Уточнить цены остатков</Tap>
               </>}
               {c.autoPriceFallback && shelf.openingPricesMissing === 0 && <>
                 <div className="row alert" role="status">{tobaccoIssues.price
@@ -3203,6 +3237,10 @@ function FoodCostStation({ tg, current }) {
             {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
 
             <Section id={guideTargets.report.id} title="Текст для управляющего">
+              {coverage && !needsReportFix && <>
+                <div className="row" role="status">Без начальной цены · {aromas(shelf.openingPricesMissing)}</div>
+                <Tap onClick={reviewPrice}>Уточнить цену остатка</Tap>
+              </>}
               <div className="row block"><textarea className="ta" readOnly value={report} rows={13} /></div>
               <Tap disabled={needsReportFix} onClick={() => copy(report, "rep")}>{copied === "rep" ? "Скопировано ✓" : "Скопировать текст"}</Tap>
             </Section>
@@ -3664,8 +3702,8 @@ const CSS = `
 .empty { padding:20px 16px; text-align:center; font-size:15px; color:var(--sec); line-height:1.5; }
 
 .bar { display:block; padding:11px 16px; }
-.bar-top { display:flex; justify-content:space-between; gap:12px; font-size:15px; margin-bottom:7px; }
-.bar-top .out { font-size:14px; }
+.bar-top { display:flex; flex-wrap:wrap; justify-content:space-between; gap:3px 12px; font-size:15px; margin-bottom:7px; overflow-wrap:anywhere; }
+.bar-top .out { font-size:14px; margin-left:auto; white-space:normal; }
 .track { height:5px; border-radius:3px; background:var(--fill); overflow:hidden; }
 .track i { display:block; height:100%; border-radius:3px; background:var(--blue); }
 

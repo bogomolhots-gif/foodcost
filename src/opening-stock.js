@@ -1,4 +1,4 @@
-import { computeShelf, nonnegativeDecimal, receiptFlavor } from './calc.js';
+import { computeShelf, groupedDecimal, receiptFlavor } from './calc.js';
 import { MAX_INVOICE_ITEMS } from './invoice.js';
 import { inventoryHeaderKey, inventoryLabelKey, stockGrams, stockMassColumns, updateMeasurements } from './measurement.js';
 
@@ -43,7 +43,7 @@ export function previewOpeningStock(grid, rows) {
     counts.set(key, (counts.get(key) ?? 0) + 1);
     candidates.push({ index: index + 1, name, row, key,
       grams: stockGrams(cells, columns),
-      openingPrice: rawPrice ? nonnegativeDecimal(rawPrice) : undefined });
+      openingPrice: rawPrice ? groupedDecimal(rawPrice) : undefined });
   }
   const changes = [];
   const problems = [];

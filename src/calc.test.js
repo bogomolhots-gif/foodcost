@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeShelf, computeCost, computeMixQuote, DEFAULTS, n, r2 } from "./calc.js";
+import { computeShelf, computeCost, computeMixQuote, priceCoverage, DEFAULTS, n, r2 } from "./calc.js";
 
 /* Каждый тест собирает состояние приложения так же, как это делает интерфейс:
    все поля — строки, потому что приходят из <input>. */
@@ -88,6 +88,39 @@ describe("цена грамма", () => {
     expect(shelf.usedG).toBe(50);
     expect(shelf.pricedUsedG).toBe(0);
     expect(c.avgGram).toBe(9);
+  });
+
+  it("проверяет группировку цены остатка и сохраняет дробную цену без округления", () => {
+    const stock = price => computeShelf({ inv: { Мята: { start: "100", end: "25" } }, prices: { Мята: price } });
+    for (const price of ["8 50", " 8 50 ", "8,5 0"]) {
+      expect(stock(price).rows[0]).toMatchObject({ openingPrice: price, missingOpeningPrice: true, hasPrice: false });
+    }
+    expect(stock("8,50").usedRub).toBe(637.5);
+    for (const space of [" ", "\u00a0", "\u202f"]) {
+      expect(stock(`1${space}000,12345`).usedRub).toBeCloseTo(75009.25875, 8);
+    }
+  });
+
+  it("различает вес без цены, оценку по поставкам и бесплатный остаток в каждом итоге", () => {
+    const shelf = computeShelf({ arrivals: [{ name: "Лайм", grams: "20", price: "180" }],
+      inv: { Лайм: { start: "40", end: "10,25" }, Мята: { start: "30,30", end: "10,10" },
+        Яблоко: { start: "5", end: "0" }, Лимон: { start: "1,20", end: "" } },
+      prices: { Яблоко: "0" } });
+    expect(priceCoverage(shelf)).toEqual({
+      used: { pricedG: 54.75, unknownG: 20.2, estimatedG: 49.75 },
+      stock: { pricedG: 10.25, unknownG: 11.3, estimatedG: 10.25 },
+    });
+    expect(shelf.usedRub).toBe(447.75);
+    expect(shelf.stockRub).toBe(92.25);
+  });
+
+  it("не включает пропущенные и ошибочные замеры в расход без цены", () => {
+    const shelf = computeShelf({ inv: { Мята: { start: "50", end: "65" }, Лайм: { start: "50" },
+      Яблоко: { start: "10", end: "0" } }, prices: { Яблоко: "2" } });
+    expect(priceCoverage(shelf)).toEqual({
+      used: { pricedG: 10, unknownG: 0, estimatedG: 0 },
+      stock: { pricedG: 0, unknownG: 100, estimatedG: 0 },
+    });
   });
 
   it("разделяет одинаковые названия разных брендов без распределения старого остатка наугад", () => {

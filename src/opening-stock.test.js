@@ -26,6 +26,14 @@ it('находит ошибки и повторы, не объединяя од�
   expect(preview.changes[0]).toMatchObject({ row:{name:'Лайм',brand:'Другой'},quantities:{start:'200'},openingPrice:'5.32' });
 });
 
+it('проверяет группировку цены остатка при импорте и сохраняет корректные строки', () => {
+  const preview = previewOpeningStock([OPENING_HEADERS,
+    ['Мята', '', '100', '8 50'], ['Лайм', '', '100', '8,50'], ['Лимон', '', '125', '1 234,567'],
+  ], []);
+  expect(preview.problems).toEqual([{ line: 2, name: 'Мята', reason: 'price' }]);
+  expect(preview.changes.map(row => row.openingPrice)).toEqual(['8.5', '1234.567']);
+});
+
 it('сохраняет 1000 строк и распознаёт килограммы', () => {
   const rows = Array.from({length:1000},(_,index)=>[`Аромат ${index}`,`Север`,'0,15','']);
   const preview=previewOpeningStock([['Аромат','Бренд','Было кг','Цена ₽/г'],...rows], []);

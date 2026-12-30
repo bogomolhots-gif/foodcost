@@ -47,6 +47,13 @@ export function nonnegativeDecimal(value) {
   return Number.isFinite(number) ? number : null;
 }
 
+// Keep full unit-price precision, but never silently turn "8 50" into 850.
+export function groupedDecimal(value) {
+  const text = String(value ?? "").trim();
+  if (/\s/u.test(text) && !/^\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d*)?$/u.test(text)) return null;
+  return nonnegativeDecimal(text);
+}
+
 // Till and invoice exports may contain grouped thousands, decimal zeros and a unit.
 // Never accept the numeric prefix of a malformed count.
 export function readWholeCount(value) {
@@ -180,7 +187,7 @@ export function computeShelf(d) {
   const rows = [...groups.values()].map((a) => {
     const iv = inventory[a.inventoryKey] || {};
     const openingPrice = String((d.prices || {})[a.inventoryKey] ?? "");
-    const enteredPrice = nonnegativeDecimal(openingPrice);
+    const enteredPrice = groupedDecimal(openingPrice);
     const startG = n(iv.start);
     const endG = n(iv.end);
     const counted = filled(iv.end);
@@ -266,6 +273,22 @@ export function computeShelf(d) {
   };
 }
 
+// A subtotal can cover only part of the weight. An arrival for an unpriced
+// opening balance provides an estimate, not the original purchase cost.
+export function priceCoverage(shelf) {
+  const used = { pricedG: shelf.usedG, unknownG: 0, estimatedG: 0 };
+  const stock = { pricedG: shelf.stockG, unknownG: 0, estimatedG: 0 };
+  for (const row of shelf.rows) {
+    if (!row.missingOpeningPrice) continue;
+    const field = row.hasPrice ? "estimatedG" : "unknownG";
+    if (row.counted && !row.invalidCount) used[field] = addAmount(used[field], row.used);
+    stock[field] = addAmount(stock[field], row.stockNow);
+  }
+  used.pricedG = addAmount(used.pricedG, -used.unknownG);
+  stock.pricedG = addAmount(stock.pricedG, -stock.unknownG);
+  return { used, stock };
+}
+
 // An explicit zero may be intentional. An empty field while changing the
 // purchase unit must not silently turn the active expense into free charcoal.
 export function coalInputIssues(d) {
@@ -313,9 +336,8 @@ export function tobaccoInputIssues(d, cost) {
 export function supplyInputIssue(item) {
   if (!filled(item.cost)) return filled(item.name) ? "Введите сумму за месяц. Если трат нет, укажите 0." : "";
   const text = String(item.cost).trim().replace(rublesUnit, "");
-  const grouped = /^\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d*)?$/u;
-  const amount = nonnegativeDecimal(text);
-  if (amount === null || !Number.isFinite(amount * 100) || (/\s/u.test(text) && !grouped.test(text))) {
+  const amount = groupedDecimal(text);
+  if (amount === null || !Number.isFinite(amount * 100)) {
     return "Проверьте сумму. Введите число от нуля, например 1 200,50.";
   }
   return "";

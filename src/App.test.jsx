@@ -1614,16 +1614,18 @@ describe("инвентаризация", () => {
     await boot();
     fireEvent.click(screen.getByRole("button", { name: "2 Остатки" }));
     fireEvent.click(screen.getByRole("button", { name: "Добавить начальные остатки" }));
-    const raw = new TextEncoder().encode("Товар;Ед.;Остаток;Цена ₽/г\nЛайм;кг;0,0625;5,01\nКиви;шт.;1;2\n");
+    const raw = new TextEncoder().encode("Товар;Ед.;Остаток;Цена ₽/г\nЛайм;кг;0,0625;5,01\nКиви;шт.;1;2\nМята;г;100;8 50\n");
     const file = new File([raw], "opening.csv", { type: "text/csv" });
     file.arrayBuffer = async () => raw.buffer;
     fireEvent.change(screen.getByLabelText("Загрузить начальные остатки Excel или CSV"), { target: { files: [file] } });
     await screen.findByText("Вес к записи · 62,5 г");
     expect(screen.getByText(/Киви · Укажите г или кг/)).toBeVisible();
+    expect(screen.getByText(/Мята · проверьте цену за грамм/)).toBeVisible();
     expect(screen.queryByLabelText("Лайм: было")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Добавить начальные позиции" }));
     expect(screen.getByLabelText("Лайм: было")).toHaveValue("62.5");
     expect(screen.queryByLabelText("Киви: было")).toBeNull();
+    expect(screen.queryByLabelText("Мята: было")).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -1664,6 +1666,9 @@ describe("инвентаризация", () => {
     await screen.findByText(/Расчёт предварительный/);
     expect(container.querySelector(".big")).toHaveTextContent("304,5");
     fireEvent.click(screen.getByRole("button", { name: "Уточнить цены остатков" }));
+    expect(fieldByLabel("Цена начального остатка")).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Цена на начало периода · Mint" }));
+    expect(screen.queryByLabelText(/^Цена начального остатка/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Цена на начало периода · Mint" }));
     fireEvent.change(fieldByLabel("Цена начального остатка"), { target: { value: "6" } });
     fireEvent.click(screen.getByRole("button", { name: "3 Расчёт" }));
@@ -2473,6 +2478,92 @@ describe("дробные суммы в примере и на станции", (
     expect.soft(report).toContain("Лайм — 13,5 г / 67,64 ₽");
     expect.soft(csv("Скачать таблицу CSV")).toContain(";13,50;5,01;67,64;");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("цена остатка в отчёте", () => {
+  const click = name => fireEvent.click(screen.getByText(name, { selector: "button, button > span" }).closest("button"));
+  const text = () => document.querySelector("textarea.ta").value.replace(/\s+/gu, " ");
+  const price = () => fieldByLabel("Цена начального остатка");
+
+  it("отделяет расход без цены от суммы за известный вес, после уточнения сводит склад и реализацию", async () => {
+    seed({ inv: { Мята: { start: "100", end: "50" }, Лайм: { end: "80" } },
+      arrivals: [{ id: "1", name: "Лайм", grams: "100", price: "900" }] });
+    const app = await boot();
+    click("2 Остатки");
+    expect.soft(screen.getByText("В деньгах").closest(".row")).toHaveTextContent("Без цены 50 г");
+    expect.soft(app.container.querySelector(".bar-top")).toHaveTextContent("50 г · нет цены");
+    click("4 Отчёт");
+    expect.soft(text()).toContain("Реализация: 70 г / 180 ₽ за 20 г. Без цены 50 г.");
+    expect.soft(text()).toContain("Остаток полки: 130 г / 720 ₽ за 80 г. Без цены 50 г.");
+    expect.soft(text()).toContain("Мята — 50 г / нет цены");
+    click("Уточнить цену остатка");
+    expect(price()).toHaveFocus();
+    fireEvent.change(price(), { target: { value: "6,25" } });
+    app.unmount();
+    await boot();
+    click("4 Отчёт");
+    expect(text()).toContain("Реализация: 70 г / 492,50 ₽");
+    expect(text()).toContain("Остаток полки: 130 г / 1 032,50 ₽");
+    expect(text()).not.toContain("Без цены");
+    expect(screen.queryByText("Уточнить цену остатка")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("отличает неизвестную стоимость от бесплатного образца", async () => {
+    seed({ inv: { Мята: { start: "100", end: "25" } } });
+    await boot();
+    click("4 Отчёт");
+    expect.soft(text()).toContain("Реализация: 75 г / нет цены");
+    expect.soft(text()).toContain("Остаток полки: 25 г / нет цены");
+    click("Уточнить цену остатка");
+    expect(price()).toHaveAccessibleDescription(/Для бесплатного остатка введите 0/);
+    for (const value of ["6,2,5", "8 50"]) {
+      fireEvent.change(price(), { target: { value } });
+      expect(price()).toHaveAttribute("aria-invalid", "true");
+      expect(price()).toHaveAccessibleDescription(/Проверьте цену грамма/);
+      expect(price()).toHaveValue(value);
+    }
+    fireEvent.change(price(), { target: { value: "0" } });
+    expect(price()).not.toHaveAttribute("aria-invalid");
+    click("4 Отчёт");
+    expect(text()).toContain("Реализация: 75 г / 0 ₽");
+    expect(text()).toContain("Остаток полки: 25 г / 0 ₽");
+    expect(text()).not.toContain("нет цены");
+  });
+
+  it("выделяет оценку по поставке и не меняет ручную цену грамма", async () => {
+    seed({ manualGram: "7", inv: { Мята: { start: "200", end: "150" } },
+      arrivals: [{ id: "1", name: "Мята", grams: "100", price: "1000" }] });
+    await boot();
+    click("2 Остатки");
+    expect.soft(screen.getByText("В деньгах").closest(".row")).toHaveTextContent("Оценка по поставкам");
+    click("4 Отчёт");
+    expect(text()).toContain("Цена грамма: 7,00 ₽");
+    expect.soft(text()).toContain("Реализация: 150 г / ≈1 500 ₽");
+    expect.soft(text()).toContain("Остаток полки: 150 г / ≈1 500 ₽");
+    expect.soft(text()).toContain("Мята — 150 г / ≈1 500 ₽");
+    expect(text()).toContain("Оценка по поставкам");
+  });
+
+  it("из отчёта находит нужный бренд за первой страницей и не меняет одноимённый аромат", async () => {
+    const north = 'flavor:["Ягода","Север"]', south = 'flavor:["Ягода","Юг"]';
+    const arrivals = Array.from({ length: 51 }, (_, i) => ({ id: String(i), name: "Аромат " + i, grams: "10", price: "100" }));
+    seed({ arrivals, prices: { [north]: "5" },
+      inv: { [north]: { start: "50", end: "40" }, [south]: { start: "80", end: "30" } } });
+    await boot();
+    click("2 Остатки");
+    fireEvent.change(screen.getByLabelText("Найти аромат или бренд"), { target: { value: "Аромат 5" } });
+    click("4 Отчёт");
+    click("Уточнить цену остатка");
+    expect(price()).toHaveFocus();
+    expect(price().closest("label")).toHaveTextContent("Ягода · Юг");
+    fireEvent.change(price(), { target: { value: "7,50" } });
+    const saved = JSON.parse(localStorage.getItem(KEY));
+    expect(saved.prices).toEqual({ [north]: "5", [south]: "7,50" });
+    expect(saved.inv[south].end).toBe("30");
+    click("4 Отчёт");
+    expect(text()).toContain("Реализация: 60 г / 425 ₽");
   });
 });
 
