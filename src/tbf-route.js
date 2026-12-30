@@ -10,6 +10,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
   if (primary !== PRODUCTION_ORIGIN) return { choose: () => primary, failed() {} };
   let chosen = "";
   let pending;
+  let lastOnline;
   let preferred = primary;
   let recovering = false;
   const other = origin => origin === primary ? RESERVE_ORIGIN : primary;
@@ -18,7 +19,17 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
   // before any earlier online handler can send a save on the new network.
   // Some WebViews only report the return. Neither event starts a request,
   // cancels an in-flight write or replays a login.
-  function forgetConnection() {
+  function forgetConnection(event) {
+    // Some WebViews report the same return more than once, even in separate
+    // tasks. Keep the fresh probe for at most its own timeout. An explicit
+    // disconnect always starts a new interval.
+    if (event.type === "offline") lastOnline = undefined;
+    else {
+      const now = Date.now();
+      if (!chosen && lastOnline !== undefined && now >= lastOnline && now - lastOnline < limitMs) return;
+      lastOnline = now;
+    }
+    if (pending && (event.type === "offline" || pending.started)) pending.stale = true;
     if (!chosen) return;
     preferred = chosen === RESERVE_ORIGIN ? RESERVE_ORIGIN : primary;
     chosen = "";
@@ -26,19 +37,24 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
   globalThis.window?.addEventListener?.("offline", forgetConnection, true);
   globalThis.window?.addEventListener?.("online", forgetConnection, true);
 
-  function choose() {
+  function choose(remaining) {
     if (chosen) return chosen;
-    if (pending) return pending;
+    if (pending && !pending.stale) return pending.result;
     const first = preferred;
     const second = other(first);
     // Only public health checks compete. Never fan out a Telegram session,
     // a selection, a payment or a save. Only the caller sends actual data.
-    pending = new Promise(resolve => {
+    const previous = pending;
+    const probe = { started: false, stale: false };
+    pending = probe;
+    queueMicrotask(() => { probe.started = true; });
+    probe.result = new Promise((resolve, reject) => {
       const control = new AbortController();
       let done = false;
       let startedSecond = false;
       let startedIP = false;
       let misses = 0;
+      const started = Date.now();
       // A broken session request can coexist with a fast /health response.
       // Give its peer a head start on recovery. A hard error starts both immediately.
       const delay = recovering ? Math.max(waitMs, Math.min(750, limitMs / 2)) : waitMs;
@@ -46,14 +62,30 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
       // DNS can send the domain and the standby to the same IP. Only if both
       // are slow or unreachable, try the other address without a DNS lookup.
       const byIP = setTimeout(startIP, 1250);
-      const cutoff = setTimeout(() => finish(""), limitMs);
+      const cutoff = setTimeout(() => finish(""), remaining ?? limitMs);
 
-      function finish(origin) {
+      // When another caller has already started a fresh check, hand pending
+      // callers its result without replaying any signed read or write.
+      probe.replace = result => finish("", result);
+      function finish(origin, replacement) {
         if (done) return;
         done = true;
         clearTimeout(fallback);
         clearTimeout(byIP);
         clearTimeout(cutoff);
+        if (probe.stale) {
+          control.abort();
+          if (replacement) return resolve(replacement);
+          // With only one reader there may be no successor. Restart its
+          // anonymous checks once, inside the original connection budget.
+          const elapsed = Date.now() - started;
+          if (remaining === undefined && lastOnline !== undefined && elapsed >= 0 && elapsed < limitMs &&
+              globalThis.navigator?.onLine !== false) {
+            pending = undefined;
+            return resolve(choose(limitMs - elapsed));
+          }
+          return reject(new DOMException("Connection changed", "AbortError"));
+        }
         control.abort();
         chosen = origin || primary;
         recovering = false;
@@ -72,6 +104,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         void check(PRIMARY_IP_ORIGIN);
       }
       async function check(origin) {
+        if (probe.stale) return finish("");
         try {
           const response = await fetcher(origin + "/health", {
             method: "GET", signal: control.signal, redirect: "error", cache: "no-store",
@@ -91,8 +124,9 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         else startSecond();
       }
       void check(first);
-    }).finally(() => { pending = undefined; });
-    return pending;
+    }).finally(() => { if (pending === probe) pending = undefined; });
+    previous?.replace(probe.result);
+    return probe.result;
   }
 
   return {

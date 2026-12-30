@@ -129,3 +129,69 @@ it("shares an anonymous route check across a write and a read after switching ne
   expect(calls.slice(5).every(row=>row[0]===backup && row[3]===signed)).toBe(true);
   expect(calls.filter(row=>row[2]==='POST')).toEqual([[backup,'/food/'+path,'POST',signed]]);
 });
+
+for (const events of [['offline','online'],['online']]) {
+  it('uses the new address for a report queued behind a stale health read on '+events.join('+'), async () => {
+    const win=Object.assign(new EventTarget(),{Telegram:{WebApp:{initData:signed}}});
+    const probes=[], actions=[];
+    let finish;
+    vi.resetModules();
+    vi.stubEnv('VITE_TBF_API_ORIGIN',main);
+    vi.stubGlobal('window',win);
+    vi.stubGlobal('fetch',async (url,opts)=>{
+      const {origin,pathname}=new URL(url);
+      if(pathname==='/health'){
+        probes.push([origin,opts.signal]);
+        if(probes.length===1) return new Promise(resolve=>{finish=()=>resolve(healthy());});
+        if(origin!==backup) throw new TypeError('old connection');
+        return healthy();
+      }
+      actions.push([origin,opts.method]);
+      return Response.json({ok:true});
+    });
+    const {requestFoodApi:send}=await import('./food-api.js');
+    const read=send(signed,'boot');
+    await Promise.resolve();
+    for(const event of events) win.dispatchEvent(new Event(event));
+    expect(probes).toHaveLength(1);
+    const report=send(signed,path,'POST',{interested:true});
+    const other=send(signed,'read');
+    await Promise.resolve();
+    win.dispatchEvent(new Event('online'));
+    finish();
+    await Promise.all([read,report,other]);
+    await send(signed,'last');
+    expect(probes[0][1].aborted).toBe(true);
+    expect(probes.map(([origin])=>origin)).toEqual([main,main,backup]);
+    expect(actions).toHaveLength(4);
+    expect(actions.every(([origin])=>origin===backup)).toBe(true);
+    expect(actions.filter(([,method])=>method==='POST')).toHaveLength(1);
+  });
+}
+
+it('checks again for a sole waiting report without replaying it on repeated online events', async () => {
+  const calls=[];
+  const win=Object.assign(new EventTarget(),{Telegram:{WebApp:{initData:signed}}});
+  let finish;
+  vi.resetModules();
+  vi.stubEnv('VITE_TBF_API_ORIGIN',main);
+  vi.stubGlobal('window',win);
+  vi.stubGlobal('fetch',async (url,opts)=>{
+    calls.push([url,opts.method]);
+    if (calls.length===1) return new Promise(resolve=>{finish=()=>resolve(healthy());});
+    if (url===main+'/health') throw new TypeError('no connection');
+    return url.endsWith('/health')?healthy():Response.json({ok:true});
+  });
+  const {requestFoodApi:send}=await import('./food-api.js');
+  const save=send(signed,path,'POST',{interested:true});
+  await Promise.resolve();
+  win.dispatchEvent(new Event('offline'));
+  win.dispatchEvent(new Event('online'));
+  expect(calls).toHaveLength(1);
+  finish();
+  await expect(save).resolves.toEqual({ok:true});
+  expect(calls).toEqual([
+    [main+'/health','GET'], [main+'/health','GET'], [backup+'/health','GET'],
+    [backup+'/food/'+path,'POST'],
+  ]);
+});
