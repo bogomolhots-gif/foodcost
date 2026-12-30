@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULTS } from "./calc.js";
 import { createStationStorage, LEGACY_KEY } from "./storage.js";
+import { exportCalculations, readCalculations } from "./stations.js";
 
 const station = (price = "950", count = 0, id = 42) => ({
   ...DEFAULTS,
@@ -59,6 +60,150 @@ function freezeSecondManifestRead(app) {
 }
 
 describe("сохранение склада", () => {
+  describe("сохранность целых записей", () => {
+    const key = LEGACY_KEY + ":42";
+    const mint = { id: "m", name: "Мята", price: "900", parts: [{ key: "Лайм", label: "Лайм", grams: "15" }] };
+    const good = { ...station(), arrivals: [{ id: "a", name: "Лайм", grams: "100", price: "800" }],
+      inv: { Лайм: { start: "20", end: "49,25" } }, menuRecipes: [mint], menuSales: { m: "3" } };
+    const bad = { ...good, arrivals: [null, ...good.arrivals], inv: { ...good.inv, Лёд: null },
+      menuRecipes: [{ id: "bad", name: "Ошибка", parts: [null] }, mint],
+      menuSales: { bad: "4", m: "3" }, mixQuote: [null] };
+    const record = data => JSON.stringify({ data, dirty: true, base: null, known: false });
+
+    it("показывает уцелевшие замеры и рецепты без перезаписи источника до проверки", async () => {
+      const local = device({ [key]: record(bad) }), cloud = new Map(), app = telegram(cloud);
+      const store = createStationStorage(app, local);
+      const read = await store.load();
+      expect(read).toEqual({ status: "review", data: good });
+      expect(Object.values(store.recovery.skipped).reduce((a, b) => a + b, 0)).toBe(5);
+      const changed = { ...read.data, inv: { Лайм: { start: "20", end: "47,75" } } };
+      expect(store.saveLocal(changed)).toBe("review");
+      expect(await store.sync()).toBe("review");
+      expect(cloud.size).toBe(0);
+      expect(local.getItem(key)).toBe(record(bad));
+      expect(store.confirmRecovery()).toBe("pending");
+      expect(JSON.parse(local.getItem(key)).data).toEqual(changed);
+      expect((await createStationStorage(app, local).load()).data).toEqual(changed);
+    });
+
+    it("не меняет повреждённый оригинал при нехватке места, повтор сохраняет последнюю правку", async () => {
+      const local = device({ [LEGACY_KEY]: JSON.stringify({ ...bad, profile: { consent: true } }) });
+      const raw = local.getItem(LEGACY_KEY);
+      const store = createStationStorage(null, local);
+      const read = await store.load();
+      const write = local.setItem;
+      local.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+      expect(store.confirmRecovery()).toBe("review-failed");
+      expect(local.getItem(LEGACY_KEY)).toBe(raw);
+      store.saveLocal({ ...read.data, price: "1350" });
+      local.setItem = write;
+      store.retryDevice();
+      expect(local.getItem(LEGACY_KEY)).toBe(raw);
+      expect(store.confirmRecovery()).toBe("device");
+      const next = await createStationStorage(null, local).load();
+      expect(next.data).toMatchObject({ price: "1350", inv: good.inv, menuRecipes: [mint] });
+    });
+
+    it.each(["{", "{}", JSON.stringify({ data: [] }), record(station("910", 1, 84))])
+    ("не стирает повреждённую или чужую запись пустым облаком", async raw => {
+      const local = device({ [key]: raw }), cloud = new Map();
+      const store = createStationStorage(telegram(cloud), local);
+      expect(await store.load()).toEqual({ data: null, status: "protected" });
+      store.saveLocal(good);
+      await store.sync();
+      store.confirmRecovery();
+      expect(local.getItem(key)).toBe(raw);
+      expect(cloud.size).toBe(0);
+    });
+
+    it("не открывает сохранённый профиль Telegram в гостевом режиме", async () => {
+      const raw = JSON.stringify(good);
+      const local = device({ [LEGACY_KEY]: raw });
+      const store = createStationStorage(null, local);
+      expect((await store.load()).data).toBeNull();
+      store.saveLocal({ ...good, profile: { consent: true } });
+      expect(local.getItem(LEGACY_KEY)).toBe(raw);
+    });
+
+    it("переносит уцелевшие строки прежней копии только в ключ её владельца", async () => {
+      const local = device({ [LEGACY_KEY]: JSON.stringify(bad) });
+      const other = createStationStorage({ ...telegram(new Map(), { userId: 7 }), CloudStorage: null }, local);
+      expect((await other.load()).data).toBeNull();
+      const store = createStationStorage({ ...telegram(), CloudStorage: null }, local);
+      expect(await store.load()).toEqual({ data: good, status: "review" });
+      expect(local.getItem(key)).toBeNull();
+      expect(store.confirmRecovery()).toBe("device");
+      expect(JSON.parse(local.getItem(key)).data).toEqual(good);
+      expect(local.getItem(LEGACY_KEY)).toBe(JSON.stringify(bad));
+    });
+
+    it("не теряет исправную часть замера и восстанавливает резервную копию с другой точкой", async () => {
+      const source = { ...good, inv: { Лайм: { start: "20", end: {} }, Мята: { start: [], end: "4,5" } },
+        venueArchives: [{ id: "two", name: "Парк", data: {
+          inv: { Вишня: { start: "50" } }, arrivals: [null], menuRecipes: [mint],
+        } }] };
+      const local = device({ [key]: record(source) });
+      const store = createStationStorage(telegram(), local);
+      const { data } = await store.load();
+      const copy = readCalculations(JSON.parse(JSON.stringify(exportCalculations(data))));
+      expect(copy.data.inv).toEqual({ Лайм: { start: "20" }, Мята: { end: "4,5" } });
+      expect(copy.data.menuRecipes).toEqual([mint]);
+      expect(copy.venues.others[0].data).toMatchObject({ inv: { Вишня: { start: "50" } }, arrivals: [], menuRecipes: [mint] });
+      expect(local.getItem(key)).toBe(record(source));
+    });
+
+    it("не заменяет данные с потерянной отметкой записи даже актуальной версией облака", async () => {
+      const raw = JSON.stringify({ data: good });
+      const local = device({ [key]: raw });
+      const cloud = new Map([[LEGACY_KEY, JSON.stringify(station("1850"))]]);
+      const store = createStationStorage(telegram(cloud), local);
+      expect(await store.load()).toEqual({ status: "review", data: good });
+      expect(local.getItem(key)).toBe(raw);
+      expect((await store.load({ useCloud: true })).data.price).toBe("1850");
+      expect(local.getItem(key)).toBe(raw);
+      expect(store.confirmRecovery()).toBe("device");
+      expect(JSON.parse(local.getItem(key)).data.price).toBe("1850");
+    });
+
+    it("распознаёт тихий отказ записи и сохраняет последний ввод при повторе", async () => {
+      const local = device({ [key]: record(good) });
+      const store = createStationStorage({ ...telegram(), CloudStorage: null }, local);
+      await store.load();
+      const write = local.setItem;
+      local.setItem = () => {};
+      expect(store.saveLocal({ ...good, price: "1690" })).toBe("failed");
+      expect(local.getItem(key)).toBe(record(good));
+      local.setItem = write;
+      expect(store.retryDevice()).toBe("device");
+      expect(JSON.parse(local.getItem(key)).data.price).toBe("1690");
+    });
+
+    it("повреждённая копия Telegram не заменяет проверенную локальную станцию", async () => {
+      const local = device({ [key]: record(good) });
+      const cloud = new Map([[manifestKey, JSON.stringify({ revision: "remote", count: 1 })],
+        [manifestKey + "_remote_0", JSON.stringify(bad)]]);
+      const store = createStationStorage(telegram(cloud), local);
+      expect((await store.load()).data).toEqual(good);
+      expect((await store.load({ useCloud: true })).status).toBe("unavailable");
+      expect(JSON.parse(local.getItem(key)).data).toEqual(good);
+    });
+
+    it.each([good, bad])("не затирает более свежие замеры другой вкладки даже при подтверждении", async original => {
+      const local = device({ [key]: record(original) }), cloud = new Map();
+      const store = createStationStorage(telegram(cloud), local);
+      const read = await store.load();
+      const updated = { ...good, price: "1270", inv: { Лайм: { end: "21,75" } } };
+      local.setItem(key, record(updated));
+      store.saveLocal({ ...read.data, price: "1400" });
+      store.confirmRecovery();
+      await store.sync();
+      expect(local.getItem(key)).toBe(record(updated));
+      expect(cloud.size).toBe(0);
+      expect(store.deviceIssue).toBe("changed");
+      expect(store.openSaved().data).toEqual(updated);
+    });
+  });
+
   it("доступ к самой localStorage может быть запрещён при доступном Telegram", async () => {
     const cloud = new Map(), app = telegram(cloud);
     const writer = createStationStorage(app, device());

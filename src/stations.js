@@ -59,7 +59,7 @@ export function exportCalculations(state) {
   if (state.venueArchives.length) {
     backup.venues = {
       active: { id: state.venueId, name: state.profile.venue || "Заведение" },
-      others: state.venueArchives.map(({ id, name, data }) => ({ id, name, data: calculationData(data) })),
+      others: state.venueArchives.map(({ id, name, data }) => ({ id, name, data: calculationData({ ...DEFAULTS, ...data }) })),
     };
   }
   return backup;

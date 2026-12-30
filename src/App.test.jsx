@@ -2555,6 +2555,51 @@ describe("профиль", () => {
 /* ═══════════════════ 9. Сохранение между запусками ═══════════════════ */
 
 describe("сохранение", () => {
+  it("оставляет уцелевшие строки на проверке до согласия и сохраняет последний замер", async () => {
+    const recipe = { id: "m", name: "Сад", price: "900", parts: [{ key: "Лайм", label: "Лайм", grams: "15" }] };
+    seed({ arrivals: [null, { id: "a", name: "Лайм", grams: "100", price: "800" }],
+      inv: { Лайм: { end: "45" } }, menuRecipes: [null, recipe] });
+    const raw = localStorage.getItem(KEY);
+    await boot();
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    expect(screen.getByText(/Пропущено/)).toHaveTextContent(/Приход 1.*Рецепты 1/);
+    click("Меню чаш · 1");
+    click("Открыть чашу Сад");
+    click("2 Остатки");
+    fireEvent.change(screen.getByLabelText("Лайм: осталось"), { target: { value: "35,75" } });
+    window.confirm.mockReturnValueOnce(false);
+    await act(async () => click("Сохранить проверенные данные"));
+    expect(localStorage.getItem(KEY)).toBe(raw);
+    await act(async () => click("Сохранить проверенные данные"));
+    expect(JSON.parse(localStorage.getItem(KEY))).toMatchObject({ inv: { Лайм: { end: "35,75" } }, menuRecipes: [recipe] });
+    expect(screen.queryByText("Сверьте восстановленные данные")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("после нехватки места предлагает открыть сохранённую версию без замены чужой правки", async () => {
+    seed({ inv: { Лайм: { start: "90", end: "45" } } });
+    await boot();
+    const click = name => fireEvent.click(screen.getByRole("button", { name }));
+    click("2 Остатки");
+    const field = () => screen.getByLabelText("Лайм: осталось");
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    fireEvent.change(field(), { target: { value: "32" } });
+    expect(screen.getByText("Не хватает места")).toBeVisible();
+    blocked.mockRestore();
+    seed({ inv: { Лайм: { start: "90", end: "20" } } });
+    fireEvent(window, new Event("pageshow"));
+    expect(screen.getByText("На устройстве другая версия")).toBeVisible();
+    window.confirm.mockReturnValueOnce(false);
+    await act(async () => click("Открыть сохранённую версию"));
+    expect(field()).toHaveValue("32");
+    await act(async () => click("Открыть сохранённую версию"));
+    click("2 Остатки");
+    expect(field()).toHaveValue("20");
+    expect(JSON.parse(localStorage.getItem(KEY)).inv.Лайм.end).toBe("20");
+  });
+
   it("сохраняет последний замер при возврате после сбоя и восстанавливает его после закрытия периода", async () => {
     seed({arrivals:[{ id:"a", name:"Лайм", grams:"100", price:"800" }], inv:{Лайм:{end:"40"}}});
     await boot();

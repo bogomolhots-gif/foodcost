@@ -1,3 +1,5 @@
+import { inspectStation } from "./station-recovery.js";
+
 export const LEGACY_KEY = "foodcost:station:v3";
 
 const MANIFEST_KEY = "foodcost_station_v4";
@@ -84,6 +86,8 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
   let deviceSaved = false;
   let previousValue = null;
   let deviceBlocked = false;
+  let deviceIssue = null;
+  let recovery = null;
   const conflict = () => deviceSaved ? "conflict" : "unsaved-conflict";
   let status = "device";
   let queue = Promise.resolve();
@@ -97,12 +101,13 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     return result;
   }
 
-  const owned = data => !signed || data?.profile?.tgId == null || String(data.profile.tgId) === String(userId);
+  const owned = data => signed ? data?.profile == null || String(data.profile.tgId) === String(userId)
+    : data?.profile?.tgId == null;
 
   const readDevice = (key) => {
     try {
       const raw = device()?.getItem(key) ?? null;
-      if (key === deviceKey && (!deviceBlocked || !draft?.data)) {
+      if (key === deviceKey && !recovery && (!deviceBlocked || !draft?.data)) {
         previousValue = raw;
         deviceBlocked = false;
       }
@@ -113,18 +118,32 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     }
   };
 
-  const persist = (record) => {
+  const persist = (record, confirmed = false) => {
     try {
-      if (!isCurrent() || !owned(record.data)) return false;
+      if (!isCurrent() || !owned(record.data) || (recovery && !confirmed)) return false;
       const target = device();
-      // Never replay over a newer draft saved in another window while writes were blocked.
-      if (!target || (deviceBlocked && (target.getItem(deviceKey) ?? null) !== previousValue)) return false;
+      // Another tab can change this key even when our last write succeeded.
+      if (!target || (target.getItem(deviceKey) ?? null) !== previousValue) {
+        deviceIssue = "changed";
+        deviceBlocked = true;
+        return false;
+      }
       const raw = JSON.stringify(signed ? record : record.data);
-      target.setItem(deviceKey, raw);
+      if (previousValue !== raw) {
+        target.setItem(deviceKey, raw);
+        const written = target.getItem(deviceKey) ?? null;
+        if (written !== raw) {
+          deviceIssue = written === previousValue ? "denied" : "changed";
+          deviceBlocked = true;
+          return false;
+        }
+      }
       previousValue = raw;
       deviceBlocked = false;
+      deviceIssue = null;
       return true;
-    } catch {
+    } catch (error) {
+      deviceIssue = error?.name === "QuotaExceededError" ? "quota" : "denied";
       deviceBlocked = true;
       return false;
     }
@@ -162,8 +181,14 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
   function accept(record, nextStatus) {
     if (!isCurrent()) return { data: null, status: "unavailable", superseded: true };
     draft = record;
+    if (recovery) {
+      deviceSaved = false;
+      recovery.fromCloud = nextStatus === "cloud" && !!record?.data;
+      status = recovery.skipped ? "review" : "protected";
+      return { data: record?.data ?? null, status };
+    }
     deviceSaved = !!record && persist(record);
-    status = nextStatus === "conflict" ? conflict() : nextStatus;
+    status = deviceIssue === "changed" ? "failed" : nextStatus === "conflict" ? conflict() : nextStatus;
     return { data: record?.data ?? null, status };
   }
 
@@ -172,6 +197,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     // snapshot when the first reply arrives. Edits also retire older reads.
     if (!isCurrent() || !shouldApply()) return { data: null, status: "unavailable", superseded: true };
     const atStart = ++readGeneration;
+    if (recovery && !useCloud) return { data: draft?.data ?? null, status };
     // A failed attempt to open Telegram's copy must not turn a later read
     // into an implicit rollback of the user's only in-memory edit.
     if (!useCloud && draft?.data && !deviceSaved && (status === "failed" || status === "unsaved-conflict")) {
@@ -179,11 +205,27 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     }
     const stored = readDevice(deviceKey);
     const localStatus = stored === undefined ? "local-unavailable" : "device";
-    if (!signed) return { data: stored ?? null, status: localStatus };
+    const raw = signed ? stored?.data : stored;
+    const empty = signed && raw === null && stored.known === true && stored.dirty === false;
+    const checked = owned(raw) && inspectStation(raw);
+    if (!recovery && stored !== undefined && previousValue !== null && !empty) {
+      if (!checked) recovery = { foreign: !owned(raw) };
+      else if (checked.skipped || (signed && typeof stored.dirty !== "boolean")) {
+        // A preview never inherits commit metadata from a damaged record.
+        recovery = { skipped: checked.skipped ?? { metadata: 1 } };
+        if (!useCloud) return accept({ data: checked.data, dirty: signed, base: null, known: false });
+      }
+    }
+    if (!signed) return recovery ? accept(null) : { data: stored ?? null, status: localStatus };
 
     const legacy = readDevice(LEGACY_KEY);
-    const local = stored?.data && owned(stored.data) ? stored : String(legacy?.profile?.tgId) === String(userId)
-      ? { data: legacy, dirty: true, base: null, known: false } : null;
+    const old = String(legacy?.profile?.tgId) === String(userId) && inspectStation(legacy);
+    if (!useCloud && !recovery && !checked && old?.skipped) {
+      recovery = { skipped: old.skipped };
+      return accept({ data: old.data, dirty: true, base: null, known: false });
+    }
+    const local = checked && !checked.skipped ? stored : old && !old.skipped
+      ? { data: old.data, dirty: true, base: null, known: false } : null;
 
     if (!cloud) return accept(local, local ? "device" : localStatus);
     const cached = () => accept(local, local ? (local.dirty ? pendingStatus(local.data) : "cached") : "unavailable");
@@ -206,6 +248,10 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
         data = await readSnapshot(ref);
       }
       if (stale()) return superseded();
+      if (data) {
+        const remote = inspectStation(data);
+        if (!remote || remote.skipped) throw new Error("Incomplete station data");
+      }
       // A confirmed restore can arrive after the remote copy disappeared.
       // Keep the device draft until Telegram returns an actual snapshot.
       if (useCloud && (!data || !owned(data))) return { data: null, status: "unavailable" };
@@ -244,6 +290,7 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     // Keep it pending for a later launch that has the bridge available.
     draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: signed,
       pendingCommit: draft?.pendingCommit, lastWrite: draft?.lastWrite };
+    if (recovery) return status;
     deviceSaved = persist(draft);
     status = deviceSaved ? (cloud ? "pending" : "device") : "failed";
     return status;
@@ -255,6 +302,38 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     deviceSaved = true;
     if (status === "unsaved-conflict") return (status = "conflict");
     return (status = cloud ? pendingStatus(draft.data) : "device");
+  }
+
+  function confirmRecovery() {
+    if (!recovery?.skipped || !isCurrent() || !draft?.data?.profile?.consent ||
+        (signed && String(draft.data.profile.tgId) !== String(userId))) return status;
+    readGeneration++;
+    if (!persist(draft, true)) return (status = "review-failed");
+    deviceSaved = true;
+    recovery = null;
+    return (status = cloud && draft.dirty ? pendingStatus(draft.data) : "device");
+  }
+
+  // Only an explicit user choice may replace this tab's in-memory edit.
+  function openSaved() {
+    if (!isCurrent()) return null;
+    try {
+      const raw = device().getItem(deviceKey);
+      const record = signed ? parse(raw) : { data: parse(raw) };
+      const profile = record?.data?.profile;
+      if (!profile?.consent || !owned(record.data) || (signed && typeof record.dirty !== "boolean")) return null;
+      const checked = inspectStation(record.data);
+      if (!checked || checked.skipped) return null;
+      readGeneration++;
+      previousValue = raw;
+      draft = record;
+      deviceSaved = true;
+      deviceBlocked = false;
+      deviceIssue = null;
+      recovery = null;
+      status = cloud ? (draft.dirty ? pendingStatus(draft.data) : "cached") : "device";
+      return { data: draft.data, status };
+    } catch { return null; }
   }
 
   function remove(keys) {
@@ -283,8 +362,9 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
   }
 
   async function syncCurrent() {
+    if (recovery) return status;
     if (status === "failed") retryDevice();
-    if (!cloud || !draft?.dirty) return status;
+    if (deviceIssue === "changed" || !cloud || !draft?.dirty) return status;
     let record = draft;
     let staged = [];
     let pendingCommit;
@@ -323,6 +403,10 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
       pendingCommit = { ref, previous: before };
       draft = { ...draft, pendingCommit };
       deviceSaved = persist(draft);
+      if (deviceIssue === "changed") {
+        remove(staged);
+        return (status = "failed");
+      }
       await set(MANIFEST_KEY, JSON.stringify(ref));
       return verifyCommit(pendingCommit, record, await manifest());
     } catch {
@@ -348,5 +432,11 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     if (cloud?.removeItems) remove([LEGACY_KEY]);
   }
 
-  return { canSync: !!cloud, load, saveLocal, retryDevice, sync, clearLegacy };
+  return {
+    get canSync() { return !!cloud && !recovery && deviceIssue !== "changed"; },
+    get canReadCloud() { return !!cloud; },
+    get recovery() { return recovery; },
+    get deviceIssue() { return deviceIssue; },
+    load, saveLocal, retryDevice, sync, clearLegacy, confirmRecovery, openSaved,
+  };
 }

@@ -6,6 +6,7 @@ import { AromaFinder, CatalogButton } from "./StationCatalog.jsx";
 import StationBowl, { BowlGlyph } from "./StationBowl.jsx";
 import { canOpenStation } from "./food-start.js";
 import { createStationStorage } from "./storage.js";
+import StorageReview from "./StorageReview.jsx";
 import { appendVenueCalculations, exportCalculations, lastClosure, PERIOD_FIELDS, rememberInvoiceFiles, previousInvoiceMatch, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
 import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceBasis, invoiceUnit, invoiceUsesPacks, previewInvoice, readSpreadsheet } from "./invoice.js";
@@ -1461,7 +1462,12 @@ function FoodCostStation({ tg, current }) {
   const [d, setStation] = useState(DEFAULTS);
   const [tab, setTab] = useState("cost");
   const [ready, setReady] = useState(false);
-  const [storageStatus, setStorageStatus] = useState("device");
+  const [{ status: storageStatus }, setStorage] = useState({ status: "device", issue: null });
+  const setStorageStatus = status => {
+    const issue = store.deviceIssue;
+    setStorage(previous => previous.status === status && previous.issue === issue ? previous : { status, issue });
+  };
+  const [recoveryMessage, setRecoveryMessage] = useState("");
   const [backupMessage, setBackupMessage] = useState("");
   const [backupPreview, setBackupPreview] = useState(null);
   const [copyReceipt, setCopyReceipt] = useState(null);
@@ -2478,7 +2484,8 @@ function FoodCostStation({ tg, current }) {
     const request = {};
     if (useCloud) {
       const reports = d.queue?.length ? " Очередь отчётов тоже заменится." : "";
-      const question = "Заменить расчёты на устройстве копией Telegram? Свою копию можно скачать." + reports;
+      const question = (store.recovery ? "Открыть копию Telegram вместо текущих правок? Запись на устройстве не изменится."
+        : "Заменить расчёты на устройстве копией Telegram? Свою копию можно скачать.") + reports;
       if (!(await confirmDiscard(question, venueWarning, request))) return;
     }
     // A receipt draft can change while Telegram is reading the snapshot.
@@ -2486,6 +2493,11 @@ function FoodCostStation({ tg, current }) {
     const loaded = await store.load({ useCloud,
       shouldApply: () => !useCloud || (isActive() && discardRequest.current === request) });
     if (loaded.superseded) return;
+    if (loaded.status === "unavailable" && store.recovery) {
+      setRecoveryMessage("Целой копии в Telegram нет или она недоступна. Текущие данные оставили.");
+      return;
+    }
+    setRecoveryMessage("");
     if (loaded.status !== "unavailable") {
       const next = { ...DEFAULTS, ...loaded.data };
       if (useCloud || next.venueId !== d.venueId) clearVenueView();
@@ -2513,6 +2525,30 @@ function FoodCostStation({ tg, current }) {
     }
     setStorageStatus("saving");
     setStorageStatus(await store.sync());
+  };
+
+  const openSaved = async () => {
+    if (!(await confirmDiscard("Открыть сохранённую версию? Правки в этом окне пропадут.", venueWarning))) return;
+    const saved = store.openSaved();
+    if (!saved) {
+      setRecoveryMessage("Не удалось проверить сохранённую версию. Правки остались в этом окне.");
+      return;
+    }
+    const next = { ...DEFAULTS, ...saved.data };
+    clearVenueView();
+    savedState.current = next;
+    setD(next);
+    setStorageStatus(saved.status);
+    setRecoveryMessage("");
+    go("cost");
+  };
+
+  const confirmRecovery = async () => {
+    if (!(await confirmDiscard("Заменить повреждённую запись на устройстве? Сохранится только проверенная версия.", ""))) return;
+    const result = store.confirmRecovery();
+    setStorageStatus(result);
+    setRecoveryMessage(result === "review-failed" && !["quota", "changed"].includes(store.deviceIssue)
+      ? "Сохранить не удалось. Скачайте копию расчётов." : "");
   };
 
   const exportBackup = () => {
@@ -2609,10 +2645,17 @@ function FoodCostStation({ tg, current }) {
       : "Есть две версии расчётов. Ваши правки сохранены на этом устройстве.",
     "unsaved-conflict": "В Telegram другая версия. Последние правки пока только в этом окне.",
     "local-unavailable": "Не удалось прочитать расчёты на устройстве. Проверьте доступ к хранилищу.",
+    review: "Открыты уцелевшие строки. Сверьте данные перед сохранением.",
+    "review-failed": "Проверенные данные пока только в этом окне.",
+    protected: "Запись на устройстве не изменена. Правки пока только в этом окне.",
     unavailable: "Не удалось открыть копию из Telegram. Попробуйте снова.",
     failed: "Не удалось сохранить последние правки.",
   }[storageStatus];
-  const storageNotice = ["pending", "too-large", "cached", "conflict", "unsaved-conflict", "local-unavailable", "unavailable", "failed"].includes(storageStatus) && (
+  const reviewing = !!store.recovery || (storageStatus === "failed" && ["quota", "changed"].includes(store.deviceIssue));
+  const storageNotice = reviewing ? <StorageReview store={store} status={storageStatus} hasProfile={!!d.profile?.consent}
+    onDownload={exportBackup} onRetry={retryStorage} onOpen={openSaved} onConfirm={confirmRecovery}
+    onCloud={() => reloadStation(true)} message={recoveryMessage} />
+    : ["pending", "too-large", "cached", "conflict", "unsaved-conflict", "local-unavailable", "unavailable", "failed"].includes(storageStatus) && (
     <div className="storage-notice" role="status">
       <span>{storageLabel}</span>
       {storageStatus === "conflict" || storageStatus === "unsaved-conflict" ? <div className="storage-actions">
@@ -2713,6 +2756,7 @@ function FoodCostStation({ tg, current }) {
       <main className="page" onBlur={commitCostEdit} onKeyDown={event => {
         if (event.key === "Enter") commitCostEdit();
       }}>
+        {reviewing && storageNotice}
         {recovery && <Section label="Черновик рецепта">
           <div className="row" role="status"><span className="lb">
             <b>{recovery === editDraft ? "Чаша не сохранена" : "Новая чаша не сохранена"}</b>
@@ -2769,7 +2813,7 @@ function FoodCostStation({ tg, current }) {
           </>}
         </div>
 
-        {storageNotice}
+        {!reviewing && storageNotice}
 
         {!d.seenDemo && (
           <div className="banner">
@@ -3771,6 +3815,16 @@ const CSS = `
 .storage-notice button, .storage-actions a { min-height:44px; border:0; padding:0; background:transparent; color:var(--blue);
   font:inherit; font-weight:600; text-align:left; cursor:pointer; }
 .storage-actions a { display:inline-flex; align-items:center; text-decoration:none; }
+.storage-notice.storage-review { display:grid; grid-template-columns:minmax(0,1fr); gap:0; background:var(--group);
+  border-radius:17px; box-shadow:var(--shadow); padding:16px 16px 4px; }
+.storage-review h2 { font-size:18px; line-height:1.2; margin:0; color:var(--label); }
+.storage-review p { margin:6px 0 0; }
+.storage-review .storage-skipped { color:var(--mid-text); font-weight:550; }
+.storage-review button { text-align:center; font-size:15px; }
+.storage-review button + button { border-top:1px solid var(--sep); }
+.storage-review .storage-download { color:#fff; background:var(--action-blue); margin-top:14px; padding:8px;
+  border-radius:12px; font-weight:600; }
+.storage-review .storage-download + button { border-top:0; }
 .invoice-name { min-width:0; overflow-wrap:anywhere; }
 #food-invoice-preview .lb.two b { white-space:normal; }
 #food-invoice-preview .mini { min-height:44px; margin:0; }
