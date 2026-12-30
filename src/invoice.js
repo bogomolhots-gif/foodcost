@@ -26,10 +26,10 @@ export function decodeInvoiceCsv(buffer) {
   catch { return new TextDecoder("windows-1251").decode(bytes); }
 }
 
-export async function readSpreadsheet(buffer, name) {
+export async function readSpreadsheet(buffer, name, options) {
   const csv = /\.csv$/i.test(name) ? decodeInvoiceCsv(buffer) : null;
   if (csv !== null) {
-    const table = readSimpleCsv(csv);
+    const table = readSimpleCsv(csv, options);
     if (table) return table;
   }
   const XLSX = await import("xlsx");

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { read, utils, write } from "xlsx";
-import { decodeInvoiceCsv, readSpreadsheet } from "./invoice.js";
+import { decodeInvoiceCsv, previewInvoice, readSpreadsheet } from "./invoice.js";
+import { previewMenuSales } from "./stock-review.js";
 
 vi.mock("xlsx", async original => {
   const xlsx = await original();
@@ -63,4 +64,45 @@ it.each(["xls", "xlsx"])("сохраняет типы чисел, ведущие
   const buffer = write(book, { type: "array", bookType });
   expect(await readSpreadsheet(buffer, "Склад." + bookType)).toEqual(grid);
   expect(read).toHaveBeenCalledWith(buffer, expect.objectContaining({ type: "array" }));
+});
+
+const encode = (rows, bookType) => {
+  if (bookType === "csv") return bytes("\uFEFF" + rows.map(row => row.join(";")).join("\r\n"));
+  const book = utils.book_new();
+  utils.book_append_sheet(book, utils.aoa_to_sheet(rows), "Таблица");
+  return write(book, { type: "array", bookType });
+};
+
+it.each(["csv", "xls", "xlsx"])("импортирует 4096 продаж с заголовком и отклоняет весь файл при 4097, .%s", async type => {
+  const menu = [{ name: "Чаша", id: "m1" }];
+  const rows = [["Рецепт", "Продано"], ...Array.from({ length: 4095 }, () => ["Чаша", 1]), ["Чаша", 3]];
+  const load = () => readSpreadsheet(encode(rows, type), "касса." + type, { menuSales: true });
+  const accepted = await load();
+  expect(accepted).toHaveLength(4097);
+  expect(previewMenuSales(menu, accepted)).toMatchObject({ rowCount: 4096, total: 4098, sales: { m1: "4098" } });
+  rows.push(["Чаша", 7]);
+  const rejected = await load();
+  expect(rejected).toHaveLength(4098);
+  expect(previewMenuSales(menu, rejected)).toEqual({ error: expect.stringContaining("4096") });
+  if (type === "csv") expect(read).not.toHaveBeenCalled();
+});
+
+it("режим продаж не меняет обычный порог чтения и передаёт нестандартный CSV целиком", async () => {
+  const data = bytes("Аромат;Вес\n" + "Лайм;10\n".repeat(4096));
+  expect(await readSpreadsheet(data, "остатки.csv")).toHaveLength(4097);
+  expect(read).toHaveBeenCalledTimes(1);
+  const text = 'Рецепт;Продано\n"Лайм";1\nМята;2;3';
+  await readSpreadsheet(bytes(text), "касса.csv", { menuSales: true });
+  expect(read).toHaveBeenLastCalledWith(text, expect.objectContaining({ type: "string", raw: true }));
+});
+
+it.each(["csv", "xls", "xlsx"])("сохраняет лимит накладной в 1000 позиций, .%s", async type => {
+  const rows = [["Аромат", "Вес", "Сумма"], ...Array.from({ length: 1000 }, (_, i) => ["Мята " + i, 50, 400])];
+  const load = async () => {
+    const grid = await readSpreadsheet(encode(rows, type), "приход." + type);
+    return previewInvoice({ grid, headerRow: 0, colName: "0", colQty: "1", colSum: "2", unit: "g", priceMode: "total" }, () => "id");
+  };
+  expect((await load()).items).toHaveLength(1000);
+  rows.push(["Лайм", 50, 400]);
+  expect(await load()).toEqual({ error: expect.stringContaining("до 1000 позиций") });
 });
