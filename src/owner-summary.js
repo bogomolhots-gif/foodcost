@@ -30,3 +30,27 @@ export function ownerSummary(station, shelf, cost, menu) {
       ' вверх, ' + changes.filter(row => row.difference < 0).length + ' вниз',
   ].filter(Boolean).join('\n');
 }
+
+// A checklist for a shift, intentionally made from counts and weights.
+// This export choice does not restrict access to the rest of the station.
+export function shiftSummary(station, shelf, menu) {
+  const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+  const number = value => format.format(value);
+  const measured = shelf.rows.filter(row => row.counted && !row.invalidCount);
+  const pending = shelf.rows.filter(row => row.needsMeasurement || row.invalidCount).length;
+  const remaining = measured.reduce((total, row) => total + row.endG, 0);
+  const empty = measured.filter(row => row.endG === 0 && row.used > 0).length;
+  const soon = measured.filter(row => row.endG > 0 && row.perDay > 0 && row.daysLeft <= 1).length;
+  const variance = reconcileMenu(menu, station.menuSales, station.factHookahs, shelf, station.arrivals);
+  return [
+    'FOOD COST · передача смены',
+    !shelf.invalidDays && 'Период · ' + number(n(station.days)) + ' дн.',
+    'С замером · ' + measured.length + ' из ' + shelf.rows.length + ' поз.',
+    pending > 0 && 'Проверить остатки · ' + pending + ' поз.',
+    measured.length > 0 && 'В наличии по замерам · ' + number(remaining) + ' г',
+    empty > 0 && 'Закончились · ' + empty + ' поз.',
+    !shelf.invalidDays && soon > 0 && 'По темпу расхода осталось до суток · ' + soon + ' поз.',
+    !variance.error && !variance.pending.length && 'Сверх рецептов · ' + number(variance.overG) + ' г',
+    !measured.length && 'Нужен пересчёт полки.',
+  ].filter(Boolean).join('\n');
+}

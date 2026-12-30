@@ -6,7 +6,7 @@
 .stock-review button:disabled { opacity:.55; cursor:default; }
 .stock-review .sr-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
 .stock-review .sr-options button, .stock-review .sr-primary { padding:9px 5px; background:var(--fill); border-radius:11px; text-align:center; }
-.stock-review .sr-options button[aria-expanded=true], .stock-review button.sr-primary { background:var(--action-blue); color:white; }
+.stock-review .sr-options button:is([aria-expanded=true], [aria-pressed=true]), .stock-review button.sr-primary { background:var(--action-blue); color:white; }
 .stock-review button.sr-primary { width:100%; margin-top:10px; }
 .stock-review p, .stock-review small { display:block; color:var(--sec); font-size:14px; line-height:1.4; font-weight:400; }
 .stock-review p { margin:12px 0 6px; }

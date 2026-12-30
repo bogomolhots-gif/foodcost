@@ -26,7 +26,7 @@ import { foodPilotLaunch, useCalculationActivity, useFirstCost, useReportInteres
 import SalesPlan from "./SalesPlan.jsx";
 import StockReview from "./StockReview.jsx";
 import PhotoInvoice from "./PhotoInvoice.jsx";
-import { ownerSummary } from "./owner-summary.js";
+import StationDigest from "./StationDigest.jsx";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -2323,9 +2323,6 @@ function FoodCostStation({ tg, current }) {
     ].filter((x) => x !== ``).join("\n");
   }, [tab, d, shelf, coverage, c, prev, costChanges, monthRemaining, needsCostFix]);
 
-  const ownerText = useMemo(() => tab === "rep" && !needsReportFix ? ownerSummary(d, shelf, c, menu) : "",
-    [tab, needsReportFix, d, shelf, c, menu]);
-
   const csv = useMemo(() => {
     if (tab !== "rep") return "";
     const head = "Аромат;Бренд;Приход г;Приход ₽;Было г;Осталось г;Ушло г;Цена грамма ₽;Сумма ₽;Хватит дней";
@@ -3447,13 +3444,8 @@ function FoodCostStation({ tg, current }) {
             </Section>}
             {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
 
-            {ownerText && <Section title="Выгрузка без личных данных">
-              <details className="formulas-pane">
-                <summary className="row block">Сводка владельцу</summary>
-                <div className="row block" style={{ whiteSpace: "pre-line", fontSize: 15 }}>{ownerText}</div>
-                <a className="row tap" download="foodcost-сводка.txt"
-                  href={"data:text/plain;charset=utf-8," + encodeURIComponent(ownerText)}>Скачать сводку TXT</a>
-              </details>
+            {!needsReportFix && <Section title="Выгрузка без личных данных">
+              <StationDigest key={d.venueId} station={d} shelf={shelf} cost={c} menu={menu} />
             </Section>}
 
             <Section id={guideTargets.report.id} title="Текст для управляющего">
