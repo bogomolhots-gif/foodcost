@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { stockNotices } from './scripts/stock-notices.mjs'
 import { defineConfig, loadEnv } from 'vite'
 import { foodApiOrigin } from './src/food-origin.js'
+import { PRODUCTION_ORIGIN, RESERVE_ORIGIN } from './src/tbf-route.js'
 import react from '@vitejs/plugin-react'
 
 // The local OCR worker loads <language>.traineddata.gz by name. Keep the
@@ -34,7 +35,11 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), ocrAssets, {
       name: 'food-api-preconnect',
       transformIndexHtml() {
-        return [{ tag: 'link', attrs: { rel: 'preconnect', href: apiOrigin, crossorigin: 'anonymous' }, injectTo: 'head-prepend' }]
+        const hosts = mode === 'production' && apiOrigin === PRODUCTION_ORIGIN
+          ? [apiOrigin, RESERVE_ORIGIN] : [apiOrigin]
+        return hosts.map(href => ({
+          tag: 'link', attrs: { rel: 'preconnect', href, crossorigin: 'anonymous' }, injectTo: 'head-prepend',
+        }))
       },
     }],
     base: '/foodcost/',
