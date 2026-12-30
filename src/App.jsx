@@ -13,6 +13,7 @@ import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
 import { readRecipeLink } from "./recipe-link.js";
+import VenueHelp from "./VenueHelp.jsx";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
@@ -1148,6 +1149,7 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest, 
       </Section>
     </div>}
     <ReportInterest {...reportInterest} />
+    <VenueHelp />
   </ModalSheet>;
 }
 
