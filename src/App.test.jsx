@@ -203,6 +203,81 @@ describe("навигация", () => {
 /* ═══════════════════ 2. Импорт накладной Excel ═══════════════════ */
 
 describe("импорт накладной .xlsx", () => {
+  describe("сверка позиций до прихода", () => {
+    const start = async rows => {
+      seed();
+      const { container } = await boot();
+      fireEvent.click(screen.getByText("1 Приход"));
+      const text = rows.join("\n");
+      const file = new File([text], "полка.csv", { type: "text/csv" });
+      file.arrayBuffer = async () => new TextEncoder().encode(text).buffer;
+      upload(container, ".xlsx,.xls,.csv", file);
+      await screen.findByText("Что в каких колонках");
+      fireEvent.click(screen.getByText("Показать, что получилось"));
+      return screen.findByRole("region", { name: `Нашлось позиций: ${rows.length - 1}` });
+    };
+
+    it("показывает бренд даже на коротком списке без лишних элементов управления", async () => {
+      const card = await start(["Товар;Бренд;Вес, г;Сумма", "Мята;Север;50;450", "Мята;Юг;125;1510"]);
+      expect(within(card).getByText("Север").closest(".row")).toHaveTextContent("50 г · 450 ₽");
+      expect(within(card).getByText("Юг").closest(".row")).toHaveTextContent("125 г · 1 510 ₽");
+      expect(within(card).queryByLabelText("Найти в накладной")).toBeNull();
+      expect(within(card).queryByRole("combobox")).toBeNull();
+    });
+
+    it("даёт просмотреть все страницы, сохраняет все позиции в исходном порядке при активном поиске", async () => {
+      const card = await start(["Товар;Бренд;Вес, г;Цена за 50 г", "Мята;Север;50;450,25",
+        ...Array.from({ length: 81 }, (_, i) => `Аромат ${i + 2};Восток;50;500`), "Мята;Южный берег;125;610,25"]);
+      const view = within(card);
+      const page = view.getByRole("combobox", { name: "Показать позиции" });
+      const search = value => fireEvent.change(view.getByLabelText("Найти в накладной"), { target: { value } });
+      const rows = () => card.querySelectorAll(".lb.two");
+      expect(rows()).toHaveLength(40);
+      expect(page.options).toHaveLength(3);
+      fireEvent.click(view.getByText("Дальше · позиции 41–80"));
+      expect(page).toHaveFocus();
+      expect(rows()[0]).toHaveTextContent("Аромат 41");
+      expect(rows()).toHaveLength(40);
+      fireEvent.change(page, { target: { value: "2" } });
+      expect(rows()).toHaveLength(3);
+      expect(rows()[2]).toHaveTextContent("Южный берег");
+      expect(rows()[2]).toHaveTextContent("125 г · 1 525,63 ₽");
+      search("нет в файле");
+      expect(rows()).toHaveLength(0);
+      expect(card).toHaveTextContent("Нет совпадений");
+      fireEvent.click(view.getByText("Сбросить поиск"));
+      expect(rows()[0]).toHaveTextContent("Север");
+      search("бЕрег  МЯТА");
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0]).toHaveTextContent("Южный берег");
+      expect(card).toHaveTextContent("Поиск только для сверки. К приходу — 83 позиции.");
+      expect(card).toHaveTextContent("42 475,88 ₽");
+      expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toEqual([]);
+      fireEvent.click(view.getByText("Добавить всё в приход"));
+      await waitFor(() => expect(JSON.parse(localStorage.getItem(KEY)).arrivals).toHaveLength(83));
+      const saved = JSON.parse(localStorage.getItem(KEY)).arrivals;
+      expect(saved[0]).toMatchObject({ brand: "Север", price: "450.25" });
+      expect(saved[82]).toMatchObject({ brand: "Южный берег", grams: "125", price: "1525.63" });
+      expect(screen.getByLabelText("Аромат в строке поставки").list.options).toHaveLength(82);
+    });
+
+    it("поиск не скрывает конфликт веса, при смене колонок сбрасывает фильтр и подтверждение", async () => {
+      const card = await start(["Товар;Бренд;Кол-во, шт;Вес пачки, г;Цена;Вес, г",
+        ...Array.from({ length: 40 }, (_, i) => `Аромат ${i + 1};Север;1;50;500;50`), "Слива;Юг;2;125;600;240"]);
+      const view = within(card);
+      fireEvent.click(view.getByText("Дальше · позиция 41"));
+      expect(view.getByText("Слива").closest(".row")).toHaveTextContent("2 × 125 г");
+      fireEvent.change(view.getByLabelText("Найти в накладной"), { target: { value: "Север" } });
+      expect(view.getByRole("status")).toHaveTextContent("Слива");
+      expect(view.getByRole("button", { name: "Добавить всё в приход" })).toBeDisabled();
+      fireEvent.click(view.getByRole("checkbox", { name: "Использовать рассчитанный вес" }));
+      fireEvent.click(view.getByText("Изменить колонки"));
+      fireEvent.click(screen.getByText("Показать, что получилось"));
+      expect(screen.getByLabelText("Найти в накладной")).toHaveValue("");
+      expect(screen.getByRole("button", { name: "Добавить всё в приход" })).toBeDisabled();
+    });
+  });
+
   it("цена за указанную порцию сохраняет выбор при возврате из предпросмотра", async () => {
     seed();
     const { container } = await boot();

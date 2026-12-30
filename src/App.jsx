@@ -47,6 +47,7 @@ const APP_VERSION = "44 · 26 декабря 2026";
 const STOCK_PAGE_SIZE = 50;
 const SUMMARY_PAGE_SIZE = 20;
 const RECEIPT_PAGE_SIZE = 60;
+const INVOICE_PAGE_SIZE = 40;
 const MAX_IMPORT_BYTES = 15_000_000;
 const exampleCost = computeCost(DEFAULTS, computeShelf(DEFAULTS));
 const costComponents = ["tobacco", "coal", "bowls", "supplies"];
@@ -90,6 +91,7 @@ function reportAmount(grams, rubles, part) {
 const dose = value => f(r2(value) || 0, Number.isInteger(r2(value) * 10) ? 1 : 2);
 const plurality = new Intl.PluralRules("ru-RU");
 const aromas = count => count + " " + ({ one: "аромат", few: "аромата" }[plurality.select(count)] || "ароматов");
+const positions = count => count + " " + ({ one: "позиция", few: "позиции" }[plurality.select(count)] || "позиций");
 const bowlCount = count => weight(count) + " " + ({one:"чашу", many:"чаш"}[plurality.select(r2(count))] || "чаши");
 const portion = (part, total) => !total || !part ? "0%" : part < total / 100 ? "<1%" : f(part / total * 100) + "%";
 const rubleChange = value => `${value > 0 ? "+" : value < 0 ? "−" : ""}${f(Math.abs(value), 2)} ₽`;
@@ -442,11 +444,11 @@ function invoicePriceOptions(header) {
   return [[mode, `За ${quantity.toLocaleString("ru-RU", { maximumSignificantDigits: 15 })} ${mode === "mass" ? "г" : "шт."}`]];
 }
 
-const Pick = ({ label, hint, value, onChange, options, disabled }) => (
+const Pick = ({ label, hint, value, onChange, options, disabled, inputRef }) => (
   <label className="row">
     <span className="lb">{label}{hint && <small>{hint}</small>}</span>
     <span className="val sel">
-      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
+      <select ref={inputRef} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
         {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
       </select>
     </span>
@@ -464,6 +466,65 @@ const Tap = ({ children, onClick, tone, disabled }) => (
   <button type="button" className={"row tap " + (tone || "")} onClick={onClick} disabled={disabled}>
     <span>{children}</span></button>
 );
+
+// Keep the full set of suggestions without rebuilding it on every keystroke.
+const FlavorSuggestions = React.memo(function FlavorSuggestions({ rows }) {
+  return <datalist id="flavor-list">
+    {[...new Set(rows.map(r => r.name))].map(name => <option key={name} value={name} />)}
+  </datalist>;
+});
+
+// Paging and filtering only affect the preview. Commit and duplicate checks
+// always use the full, ordered list and the original weight warnings.
+const InvoiceItems = React.memo(function InvoiceItems({ items, showPacks }) {
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+  const selector = useRef(null);
+  const labels = useMemo(() => items.length > INVOICE_PAGE_SIZE
+    ? items.map(item => receiptSearchText(`${item.name} ${item.brand}`)) : null, [items]);
+  const filter = receiptSearchText(query.trim());
+  const matches = useMemo(() => {
+    if (!filter || !labels) return items;
+    const terms = filter.split(/\s+/);
+    return items.filter((_, i) => terms.every(term => labels[i].includes(term)));
+  }, [items, labels, filter]);
+  const start = page * INVOICE_PAGE_SIZE;
+  const pages = Math.ceil(matches.length / INVOICE_PAGE_SIZE);
+  const range = i => {
+    const first = i * INVOICE_PAGE_SIZE + 1;
+    const last = Math.min(matches.length, (i + 1) * INVOICE_PAGE_SIZE);
+    return first === last ? String(first) : `${first}–${last}`;
+  };
+  const next = matches.length === start + INVOICE_PAGE_SIZE + 1 ? "позиция" : "позиции";
+  const search = text => { setQuery(text); setPage(0); };
+  const advance = () => {
+    setPage((page + 1) % pages);
+    selector.current?.focus({ preventScroll: true });
+    selector.current?.scrollIntoView?.({ block: "center" });
+  };
+  return <>
+    {labels && <Text label="Найти в накладной" value={query} onChange={search} placeholder="Аромат или бренд" />}
+    {filter && <div className="row">
+      <span className="lb" aria-live="polite">{matches.length ? `Найдено ${matches.length} из ${items.length}` : "Нет совпадений"}</span>
+      <button className="mini" type="button" onClick={() => search("")}>Сбросить поиск</button>
+    </div>}
+    {pages > 1 && <Pick label="Показать позиции" inputRef={selector} value={String(page)} onChange={v => setPage(Number(v))}
+      options={Array.from({ length: pages }, (_, i) => [String(i), `${range(i)} из ${matches.length}`])} />}
+    {matches.slice(start, start + INVOICE_PAGE_SIZE).map(x => (
+      <div className="row" key={x.id}>
+        <span className="lb two invoice-name"><b>{x.name}</b>
+          {x.brand && <small>{x.brand}</small>}
+          {showPacks && x.packG && <small>{weight(n(x.grams) / n(x.packG))} × {weight(n(x.packG))} г</small>}
+          <small>{weight(n(x.grams))} г · {weight(n(x.price))} ₽</small></span>
+        <span className="out">{f(n(x.price) / n(x.grams), 2)} ₽/г</span>
+      </div>
+    ))}
+    {pages > 1 && <Tap onClick={advance}>{page + 1 < pages ? `Дальше · ${next} ${range(page + 1)}` : "К началу списка"}</Tap>}
+    {labels && <div className="row"><span className="lb"><small>
+      {filter && "Поиск только для сверки. "}К приходу — {positions(items.length)}.
+    </small></span></div>}
+  </>;
+});
 
 // Show the entered operands. A rounded price per cube times the count
 // can differ from the actual cost by several kopecks.
@@ -2186,10 +2247,9 @@ function FoodCostStation({ tg, current }) {
   const dirtyInvoiceId = changedReceipt ? receiptDraft.invoiceId : null;
   const removeInvoice = async (invoice) => {
     const editing = receiptDraft?.invoiceId === invoice.id;
-    const positions = { one: "позиция", few: "позиции" }[plurality.select(invoice.rows)] || "позиций";
     const name = String(invoice.name ?? "").replace(/\s+/g, " ").trim();
     const label = name && name.length <= 80 ? ` «${name}»` : "";
-    const question = `Убрать накладную${label}?\n${invoice.rows} ${positions} · ${weight(invoice.grams)} г · ${money(invoice.rub)} ₽.`;
+    const question = `Убрать накладную${label}?\n${positions(invoice.rows)} · ${weight(invoice.grams)} г · ${money(invoice.rub)} ₽.`;
     if (!(await confirmDiscard(question, editing ? editWarning : ""))) return;
     setD(p => p === d ? ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
       invoices: (p.invoices || []).filter(item => item.id !== invoice.id) }) : p);
@@ -2746,15 +2806,7 @@ function FoodCostStation({ tg, current }) {
                   {`Пропущено строк: ${imp.skipped}.`}
                   {imp.missingPackWeight > 0 && ` Для ${imp.missingPackWeight} строк укажите вес пачки.`}
                 </div>}
-                {imp.items.slice(0, 40).map((x) => (
-                  <div className="row" key={x.id}>
-                    <span className="lb two"><b>{x.name}</b>
-                      {(imp.mapping.colPack || imp.mapping.unit === "row") && x.packG && <small>{weight(n(x.grams) / n(x.packG))} × {weight(n(x.packG))} г</small>}
-                      <small>{weight(n(x.grams))} г · {weight(n(x.price))} ₽</small></span>
-                    <span className="out">{f(n(x.price) / n(x.grams), 2)} ₽/г</span>
-                  </div>
-                ))}
-                {imp.items.length > 40 && <div className="empty">…и ещё {imp.items.length - 40}</div>}
+                <InvoiceItems items={imp.items} showPacks={!!imp.mapping.colPack || imp.mapping.unit === "row"} />
                 <PurchaseSource value={imp.mapping} onChange={patch =>
                   setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
                 <Tap onClick={() => { setImp(imp.mapping); setGuideTarget({ id: "food-invoice-map" }); }}>Изменить колонки</Tap>
@@ -2822,9 +2874,7 @@ function FoodCostStation({ tg, current }) {
                   list="flavor-list" enterKeyHint="done"
                   onChange={(e) => setEntry({ ...entry, name: e.target.value })}
                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addLine(); } }} />
-                <datalist id="flavor-list">
-                  {[...new Set(shelf.rows.map(r => r.name))].map((name) => <option key={name} value={name} />)}
-                </datalist>
+                <FlavorSuggestions rows={shelf.rows} />
                 <input className="num packs" inputMode="numeric" value={entry.packs} aria-label="Пачек"
                   onChange={(e) => setEntry({ ...entry, packs: e.target.value })} />
                 <button className="plus" onClick={addLine} aria-label="Добавить аромат"
@@ -3588,6 +3638,8 @@ const CSS = `
   font:inherit; font-weight:600; text-align:left; cursor:pointer; }
 .storage-actions a { display:inline-flex; align-items:center; text-decoration:none; }
 .invoice-name { min-width:0; overflow-wrap:anywhere; }
+#food-invoice-preview .lb.two b { white-space:normal; }
+#food-invoice-preview .mini { min-height:44px; margin:0; }
 .invoice-name summary { padding:12px 0; color:var(--blue); cursor:pointer; font-size:15px; }
 .invoice-name details small { display:block; font-size:13px; margin-bottom:6px; }
 .hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
