@@ -9,8 +9,16 @@
 .invoice-table dl { margin: 8px 0; }
 .invoice-table dl div { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-block: 6px; border-top: 1px solid var(--sep); }
 .invoice-table dd { margin: 0; font-weight: 550; text-align: right; }
+.invoice-table > label { position: relative; }
+.invoice-table > label select { appearance: none; -webkit-appearance: none; height: 44px; padding-right: 28px; text-overflow: ellipsis; }
+.invoice-table > label::after { content: '⌄'; position: absolute; right: 12px; bottom: 14px; color: var(--blue); pointer-events: none; }
 #food-invoice-map:has(.invoice-table) label.row { padding-block: 4px; }
-#food-invoice-map:has(.invoice-table) .sel select { min-height: 44px; text-overflow: ellipsis; font-size: 16px; }
-#food-invoice-map:has(.invoice-table) .val.pill { padding-block: 0; }
-#food-invoice-map:has(.invoice-table) .val input { min-height: 44px; }
+#food-invoice-map:has(.invoice-table) label.row:has(.sel) { display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 0; padding-block: 9px 3px; }
+#food-invoice-map:has(.invoice-table) .val.sel { display: grid; grid-template-columns: minmax(0, 1fr) 12px;
+  min-width: 0; width: 100%; max-width: none; }
+#food-invoice-map:has(.invoice-table) .sel select { display: block; width: 100%; height: 44px; text-overflow: ellipsis; font-size: 16px;
+  text-align: left; text-align-last: left; }
+#food-invoice-map:has(.invoice-table) .val.pill, #food-invoice-preview .val.pill { padding-block: 0; }
+#food-invoice-map:has(.invoice-table) .val input, #food-invoice-preview .val input { min-height: 44px; }
 #food-invoice-map:has(.invoice-table) select:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
