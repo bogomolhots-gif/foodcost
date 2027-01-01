@@ -14,6 +14,44 @@ const manual = 'Поставка;;;;\nПозиция;Шкала;Объём;Но�
 const assignments = { colName: '0', colQty: '2', colUnit: '1', unit: 'row', colPortion: '3' };
 
 describe('Табличная накладная', () => {
+  it.each(['Итого, ₽', 'Всего, руб.', 'К оплате', 'Общий итог', 'ИТОГ (руб.)', 'Всего, кг',
+    'Итого, г / руб.', 'Итого по накладной, ₽', 'Сумма к оплате', 'Grand total'])(
+    'сверяет «%s» и не приходует строку при наличии веса и суммы', label => {
+      const source = 'Товар;Вес г;Сумма\nСлива;125;500\n' + label + ';125;';
+      const draft = map(source + '500');
+      const before = JSON.stringify(draft);
+      const result = preview(draft);
+      expect(result.items).toEqual([{ id: '1', name: 'Слива', brand: '', grams: '125', price: '500' }]);
+      expect(result.review).toMatchObject({ excluded: 1, checked: true });
+      expect(preview(map(source + '501')).error).toMatch(/не совпал/u);
+      expect(JSON.stringify(draft)).toBe(before);
+    });
+
+  it.each(['Подытог', 'Промежуточный итог', 'Итого по разделу', 'Стоимость', 'Сумма, ₽',
+    'Сумма скидки', 'Скидка 5 %', 'Доставка мяты', 'Итого Персик', 'К оплате за доставку'])(
+    'не проводит спорную строку «%s» даже с положительным количеством и ценой', label => {
+      const result = preview(map('Товар;Вес г;Сумма\nСлива;125;500\n' + label + ';125;500'));
+      expect(result.error).toMatch(/Строка 3/u);
+      expect(result.items).toBeUndefined();
+    });
+
+  it('сохраняет похожие названия и отклоняет неоднозначный итог с брендом', () => {
+    const source = 'Товар;Вес г;Сумма;Бренд\nИтоговый вкус;25;100;Юг\nСумматра;10;50;Север';
+    expect(preview(map(source)).items).toHaveLength(2);
+    expect(preview(map(source + '\nИтого;35;150;Юг')).error).toMatch(/товар/u);
+  });
+
+  it('блокирует товар после итога и два итога даже в режиме цены', () => {
+    const source = 'Товар;Вес г;Цена за г\nСлива;125;4\nИтого, ₽;125;500';
+    expect(preview(map(source + '\nЧай;25;2')).error).toMatch(/После итога/u);
+    expect(preview(map(source + '\nОбщий итог;125;500')).error).toMatch(/несколько итогов/u);
+  });
+
+  it('узнаёт итог в первой колонке при пустом названии и оставляет НДС за пределами товаров', () => {
+    const data = map('№;Товар;Вес г;Сумма\n1;Слива;125;500\nИтого, ₽;;125;500\n;НДС 20%;;83,33');
+    expect(preview(data).items).toHaveLength(1);
+    expect(preview(data).review).toMatchObject({ excluded: 2, checked: true });
+  });
   it.each(['Вес', 'Масса', 'Нетто'])('использует кг из отдельной единицы при заголовке %s', header => {
     const draft = map('Товар;' + header + ';Ед. изм.;Сумма\nТест;0,25;кг;150,50');
     expect(draft.unit).toBe('row');

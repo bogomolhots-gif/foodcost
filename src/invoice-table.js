@@ -133,6 +133,57 @@ function checkSource(line, draft) {
   return '';
 }
 
+// Classify before the generic reader can treat a footer as merchandise, or
+// silently skip a product whose name starts with a word such as «Доставка».
+const marker = /^(?:итого?|всего|общий итог|сумма|стоимость|к оплате|итоговая сумма|под[ыи]тог|промежуточн(?:ый итог|ая сумма)|скидк[аи]|ндс|в том числе ндс|в т ч ндс|доставка|total|grand total|subtotal|discount)(?![\p{L}\d])/u;
+const finalLabel = /^(?:итого?|всего|общий итог|итоговая сумма|(?:итого |всего |сумма )?к оплате|(?:итого|всего) по (?:документу|накладной)|(?:grand )?total)$/u;
+const footerUnits = /(?: (?:₽|р|руб|рублей|рубля|рубль|rub|руб коп|г|гр|кг|шт|порц|kg|g|pcs))+$/u;
+const footerText = value => plain(value).replace(/[.,:;()[\]{}\/—–-]+/gu, ' ').replace(/\s+/gu, ' ').trim();
+
+function separateFooters(draft) {
+  const { grid, headerRow, colName, colQty, colBrand, colSum, priceMode } = draft;
+  const rows = grid.slice();
+  let final = false, excluded = 0;
+  const totals = [];
+  for (let i = headerRow + 1; i < grid.length; i++) {
+    const row = grid[i];
+    const fail = message => problem('Строка ' + (i + 1) + '. ' + message);
+    const name = text(row[colName]);
+    const title = footerText(name || row.find(cell => marker.test(footerText(cell))));
+    if (!marker.test(title)) {
+      if (final && (name || text(row[colQty]) || text(row[colSum]))) {
+        return fail('После итога есть ещё позиции. Уберите промежуточный итог или разделите документы.');
+      }
+      continue;
+    }
+    const label = title.replace(footerUnits, '');
+    const service = /^(?:(?:в том числе |в т ч )?ндс(?: \d+\s*%)?|доставка)$/u.test(label);
+    const amountCell = row[colSum];
+    if (/скидк|discount/u.test(label)) {
+      return fail('Отдельная скидка не является товаром. Выгрузите стоимость каждой позиции после скидки.');
+    }
+    if (/^(?:под[ыи]тог|промежуточн|subtotal)/u.test(label)) {
+      return fail('Есть промежуточный итог. Оставьте одну таблицу товаров с общим итогом в конце.');
+    }
+    if ((colBrand && text(row[colBrand])) || (service && text(row[colQty]) && groupedDecimal(row[colQty]) !== 0) ||
+        (!service && !finalLabel.test(label))) {
+      return fail('Неясно, товар это или итоговая строка. Уточните название или уберите служебную строку в файле.');
+    }
+    if (!service) {
+      if (final) return fail('В таблице несколько итогов. Выгрузите одну накладную без промежуточных итогов.');
+      final = true;
+      if (priceMode === 'total' && text(amountCell)) {
+        const value = money(amountCell);
+        if (!amount(value) || r2(value) !== value) return fail('Проверьте итог в колонке суммы.');
+        totals.push(value);
+      }
+    }
+    rows[i] = []; // keep the original line numbers for preview and diagnostics
+    excluded++;
+  }
+  return { rows, totals, excluded };
+}
+
 // Preserve the standard import, weight comparison, invoice fingerprint and
 // duplicate checks. The extra review never becomes part of a saved receipt.
 export function previewTableInvoice(draft, makeId) {
@@ -153,25 +204,19 @@ export function previewTableInvoice(draft, makeId) {
       return problem('До начала данных есть числовая строка ' + (i + 1) + '. Проверьте заголовок или выгрузите одну таблицу.');
     }
   }
+  const scan = separateFooters(draft);
+  if (scan.error) return scan;
+  const { totals, excluded } = scan;
   const lines = new Map();
-  const result = previewInvoice(draft, makeId, line => lines.set(line.index, line));
+  const result = previewInvoice({ ...draft, grid: scan.rows }, makeId, line => lines.set(line.index, line));
   if (result.error) return result;
   const info = {};
-  const totals = [];
-  let cents = 0, grams = 0, n = 0, excluded = 0;
+  let cents = 0, grams = 0, n = 0;
   for (let i = headerRow + 1; i < grid.length; i++) {
-    const row = grid[i], line = lines.get(i);
+    const row = scan.rows[i], line = lines.get(i);
     const fail = message => problem('Строка ' + (i + 1) + '. ' + message);
     if (!line) {
-      const title = plain(row[colName] || row.find(cell => text(cell)));
-      if (/^(?:итого|всего|ндс|в том числе ндс|доставка)(?:$|[:\s])/u.test(title)) {
-        excluded++;
-        if (priceMode === 'total' && /^(?:итого|всего)\s*:?$/u.test(title) && text(row[colSum])) {
-          const value = money(row[colSum]);
-          if (!amount(value) || r2(value) !== value) return fail('Проверьте итог в колонке суммы.');
-          totals.push(value);
-        }
-      } else if (text(row[colQty]) || text(row[colSum]) || text(row[colName])) {
+      if (text(row[colQty]) || text(row[colSum]) || text(row[colName])) {
         return fail('Не удалось разобрать позицию. Проверьте название, положительное количество, фасовку и сумму. Частичный приход не создан.');
       }
       continue;
@@ -184,7 +229,6 @@ export function previewTableInvoice(draft, makeId) {
     grams += Math.round(Number(item.grams) * 100);
     if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(grams)) return fail('Слишком большой итог. Разделите таблицу.');
   }
-  if (totals.length > 1) return problem('В таблице несколько итогов. Выгрузите одну накладную без промежуточных итогов.');
   if (text(draft.control)) {
     const manual = money(draft.control);
     if (!amount(manual) || r2(manual) !== manual) return problem('Проверьте сумму по документу. Нужна положительная сумма в рублях и копейках.');
