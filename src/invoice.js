@@ -82,8 +82,9 @@ export function invoiceUnit(header, hasPacks = false, colUnit = "") {
 export const invoiceUnitHeader = /^(?:(?:ед\.?|единиц[аы])(?:\s*изм(?:ерения)?\.?)?|unit|uom)$/;
 
 // A supplier can mix loose stock and packaged goods in the same quantity column.
-export function rowUnit(cell) {
+export function rowUnit(cell, allowPortions = false) {
   const label = plain(cell).replace(/\.$/, "");
+  if (allowPortions && /^(?:порц|порци[яий]|portions?)$/u.test(label)) return "portion";
   if (/^(?:кг|kg|килограмм(?:а|ов)?)$/.test(label)) return "kg";
   if (/^(?:гр?|g|грамм(?:а|ов)?)$/.test(label)) return "g";
   if (/^(?:шт|штук[аи]?|pcs?|уп|упак|упаковк[аи]|пачк[аи])$/.test(label)) return "pcs";
@@ -93,6 +94,11 @@ export function rowUnit(cell) {
 export function invoiceUsesPacks(mapping) {
   return mapping.unit === "pcs" || (mapping.unit === "row" &&
     mapping.grid.some((row, i) => i > mapping.headerRow && rowUnit(row[mapping.colUnit]) === "pcs"));
+}
+
+export function invoiceUsesPortions(mapping) {
+  return !!mapping.table && (mapping.unit === "portion" || (mapping.unit === "row" &&
+    mapping.grid.some((row, i) => i > mapping.headerRow && rowUnit(row[mapping.colUnit], true) === "portion")));
 }
 
 const priceHeader = /цена|unit price|^price(?:$|[\s,/])|^(?:₽|руб\.?) *(?:\/|за )/;
@@ -213,10 +219,11 @@ function packGrams(cell, unit) {
   return Number(match[1].replace(/\s/g, "").replace(",", ".") + (kg ? "e3" : ""));
 }
 
-export function previewInvoice(mapping, makeId) {
+export function previewInvoice(mapping, makeId, inspectLine) {
   const { grid, headerRow, colName, colQty, colSum, colBrand, colUnit, packG, priceMode } = mapping;
   const perRow = mapping.unit === "row";
   const needsPacks = invoiceUsesPacks(mapping);
+  const needsPortions = invoiceUsesPortions(mapping);
   if (needsPacks && mapping.colPack === null) return { error: "Выберите колонку с фасовкой или вес из названия." };
   const labels = (mapping.headers || grid[headerRow] || []).map(header => plain(header).replace(/\s+/g, " "));
   if ((mapping.hasDiscount && !colSum) || discountAmount.test(labels[colSum])) {
@@ -226,6 +233,7 @@ export function previewInvoice(mapping, makeId) {
     return { error: "Выбрана колонка возврата. Укажите количество и стоимость поставки." };
   }
   const selected = [colName, colQty, colSum, ...(colBrand ? [colBrand] : []), ...(perRow ? [colUnit] : []),
+    ...(needsPortions && mapping.colPortion ? [mapping.colPortion] : []),
     ...(needsPacks && mapping.colPack ? [mapping.colPack] : [])];
   if (!selected.every(column => /^\d+$/.test(column)) || new Set(selected).size !== selected.length) {
     return { error: "Выберите разные колонки для названия, количества, единиц, суммы, бренда и фасовки." };
@@ -252,7 +260,8 @@ export function previewInvoice(mapping, makeId) {
   const items = [];
   let skipped = 0;
   let missingPackWeight = 0;
-  for (const row of grid.slice(headerRow + 1)) {
+  for (let index = headerRow + 1; index < grid.length; index++) {
+    const row = grid[index];
     const name = String(row[colName] ?? "").trim();
     if (!name || isSummary(name)) continue;
     // The shelf only stores purchases. Do not book a positive return as a
@@ -267,10 +276,13 @@ export function previewInvoice(mapping, makeId) {
     }
     const linePrice = numeric(row[colSum]);
     if (!(linePrice > 0)) { skipped++; continue; }
-    const unit = perRow ? rowUnit(row[colUnit]) : mapping.unit;
-    if (!unit) return { error: `Проверьте единицу у «${name.slice(0, 60)}». Подойдут г, кг или шт.` };
+    const unit = perRow ? rowUnit(row[colUnit], mapping.table) : mapping.unit;
+    if (!unit) return { error: "Проверьте единицу у «" + name.slice(0, 60) + "». Подойдут г, кг или шт." +
+      (mapping.table ? " Для порций нужен вес в граммах." : "") };
     if (pricedByPack(priceMode) && unit !== "pcs") return { error: "Для цены за пачку выберите количество пачек или измените единицы цены." };
-    const qty = unit === "pcs" ? readWholeCount(row[colQty]) : numeric(row[colQty]);
+    if (priceMode === "portion" && unit !== "portion") return { error: "Цена за порцию требует количества порций." };
+    const qty = unit === "pcs" || unit === "portion" ? readWholeCount(row[colQty]) : numeric(row[colQty]);
+    if (unit === "portion" && !(qty > 0)) return { error: "Строка " + (index + 1) + ". Укажите целое число порций больше нуля." };
     if (qty === null) {
       return { error: `Проверьте количество пачек у «${name.slice(0, 60)}». Нужное значение — целое число.` };
     }
@@ -281,14 +293,18 @@ export function previewInvoice(mapping, makeId) {
     if (unit === "pcs" && (packColumn || perRow) && !(Number.isFinite(pack) && pack > 0)) {
       return { error: `Проверьте вес пачки у «${name.slice(0, 60)}». Укажите положительный вес в файле или выберите другой источник фасовки.` };
     }
-    const grams = unit === "kg" ? qty * 1000 : unit === "pcs" ? qty * pack : qty;
+    const portion = unit === "portion" ? groupedDecimal(mapping.colPortion ? row[mapping.colPortion] : mapping.portionG) : null;
+    if (unit === "portion" && !(portion > 0)) {
+      return { error: "Строка " + (index + 1) + ". Укажите вес одной порции в граммах, числом больше нуля." };
+    }
+    const grams = unit === "kg" ? qty * 1000 : unit === "pcs" ? qty * pack : unit === "portion" ? qty * portion : qty;
     let sum = linePrice;
     if (priceMode === "kg") sum *= grams / 1000;
     else if (priceMode === "100g") sum *= grams / 100;
     else if (priceMode === "g") sum *= grams;
     else if (priceMode === "mass" || priceMode === "customMass") sum *= grams / priceG;
     else if (priceMode === "batch") sum *= qty / basis.quantity;
-    else if (priceMode === "unit" || priceMode === "pcs") sum *= qty;
+    else if (priceMode === "unit" || priceMode === "pcs" || priceMode === "portion") sum *= qty;
     if (!(r2(grams) > 0)) {
       skipped++;
       if (unit === "pcs" && !Number.isFinite(grams)) missingPackWeight++;
@@ -304,6 +320,7 @@ export function previewInvoice(mapping, makeId) {
       }
     }
     const brand = colBrand ? String(row[colBrand] ?? "").trim() : "";
+    inspectLine?.({ index, row, unit, qty, portion, pack, linePrice, grams, sum, priceG });
     items.push({ id: makeId(), name, brand, grams: String(r2(grams)), price: String(r2(sum)),
       ...(pack > 0 ? { packG: String(pack) } : {}) });
     if (items.length > MAX_INVOICE_ITEMS) return { error: `В одной накладной поддерживается до ${MAX_INVOICE_ITEMS} позиций. Разделите таблицу на части.` };
