@@ -29,6 +29,15 @@
 .mr-variance :is(input, select) { display: block; box-sizing: border-box; width: 100%; min-width: 0;
   min-height: 44px; margin-bottom: 8px; padding: 8px; font-size: 16px; color: var(--label);
   background: var(--bg); border: 1px solid var(--sep); border-radius: 9px; }
+.mr-variance select { appearance: none; -webkit-appearance: none; cursor: pointer; padding-right: 34px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--blue) 50%),
+    linear-gradient(135deg, var(--blue) 50%, transparent 50%);
+  background-position: right 20px center, right 14px center;
+  background-repeat: no-repeat; background-size: 6px 6px; }
+.mr-variance :is(input, select):focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+@media (max-width: 350px) {
+  .mr-variance input::placeholder { font-size: 14px; }
+}
 .mr-variance button { display: block; width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .mr-variance .mr-recipe { font-size: 14px; }
 .menu-report .mr-variance summary strong { font-size: 16px; }
