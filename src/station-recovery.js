@@ -1,4 +1,5 @@
 import { readMenuRecipes } from "./menu.js";
+import { validSupplierConditions } from "./supplier-baskets.js";
 
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const scalar = value => typeof value === "string" || typeof value === "number";
@@ -60,6 +61,7 @@ export function inspectStation(raw) {
     }
     entries(data, "prices", scalar);
     entries(data, "purchaseTerms", object);
+    entries(data, "supplierConditions", validSupplierConditions);
     let remaining;
     if (Object.hasOwn(data, "menuRecipes")) {
       const recipes = readMenuRecipes(data.menuRecipes);

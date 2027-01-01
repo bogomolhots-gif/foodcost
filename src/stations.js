@@ -1,6 +1,7 @@
 import { computeCost, computeShelf, DEFAULTS, invalidCostInputs, r2 } from "./calc.js";
 import { compareInvoiceImport, invoiceCsvText } from "./invoice.js";
 import { collectSupplierPrices } from "./supplier-prices.js";
+import { readSupplierConditions } from "./supplier-baskets.js";
 import { readMenuRecipes } from "./menu.js";
 import { readMenuSales } from "./stock-review.js";
 import { acceptsGrams, readBowl } from "./station-catalog.js";
@@ -71,6 +72,7 @@ function readVenueData(raw) {
   const data = calculationData(raw);
   if (!records(data.purchaseTerms)) data.purchaseTerms = {};
   data.supplierPrices = collectSupplierPrices(data.supplierPrices, [], []);
+  data.supplierConditions = readSupplierConditions(data.supplierConditions);
   const closure = lastClosure(data);
   const before = closure?.before;
   data.periodUndo = records(before) && rowsOf(before.arrivals) && rowsOf(before.invoices) &&

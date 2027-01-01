@@ -5,6 +5,7 @@ const labels = {
   arrivals: "Приход", invoices: "Накладные", inv: "Остатки", prices: "Цены", menuRecipes: "Рецепты",
   mixQuote: "Состав микса", menuSales: "Продажи", bowls: "Чаши", supplies: "Расходники", history: "Периоды",
   purchaseTerms: "Условия закупки", supplierPrices: "Цены поставщиков", queue: "Отчёты", venueArchives: "Заведения",
+  supplierConditions: "Доставка поставщиков",
 };
 
 export default function StorageReview({ store, status, hasProfile, onDownload, onRetry, onOpen, onConfirm, onCloud, message }) {

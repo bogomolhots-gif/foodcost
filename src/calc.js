@@ -495,6 +495,7 @@ export const DEFAULTS = {
   venueId: "primary", venueArchives: [],
   arrivals: [], invoices: [], inv: {}, prices: {},
   days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {}, supplierPrices: [],
+  supplierConditions: {}, // Delivery assumptions per venue, independent of receipts and closing periods.
   gramSource: "manual", manualGram: "8",
   gramsPerBowl: "24", bowlModel: null, mixBowlModel: null,
   coalMode: "unit", coalPrice: "8", boxPrice: "", boxCoals: "", coalsPerBowl: "7",

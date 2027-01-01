@@ -25,6 +25,7 @@ import { queuedReportsCsv } from "./queued-reports.js";
 import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
 import { interstitialBlockId, openAdsgram } from "./adsgram.js";
 import { buildPurchasePlan, collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
+import SupplierBaskets from "./SupplierBaskets.jsx";
 import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
   guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
 import { recordFoodActivity, useFoodReward } from "./food-reward.js";
@@ -657,7 +658,7 @@ function CostChanges({ comparison, previous, preliminary }) {
   </Section>;
 }
 
-function SupplierComparison({ prices, shelfRows }) {
+function SupplierComparison({ prices, shelfRows, children }) {
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState("");
   const [limit, setLimit] = useState(SUMMARY_PAGE_SIZE);
@@ -706,6 +707,7 @@ function SupplierComparison({ prices, shelfRows }) {
       {active && byFlavor.size > 1 && <Tap onClick={() => changeFlavor("")}>Выбрать другой аромат</Tap>}
       <p className="ft supplier-note">Последние внесённые цены по каждому поставщику и фасовке.</p>
     </details>
+    {children}
   </Section>;
 }
 
@@ -3422,7 +3424,12 @@ function FoodCostStation({ tg, current }) {
                 </Section>
               </>
             )}
-            {supplierPrices.length > 0 && <SupplierComparison key={`suppliers-${d.venueId}`} prices={supplierPrices} shelfRows={shelf.rows} />}
+            {supplierPrices.length > 0 && <SupplierComparison key={`suppliers-${d.venueId}`} prices={supplierPrices} shelfRows={shelf.rows}>
+              <SupplierBaskets prices={supplierPrices} plan={orderPlan} days={shelf.purchaseDays}
+                conditions={d.supplierConditions} onReview={reviewInventory}
+                onChange={(id, input) => setD(current => current.venueId === d.venueId
+                  ? { ...current, supplierConditions: { ...current.supplierConditions, [id]: input } } : current)} />
+            </SupplierComparison>}
             <button className="cta go" onClick={openCalculation}>Далее: проверить расчёт</button>
           </>
         )}
