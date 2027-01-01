@@ -1,0 +1,42 @@
+.sheet:has(.venue-report) { overscroll-behavior: contain; max-height: min(94dvh, 100%); }
+.sheet:has(.venue-report) .sheet-hd { z-index: 1; padding-block: 8px; gap: 6px; }
+.venue-report { font-size: 15px; line-height: 1.4; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.venue-report p, .venue-report small { display: block; font-size: 14px; color: var(--sec); }
+.venue-report p { margin: 8px 0; }
+.venue-report h3 { font-size: 16px; margin: 15px 0 6px; }
+.venue-report :is(summary, button, a) { border: 0; background: none; min-height: 44px; cursor: pointer;
+  color: var(--blue); font-weight: 550; text-align: left; text-decoration: none; padding: 11px 0; }
+.venue-report :is(summary, button, select, a, input):focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.venue-report .vr-period { display: block; position: relative; font-weight: 550; }
+.venue-report select { display: block; width: 100%; min-width: 0; min-height: 46px; margin: 6px 0 0;
+  background: var(--group); box-shadow: var(--shadow); -webkit-appearance: none; appearance: none;
+  padding: 8px 34px 8px 12px; color: var(--blue); font-size: 16px; border: 0; border-radius: 12px; cursor: pointer; }
+.venue-report .vr-period::after { content: ''; pointer-events: none; position: absolute; bottom: 20px; right: 16px;
+  width: 8px; height: 8px; color: var(--blue); border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.venue-report .vr-summary, .venue-report .vr-contributions, .venue-report .vr-skipped {
+  background: var(--group); border-radius: 14px; padding: 0 14px; box-shadow: var(--shadow); margin: 10px 0 0; }
+.venue-report .vr-summary { padding-block: 12px; }
+.venue-report .vr-summary p { margin-bottom: 0; color: var(--label); }
+.venue-report .vr-rate { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px;
+  background: var(--fill); padding: 10px 12px; margin: 8px 0; border-radius: 10px; }
+.venue-report .vr-rate strong { font-size: 30px; letter-spacing: -.025em; line-height: 1.15; }
+.venue-report dl { margin: 0; }
+.venue-report dl div, .venue-report .vr-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
+.venue-report dl div { padding: 3px 0; }
+.venue-report dd, .venue-report .vr-line b:last-child { margin: 0 0 0 auto; font-weight: 580; }
+.venue-report dl div:last-child { border-top: 1px solid var(--sep); margin-top: 6px; padding-top: 9px; }
+.venue-report .vr-selection label { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.venue-report .vr-selection input { flex-shrink: 0; margin: 0; width: 22px; height: 22px; accent-color: var(--action-blue); }
+.venue-report .vr-contributions summary { display: block; }
+.venue-report .vr-contributions summary::-webkit-details-marker { display: none; }
+.venue-report .vr-contributions summary small { margin-top: 3px; font-weight: 400; }
+.venue-report .vr-contributions summary small::after { content: ' ⌄'; color: var(--blue); }
+.venue-report .vr-contributions details[open] summary small::after { content: ' ⌃'; }
+.venue-report .vr-breakdown { padding-bottom: 12px; }
+.venue-report .vr-contributions details + details, .venue-report .vr-skipped li + li { border-top: 1px solid var(--sep); }
+.venue-report .vr-skipped { list-style: none; }
+.venue-report .vr-skipped li { padding: 10px 0; }
+.venue-report .vr-skipped small { margin-top: 3px; }
+.venue-report a { display: block; text-align: center; background: var(--action-blue); color: white; border-radius: 12px;
+  margin: 14px 0 7px; }
+.venue-report .vr-method { margin-top: 6px; }

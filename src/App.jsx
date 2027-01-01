@@ -35,6 +35,7 @@ import StockReview from "./StockReview.jsx";
 import PhotoInvoice from "./PhotoInvoice.jsx";
 import StationDigest from "./StationDigest.jsx";
 import ClosedPeriod, { periodLabels } from "./ClosedPeriod.jsx";
+import VenueReport from "./VenueReport.jsx";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -1124,7 +1125,7 @@ function ModalSheet({ label, close, children, catalog = false }) {
       return;
     }
     if (event.key !== "Tab") return;
-    const controls = [...dialog.current.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled)")]
+    const controls = [...dialog.current.querySelectorAll("button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary")]
       .filter(control => control.getClientRects().length > 0 && control.tabIndex >= 0);
     const first = controls[0], last = controls.at(-1);
     if (!first) return;
@@ -1162,7 +1163,7 @@ function ReportInterest({ signed, interested, busy, error, request }) {
   </Section>;
 }
 
-function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest, reviewMeasurements, reviewEntry }) {
+function VenueSheet({ station, onOpen, onCreate, onClose, onReport, busy, reportInterest, reviewMeasurements, reviewEntry }) {
   const [adding, setAdding] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [name, setName] = useState("");
@@ -1183,6 +1184,7 @@ function VenueSheet({ station, onOpen, onCreate, onClose, busy, reportInterest, 
       {!adding && <Tap onClick={() => setAdding(true)} disabled={busy}>Добавить заведение</Tap>}
       {others.length > 0 && <Tap onClick={() => setComparing(value => !value)}>
         {comparing ? "Свернуть сравнение" : "Сравнить заведения"}</Tap>}
+      {others.length > 0 && <Tap onClick={onReport}>Сводка сети по периодам</Tap>}
     </Section>
     {adding && <form onSubmit={event => { event.preventDefault(); if (cleanName && !duplicate && !busy) onCreate(cleanName); }}>
       <Section title="Новое заведение">
@@ -1557,7 +1559,7 @@ function FoodCostStation({ tg, current }) {
     openSheet(event, "period");
   };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen && sheet !== "period") return;
+    if (!bowlOpen && !flavorOpen && sheet !== "period" && sheet !== "venue-report") return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
@@ -3626,6 +3628,9 @@ function FoodCostStation({ tg, current }) {
                 <small id="closed-report-stamp">{stamps[0]}</small></span>
               <span aria-hidden="true">›</span>
             </button>}
+            {d.venueArchives.length > 0 && <Section>
+              <Tap onClick={event => openSheet(event, "venue-report")}>Сводка сети по периодам</Tap>
+            </Section>}
             <Step num="4" title="Отчитайтесь" text={prev ? "Текст, таблица и отправка в базу относятся к текущему периоду."
               : "Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу."} />
 
@@ -3786,6 +3791,9 @@ function FoodCostStation({ tg, current }) {
       </main>
 
       {/* ── профиль ── */}
+      {sheet === "venue-report" && d.venueArchives.length > 0 && <ModalSheet label="Сводка сети по периодам" close={() => setSheet(null)}>
+        <VenueReport key={d.venueId} station={d} />
+      </ModalSheet>}
       {sheet === "period" && prev && <ModalSheet label="Итоги периода" close={() => setSheet(null)}>
         <ClosedPeriod key={d.venueId} venue={d.profile.venue || "Заведение"} history={d.history}
           labels={stamps} start={periodStart} reportAmount={reportAmount} />
@@ -3855,6 +3863,7 @@ function FoodCostStation({ tg, current }) {
         </ModalSheet>
       )}
       {sheet === "venues" && <VenueSheet station={d} reportInterest={reportInterest}
+        onReport={() => setSheet("venue-report")}
         reviewMeasurements={reviewMeasurements} reviewEntry={reviewEntry}
         busy={deleting || sent === "wait"} onOpen={openVenue}
         onCreate={name => openVenue(`venue_${uniqueId()}`, name)} onClose={() => setSheet(null)} />}
