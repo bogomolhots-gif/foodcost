@@ -37,6 +37,8 @@ import StationDigest from "./StationDigest.jsx";
 import ClosedPeriod, { periodLabels } from "./ClosedPeriod.jsx";
 import VenueReport from "./VenueReport.jsx";
 import StockTransfer from "./StockTransfer.jsx";
+import CountSheets from "./CountSheets.jsx";
+import { trackCountEdits } from "./count-sheets.js";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -1485,7 +1487,8 @@ function FoodCostStation({ tg, current }) {
   const surfaceOpened = useRef(false);
   const store = useMemo(() => createStationStorage(tg, undefined, current), [tg, current]);
   const savedState = useRef(null);
-  const savedTransfer = useRef(null);
+  const savedOperation = useRef(null);
+  const countCloseGuard = useRef(null);
   const costEdit = useRef(null);
   const mixEdit = useRef(null);
   const lastResult = useRef({});
@@ -1549,6 +1552,7 @@ function FoodCostStation({ tg, current }) {
   const [openingPriceKey, setOpeningPriceKey] = useState(null);
   const setD = (update) => setStation((current) => {
     let next = typeof update === "function" ? update(current) : update;
+    if (current.venueId === next.venueId && current !== next) next = trackCountEdits(current, next);
     if (current.transferHead && next.venueId === current.venueId && next.stockMoves === current.stockMoves &&
         next.transferHead === current.transferHead &&
         PERIOD_FIELDS.some(field => next[field] !== current[field])) {
@@ -1562,16 +1566,17 @@ function FoodCostStation({ tg, current }) {
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
   const openSheet = (event, name) => { sheetOpener.current = event.currentTarget; setSheet(name); };
+  const dismissSheet = () => { if (!countCloseGuard.current?.()) setSheet(null); };
   const showPeriod = (event, index) => {
     setPeriodStart(index);
     openSheet(event, "period");
   };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen && sheet !== "period" && sheet !== "venue-report" && sheet !== "transfer") return;
+    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "transfer", "counts"].includes(sheet)) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
-    const close = () => setSheet(null);
+    const close = dismissSheet;
     if (button && tg.isVersionAtLeast?.("6.1") !== false) {
       button.onClick?.(close);
       button.show?.();
@@ -1688,8 +1693,8 @@ function FoodCostStation({ tg, current }) {
   useEffect(() => {
     if (!ready || d === savedState.current) return;
     savedState.current = d;
-    const localStatus = savedTransfer.current?.data === d ? savedTransfer.current.status : store.saveLocal(d);
-    savedTransfer.current = null;
+    const localStatus = savedOperation.current?.data === d ? savedOperation.current.status : store.saveLocal(d);
+    savedOperation.current = null;
     setStorageStatus(localStatus === "pending" ? "saving" : localStatus);
     if (!store.canSync) return;
     let active = true;
@@ -2195,13 +2200,13 @@ function FoodCostStation({ tg, current }) {
     + editWarning;
   const venueWarning = draftWarning + (pendingEntry ? " Строка не добавится." : "")
     + (pendingRecipes || recovery ? " Правки рецептов не сохранятся." : "");
-  const transferBlocked = deleting || sent === "wait" ? "Дождитесь завершения операции."
+  const operationBlocked = deleting || sent === "wait" ? "Дождитесь завершения операции."
     : draftWarning || pendingEntry || backupPreview ? "Завершите ввод или проверку открытого файла."
     : store.recovery || ["failed", "conflict", "unsaved-conflict", "unavailable", "local-unavailable"].includes(storageStatus)
       ? "Сначала проверьте сохранение расчётов на устройстве." : "";
-  const saveTransfer = (before, next) => {
-    if (!isActive() || adminBusy.current || transferBlocked || savedTransfer.current || savedState.current !== before) {
-      return "Данные изменились. Откройте перемещения заново.";
+  const saveOperation = (before, next) => {
+    if (!isActive() || adminBusy.current || operationBlocked || savedOperation.current || savedState.current !== before) {
+      return "Данные изменились. Проверьте операцию заново.";
     }
     const status = store.saveLocal(next, { requireDevice: true });
     if (status !== "device" && status !== "pending") {
@@ -2211,9 +2216,9 @@ function FoodCostStation({ tg, current }) {
       }
       return "Не удалось записать операцию. Проверьте свободное место и доступ к хранилищу.";
     }
-    // Both venues and both journals have been written in one station record.
-    // Preserve the last closure until the first ordinary period edit.
-    savedTransfer.current = { data: next, status };
+    // The operation has been persisted as one station record. Reuse its
+    // verified status in the normal save effect without writing twice.
+    savedOperation.current = { data: next, status };
     setStation(next);
   };
   const confirmDiscard = async (question, warning = draftWarning, pending = {}) => {
@@ -2223,12 +2228,14 @@ function FoodCostStation({ tg, current }) {
       && edit === editDraft.version() && adding === newDraft.version();
   };
 
+  const countNoteForClose = Array.isArray(d.countSheets) && d.countSheets.some(item => item?.status === "open")
+    ? " Открытые листы совместной инвентаризации станут недействительны." : "";
   const closePeriod = async () => {
     if (needsReportFix) return;
     const missing = shelf.unmeasuredCount;
     const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
       (shelf.openingPricesMissing ? ` Без начальной цены ещё ${aromas(shelf.openingPricesMissing)}.` : "");
-    if (!(await confirmDiscard("Закрыть период? Перенесём остатки, обнулим поставки." + note))) return;
+    if (!(await confirmDiscard("Закрыть период? Перенесём остатки, обнулим поставки." + note + countNoteForClose))) return;
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
@@ -2277,7 +2284,7 @@ function FoodCostStation({ tg, current }) {
 
   const reopenPeriod = async () => {
     const closure = canReopen(d) && lastClosure(d);
-    if (!closure || !(await confirmDiscard("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать."))) return;
+    if (!closure || !(await confirmDiscard("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать." + countNoteForClose))) return;
     setD((current) => {
       if (!canReopen(current) || lastClosure(current) !== closure) return current;
       const history = current.history.slice(1);
@@ -3240,9 +3247,10 @@ function FoodCostStation({ tg, current }) {
 
             <OpeningStock key={`opening-${d.venueId}`} rows={shelf.rows} apply={changes =>
               setD(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current)} />
-            {d.venueArchives.length > 0 && <Section>
-              <Tap onClick={event => openSheet(event, "transfer")}>Перемещения между заведениями</Tap>
-            </Section>}
+            <Section>
+              <Tap onClick={event => openSheet(event, "counts")}>Совместная инвентаризация</Tap>
+              {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "transfer")}>Перемещения между заведениями</Tap>}
+            </Section>
 
             <Section id="food-period" title="Период">
               <Field label="Сколько дней прошло" hint="между двумя пересчётами" unit="дней"
@@ -3824,8 +3832,12 @@ function FoodCostStation({ tg, current }) {
       </main>
 
       {/* ── профиль ── */}
+      {sheet === "counts" && <ModalSheet label="Совместная инвентаризация" close={dismissSheet}>
+        <CountSheets key={d.venueId} station={d} shelf={shelf} save={saveOperation} newId={uniqueId}
+          blocked={operationBlocked} closeGuard={countCloseGuard} />
+      </ModalSheet>}
       {sheet === "transfer" && d.venueArchives.length > 0 && <ModalSheet label="Перемещения" close={() => setSheet(null)}>
-        <StockTransfer key={d.venueId} station={d} shelf={shelf} save={saveTransfer} newId={uniqueId} blocked={transferBlocked} />
+        <StockTransfer key={d.venueId} station={d} shelf={shelf} save={saveOperation} newId={uniqueId} blocked={operationBlocked} />
       </ModalSheet>}
       {sheet === "venue-report" && d.venueArchives.length > 0 && <ModalSheet label="Сводка сети по периодам" close={() => setSheet(null)}>
         <VenueReport key={d.venueId} station={d} />

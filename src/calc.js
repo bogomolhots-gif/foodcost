@@ -495,6 +495,7 @@ export const DEFAULTS = {
   venueId: "primary", venueArchives: [],
   arrivals: [], invoices: [], inv: {}, prices: {},
   stockMoves: [], transferHead: null, // Journal and most recent reversible opening-stock transfer.
+  countSheets: [],         // Outstanding assignments and compact receipts for shared counts.
   days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {}, supplierPrices: [],
   supplierConditions: {}, // Delivery assumptions per venue, independent of receipts and closing periods.
   gramSource: "manual", manualGram: "8",

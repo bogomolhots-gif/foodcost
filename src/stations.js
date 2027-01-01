@@ -6,6 +6,7 @@ import { readMenuRecipes } from "./menu.js";
 import { readMenuSales } from "./stock-review.js";
 import { acceptsGrams, readBowl } from "./station-catalog.js";
 import { detachedTransferHistory, validTransferJournal } from "./stock-transfers.js";
+import { expireCountSheets, validCountJournal } from "./count-sheets.js";
 
 export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales"];
 
@@ -61,11 +62,11 @@ export function switchVenue(state, id, newName) {
 
 export function exportCalculations(state) {
   const venueName = typeof state.profile?.venue === "string" ? state.profile.venue.trim() : "";
-  const backup = { format: "foodcost-calculations", version: 1, data: calculationData(state), ...(venueName && { venueName }) };
+  const backup = { format: "foodcost-calculations", version: 1, data: expireCountSheets(calculationData(state)), ...(venueName && { venueName }) };
   if (state.venueArchives.length) {
     backup.venues = {
       active: { id: state.venueId, name: state.profile.venue || "Заведение" },
-      others: state.venueArchives.map(({ id, name, data }) => ({ id, name, data: calculationData({ ...DEFAULTS, ...data }) })),
+      others: state.venueArchives.map(({ id, name, data }) => ({ id, name, data: expireCountSheets(calculationData({ ...DEFAULTS, ...data })) })),
     };
   }
   return backup;
@@ -76,6 +77,7 @@ function readVenueData(raw) {
       !records(raw.inv) || !records(raw.prices)) throw new Error("Invalid calculation data");
   const data = calculationData(raw);
   if (!validTransferJournal(data)) throw new Error("Invalid transfer journal");
+  if (!validCountJournal(data)) throw new Error("Invalid count journal");
   if (!records(data.purchaseTerms)) data.purchaseTerms = {};
   data.supplierPrices = collectSupplierPrices(data.supplierPrices, [], []);
   data.supplierConditions = readSupplierConditions(data.supplierConditions);
@@ -95,7 +97,7 @@ function readVenueData(raw) {
   data.mixBowlModel = acceptsGrams(recipe, r2(grams)) && data.mixQuote.every(part => Number(part.grams) > 0) ? recipe : null;
   data.menuRecipes = readMenuRecipes(data.menuRecipes);
   data.menuSales = readMenuSales(data.menuRecipes, data.menuSales);
-  return data;
+  return expireCountSheets(data);
 }
 
 export function readCalculations(input) {

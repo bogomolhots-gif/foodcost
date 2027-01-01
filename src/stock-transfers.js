@@ -1,5 +1,6 @@
 import { computeShelf, filled, groupedDecimal, r2, readWholeCount, receiptFlavor } from './calc.js';
 import { inventoryLabelKey } from './measurement.js';
+import { trackCountEdits } from './count-sheets.js';
 
 // An opening-balance transfer must never become a receipt, a supplier quote
 // or usage. It is allowed only before counting or selling at either venue.
@@ -153,10 +154,11 @@ function changeBalance(data, key, side, undo) {
 }
 
 function replacePair(state, pair, changed) {
+  const tracked = changed.map((data, i) => trackCountEdits(pair[i].data, data));
   const active = pair[0].id === state.venueId ? 0 : 1;
   const other = 1 - active;
-  return { ...changed[active], venueArchives: state.venueArchives.map(venue =>
-    venue.id === pair[other].id ? { ...venue, data: changed[other] } : venue) };
+  return { ...tracked[active], venueArchives: state.venueArchives.map(venue =>
+    venue.id === pair[other].id ? { ...venue, data: tracked[other] } : venue) };
 }
 
 // Rebuild the preview at the last possible moment. The same receipt ID
