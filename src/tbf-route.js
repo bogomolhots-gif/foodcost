@@ -9,6 +9,7 @@ export const PRIMARY_IP_ORIGIN = "https://212.193.10.108";
 export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitMs = 120, limitMs = 3200 } = {}) {
   if (primary !== PRODUCTION_ORIGIN) return { choose: () => primary, failed() {} };
   let chosen = "";
+  let revision = 0;
   let pending;
   let lastOnline;
   let preferred = primary;
@@ -31,6 +32,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
     }
     if (pending && (event.type === "offline" || pending.started)) pending.stale = true;
     if (event.type === "online" && pending?.stale) pending.connectionReturned?.();
+    revision++;
     if (!chosen) return;
     preferred = chosen === RESERVE_ORIGIN ? RESERVE_ORIGIN : primary;
     chosen = "";
@@ -105,6 +107,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
           return reject(new DOMException("Connection changed", "AbortError"));
         }
         control.abort();
+        revision++;
         chosen = origin || primary;
         recovering = false;
         // An unverified standby never receives credentials. The original
@@ -149,9 +152,12 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
 
   return {
     choose,
-    failed(origin) {
-      // Ignore a late failure of an older connection after a successful switch.
-      if ((chosen && chosen !== origin) || pending) return;
+    get revision() { return revision; },
+    failed(origin, sentRevision = revision) {
+      // A reconnect can choose the same hostname again. A timeout on
+      // the previous connection must not retire its replacement.
+      if (sentRevision !== revision || (chosen && chosen !== origin) || pending) return;
+      revision++;
       preferred = other(origin);
       recovering = true;
       chosen = "";

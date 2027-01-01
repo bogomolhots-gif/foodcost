@@ -119,3 +119,33 @@ it.each(["fast finish","cancel","account","hidden","offline","POST","other GET"]
   expect(await result).toEqual(mode === "fast finish" ? { version:1 } : "AbortError");
   expect(requests()).toHaveLength(1);
 });
+
+it.each(["headers","body","gateway","catalog"])("retains a verified route when an old %s request ends after reconnect", async stage => {
+  let finish;
+  const request = await setup(async url => {
+    if (url.endsWith("/health")) return healthy();
+    if (requests().length > 1) return ok({ current:true });
+    const stalled = new Promise((resolve,reject) => {
+      finish = () => stage === "gateway"
+        ? resolve({ok:false, status:502})
+        : reject(new TypeError("disconnected"));
+    });
+    return stage === "body" ? { ...ok(), json:() => stalled } : stalled;
+  });
+  const result = (stage === "catalog" ? request(signed, path, "GET")
+    : request(signed,"activity","POST",{ action:"test" })).catch(e => e.name);
+  await tick(1);
+  expect(requests()).toHaveLength(1);
+  event("offline");
+  event("online");
+  expect(await request(signed,path,"GET")).toEqual({current:true});
+  expect(requests()).toHaveLength(2);
+  if (stage === "catalog") await tick(121);
+  else finish();
+  expect(await result).toEqual(stage === "catalog" ? {current:true} : stage === "gateway" ? "Error" : "TypeError");
+  expect(await request(signed,path,"GET")).toEqual({current:true});
+  expect(requests().filter(([,opts]) => opts.method === "POST")).toHaveLength(stage === "catalog" ? 0 : 1);
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/health")).map(([url])=>url))
+    .toEqual([main+"/health",main+"/health"]);
+  expect(requests().every(([url]) => url.startsWith(main+"/food/"))).toBe(true);
+});

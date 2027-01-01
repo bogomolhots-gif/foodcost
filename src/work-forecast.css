@@ -1,0 +1,30 @@
+.sheet:has(.work-forecast) {max-height:min(94dvh,100%); overscroll-behavior:contain}
+.sheet:has(.work-forecast) .sheet-hd {padding-block:8px; z-index:1; gap:6px}
+.work-forecast {font-size:15px; line-height:1.4; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+.work-forecast p, .work-forecast small {display:block; font-size:14px; color:var(--sec)}
+.work-forecast p {margin:8px 0}
+.work-forecast .wf-line {display:flex; align-items:baseline; flex-wrap:wrap; gap:3px 8px; justify-content:space-between}
+.work-forecast .wf-line b:last-child {margin-left:auto}
+.work-forecast .wf-fields {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+.work-forecast .wf-fields label {font-size:14px}
+.work-forecast :is(input:not([type=checkbox]),select) {border:none; font-size:16px; border-radius:12px; box-shadow:var(--shadow);
+  color:var(--blue); background:var(--group); min-height:44px; width:100%; min-width:0; padding:8px 10px; margin:4px 0}
+.work-forecast select {cursor:pointer}
+.work-forecast .wf-packs {display:flex; align-items:center; gap:9px; min-height:44px; cursor:pointer}
+.work-forecast .wf-packs input {margin:0; width:22px; height:22px; accent-color:var(--action-blue)}
+.work-forecast .wf-card {padding:12px 14px; border-radius:14px; background:var(--group); box-shadow:var(--shadow)}
+.work-forecast .wf-total strong {display:block; font-size:26px; letter-spacing:-.03em}
+.work-forecast .wf-total p:last-child {margin-bottom:0}
+.work-forecast .wf-warning {color:var(--mid-text)}
+.work-forecast .wf-list {padding-block:0}
+.work-forecast .wf-detail {padding-bottom:10px}
+.work-forecast .wf-line input:not([type=checkbox]) {width:106px; background:var(--fill); text-align:center}
+.work-forecast .wf-list details+details {border-top:1px solid var(--sep)}
+.work-forecast :is(summary,button,a) {display:block; font-size:15px; min-height:44px; border:0; padding:11px 0;
+  cursor:pointer; font-weight:550; color:var(--blue); background:none; text-decoration:none; text-align:left}
+.work-forecast button:disabled {color:var(--sec); cursor:default}
+.work-forecast :is(input,select,summary,button,a):focus-visible {outline:2px solid var(--blue); outline-offset:1px}
+.work-forecast summary::-webkit-details-marker {display:none}
+.work-forecast summary small:first-of-type:after, .work-forecast .wf-method summary:after {content:" ⌄"; color:var(--blue)}
+.work-forecast details[open] summary small:first-of-type:after, .work-forecast .wf-method[open] summary:after {content:" ⌃"}
+.work-forecast a {margin-top:12px; text-align:center; border-radius:12px; background:var(--action-blue); color:white}

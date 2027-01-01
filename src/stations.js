@@ -9,7 +9,7 @@ import { detachedTransferHistory, validTransferJournal } from "./stock-transfers
 import { expireCountSheets, validCountJournal } from "./count-sheets.js";
 import { readActionLog } from "./activity-log.js";
 
-export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales"];
+export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales", "workSchedule"];
 
 const ACCOUNT_FIELDS = ["profile", "queue", "venueId", "venueArchives"];
 const CALCULATION_FIELDS = Object.keys(DEFAULTS).filter(key => !ACCOUNT_FIELDS.includes(key));

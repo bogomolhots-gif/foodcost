@@ -32,6 +32,8 @@ import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
 import { interstitialBlockId, openAdsgram } from "./adsgram.js";
 import { buildPurchasePlan, collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 import SupplierBaskets from "./SupplierBaskets.jsx";
+import WorkForecast from "./WorkForecast.jsx";
+import { savedSchedule, workSnapshot } from "./work-forecast.js";
 import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
   guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
 import { recordFoodActivity, useFoodReward } from "./food-reward.js";
@@ -1599,7 +1601,7 @@ function FoodCostStation({ tg, current }) {
     openSheet(event, "period");
   };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "transfer", "counts", "activity", "resume-count"].includes(sheet)) return;
+    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "transfer", "counts", "activity", "resume-count", "work-forecast"].includes(sheet)) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
@@ -2267,9 +2269,12 @@ function FoodCostStation({ tg, current }) {
   const closePeriod = async () => {
     if (needsReportFix) return;
     const missing = shelf.unmeasuredCount;
+    const workUsage = workSnapshot(d, shelf);
+    const workNote = workUsage ? ` Для прогноза сохраним расход по ${workUsage.rows.length} из ${shelf.rows.length} позиций.`
+      : d.workSchedule ? " Рабочие дни или замеры не подтверждены. В прогноз этот период не войдёт." : "";
     const note = (missing ? ` Позиции без замера (${missing}) перейдут с расчётным остатком.` : "") +
       (shelf.openingPricesMissing ? ` Без начальной цены ещё ${aromas(shelf.openingPricesMissing)}.` : "");
-    if (!(await confirmDiscard("Закрыть период? Перенесём остатки, обнулим поставки." + note + countNoteForClose))) return;
+    if (!(await confirmDiscard("Закрыть период? Перенесём остатки, обнулим поставки." + note + workNote + countNoteForClose))) return;
     const inv = Object.fromEntries(shelf.rows.map(r => [r.key, { start: String(r.stockNow), end: "" }]));
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
@@ -2281,6 +2286,7 @@ function FoodCostStation({ tg, current }) {
     const snap = {
       ...(soldMenu && { soldMenu }),
       ...(basis && { menuBasis: basis }),
+      ...(workUsage && { workUsage }),
       ...(!variance.error && !variance.pending.length && { menuOver: { grams: variance.overG, rubles: variance.overRub } }),
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       unmeasuredCount: missing, salesRecorded: filled(d.factHookahs),
@@ -2298,7 +2304,7 @@ function FoodCostStation({ tg, current }) {
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
     recordEdit((p) => p === d ? ({
-      ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "", menuSales: {},
+      ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "", menuSales: {}, workSchedule: null,
       history: [snap, ...(p.history || [])].slice(0, 24),
       previousInvoiceFiles: rememberInvoiceFiles(snap.id, invoices),
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
@@ -3316,6 +3322,10 @@ function FoodCostStation({ tg, current }) {
               {shelf.invalidDays && <div className="row alert" role="alert">
                 Укажите срок от одного дня для расчёта закупки и закрытия периода.
               </div>}
+              {shelf.rows.length > 0 && <Tap onClick={event => openSheet(event, "work-forecast")}>Прогноз по рабочим дням</Tap>}
+              {d.workSchedule && <div className="row block">{savedSchedule(d)
+                ? `В прогнозе · рабочих дней ${d.workSchedule.count}`
+                : "Период изменился. Уточните дни работы в прогнозе."}</div>}
             </Section>
 
             {shelf.rows.length > 0 && <MeasurementCard csv={measurementCsv} state={measurements} plan={measurementPlan}
@@ -3918,6 +3928,11 @@ function FoodCostStation({ tg, current }) {
       </ModalSheet>}
       {sheet === "venue-report" && d.venueArchives.length > 0 && <ModalSheet label="Сводка сети по периодам" close={() => setSheet(null)}>
         <VenueReport key={d.venueId} station={d} />
+      </ModalSheet>}
+      {sheet === "work-forecast" && <ModalSheet label="Прогноз закупки" close={dismissSheet}>
+        <WorkForecast key={d.venueId} station={d} shelf={shelf}
+          onSave={workSchedule => setD(current => current === d ? { ...current, workSchedule } : current)}
+          onMeasure={key => { sheetOpener.current = null; setSheet(null); measureIngredient(key); }} />
       </ModalSheet>}
       {sheet === "menu-periods" && <ModalSheet label="Продажи по периодам" close={() => setSheet(null)}>
         <MenuPeriods key={d.venueId} venue={d.venueId} name={d.profile.venue || "Заведение"}

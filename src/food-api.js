@@ -75,13 +75,14 @@ async function send(request, canRetry) {
           remaining() >= 400 && !globalThis.document?.hidden && globalThis.navigator?.onLine !== false) cancel();
     }, 120);
   };
-  let origin, response;
+  let origin, response, sentRevision;
   try {
     const choice = route.choose();
     const selected = typeof choice === "string" ? choice : await wait(choice);
     // A suspended WebView may finish /health before running its overdue timer.
     if (expired()) throw new DOMException("Aborted", "AbortError");
     origin = selected;
+    sentRevision = route.revision;
     // A superseded search must not send its signed request after the probes finish.
     if (controller.signal.aborted || !sameLaunch()) throw new DOMException("Aborted", "AbortError");
     // Reserve room for one fresh route only when the first handshake was fast.
@@ -102,7 +103,7 @@ async function send(request, canRetry) {
       ["TypeError", "NetworkError", "AbortError"].includes(error?.name);
     const gateway = [502, 504].includes(response?.status);
     if (origin && !signal?.aborted && sameLaunch() && (!response || (response.ok && disconnected) || gateway)) {
-      route.failed(origin);
+      route.failed(origin, sentRevision);
       if (canRetry && (disconnected || gateway) && remaining() >= 400 && !expired()) {
         return send(request, false);
       }
