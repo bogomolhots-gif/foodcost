@@ -14,7 +14,9 @@ import InvoiceTable from "./InvoiceTable.jsx";
 import { chooseTableHeader, inferTableColumns, previewTableInvoice, tableOptions, tableUnit } from "./invoice-table.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
-import { readMixRecipe } from "./recipe-paste.js";
+import { reviewMixRecipe } from "./recipe-paste.js";
+import { recipeBatch } from "./recipe-batch.js";
+import RecipeBatch from "./RecipeBatch.jsx";
 import { readRecipeLink } from "./recipe-link.js";
 import RecipeScan from "./RecipeScan.jsx";
 import VenueHelp from "./VenueHelp.jsx";
@@ -985,13 +987,14 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onM
   </Section>;
 }
 
-function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure, setPendingRecipes, session }) {
+function MixQuote({ incoming, onDismissIncoming, draft, shelf, arrivals, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure, setPendingRecipes, session }) {
   const [expanded, setExpanded] = useState(!!incoming);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [shown, setShown] = useState(6);
   const [pasteOpen, setPasteOpen] = useState(!!incoming);
   const [pasted, setPasted] = useState(incoming || "");
+  const [batchSize, setBatchSize] = useState("1");
   const [fromGuest, setFromGuest] = useState(false);
   const [addingToMenu, setAddingToMenu] = useState(false);
   const [menuNotice, setMenuNotice] = useState("");
@@ -1014,7 +1017,10 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
   const choosing = !pasteOpen && (pickerOpen || draft.length === 0);
   const available = choosing ? shelf.rows.filter(row => !selected.has(row.key)) : [];
   const canAdd = !choosing && !pasteOpen && shelf.rows.some(row => !selected.has(row.key));
-  const pastedRecipe = pasteOpen && pasted.trim() ? readMixRecipe(pasted, shelf.rows) : null;
+  const pastedRecipe = pasteOpen && pasted.trim() ? reviewMixRecipe(pasted, shelf.rows) : null;
+  const batch = pastedRecipe?.lines
+    ? recipeBatch(pastedRecipe, priceMix(pastedRecipe.lines, cost), arrivals, batchSize, invalidCost)
+    : null;
   const terms = search.toLocaleLowerCase("ru").replaceAll("ё", "е").trim().split(/\s+/).filter(Boolean);
   const choices = choosing ? available.filter((row) => {
     const label = mixFlavorLabel(row).toLocaleLowerCase("ru").replaceAll("ё", "е");
@@ -1031,6 +1037,7 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
   function closePaste() {
     if (incoming) onDismissIncoming();
     setFromGuest(false);
+    setBatchSize("1");
     setPasted("");
     setPasteOpen(false);
   }
@@ -1042,7 +1049,7 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
         setFromGuest(true);
         setPasteOpen(true);
       }}/>}
-      {quote.lines.map(line => (
+      {!pasteOpen && quote.lines.map(line => (
         <div className="quote-ingredient" key={line.key}>
           <Field label={line.label} hint={recipeIssue(line) ?? `${f(line.price, 2)} ₽/г`}
             unit="г" value={line.grams} placeholder="0"
@@ -1079,15 +1086,13 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
         </label>
         {pastedRecipe?.error && <div className="row alert" role="status">{pastedRecipe.error}</div>}
         {pastedRecipe && !pastedRecipe.error && <>
-          <Stat label="Общий вес рецепта" value={`${weight(pastedRecipe.total)} г`} />
-          {pastedRecipe.lines.map(line => <Stat key={line.key} label={line.copiedLabel}
-            note={`На полке ${line.label}`} value={`${weight(Number(line.grams))} г`} />)}
+          <Stat label="Общий вес рецепта" value={`${pastedRecipe.total.toLocaleString("ru-RU", { maximumFractionDigits: 6 })} г`} />
+          <RecipeBatch value={batchSize} onChange={setBatchSize} plan={batch} replace={draft.length > 0} />
           {pastedRecipe.missing.length > 0 && <div className="row block alert" role="status">
             Сверьте позиции с вашей полкой или добавьте их вручную.
-            <ul className="measurement-problems">{pastedRecipe.missing.map((label, i) => <li key={i}>{label}</li>)}</ul>
           </div>}
         </>}
-        <Tap disabled={!pastedRecipe || !!pastedRecipe.error || pastedRecipe.missing.length > 0} onClick={() => {
+        <Tap disabled={!batch || !!batch.error || pastedRecipe.missing.length > 0} onClick={() => {
           const next = pastedRecipe.lines.map(({ key, label, grams }) => ({ key, label, grams }));
           onChange(next, null, true);
           setPickerOpen(false);
@@ -1096,9 +1101,9 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
         <Tap tone="sub" onClick={closePaste}>Отменить вставку</Tap>
       </>}
       {!pasteOpen && <RecipeStock capacity={quote.capacity} onMeasure={!addingToMenu && onMeasure} />}
-      {quote.lines.some(line => line.price === null && !line.missing && !line.invalidStart) &&
+      {!pasteOpen && quote.lines.some(line => line.price === null && !line.missing && !line.invalidStart) &&
         <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
-      {invalidCost && draft.length > 0 ? <div className="empty" role="status">Исправьте параметры расчёта, чтобы увидеть стоимость микса.</div>
+      {pasteOpen ? null : invalidCost && draft.length > 0 ? <div className="empty" role="status">Исправьте параметры расчёта, чтобы увидеть стоимость микса.</div>
       : quote.total !== null ? <>
         <Stat label={`Табак · ${weight(quote.grams)} г`} value={`${money(quote.tobacco, 1)} ₽`} />
         <Stat label="Уголь, чаши, расходники" value={`${money(quote.extras, 1)} ₽`} />
@@ -1108,7 +1113,7 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
       </> : quote.lines.length > 0 && <div className="empty" role="status">
         {quote.lines.some(line => line.missing || line.invalidStart) ? "Для расчёта проверьте остатки на полке."
           : "Для расчёта укажите вес и цену каждого аромата."}</div>}
-      {quote.lines.length > 0 && quote.lines.every(line => line.weight > 0) && (addingToMenu ?
+      {(!pasteOpen || addingToMenu) && quote.lines.length > 0 && quote.lines.every(line => line.weight > 0) && (addingToMenu ?
         <MenuFields initial={{ price: cost.price > 0 ? String(cost.price) : "" }} submit="Сохранить чашу" setPendingRecipes={setPendingRecipes}
           session={session} usedNames={new Set(menu.map(row => menuNameKey(row.name)))} onClose={finish}
           onSave={fields => { if (onMenuAdd(fields)) { finish(); setMenuNotice("Чаша сохранена в меню"); } }} />
@@ -3578,7 +3583,7 @@ function FoodCostStation({ tg, current }) {
         {(tab === "cost" || pendingRecipes > 0) && (
           <div key={recipeSession} hidden={tab !== "cost"}>
             <MixQuote key={`mix-${d.venueId}`} incoming={recipePreview && recipePreview.venue === d.venueId ? recipePreview.text : ""}
-              onDismissIncoming={()=>setRecipePreview(null)} draft={d.mixQuote} shelf={shelf} cost={c} onChange={changeMix}
+              onDismissIncoming={()=>setRecipePreview(null)} draft={d.mixQuote} shelf={shelf} arrivals={d.arrivals} cost={c} onChange={changeMix}
               priceMix={priceMix} onFinish={commitCostEdit} setPendingRecipes={setPendingRecipes} session={newDraft}
               onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
               model={mixModel} invalidCost={needsCostFix} onMeasure={measureIngredient}

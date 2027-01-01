@@ -1,0 +1,47 @@
+.recipe-batch {
+  padding: 10px 16px 12px;
+  border-block: 1px solid var(--sep);
+  color: var(--label);
+  font-size: 15px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.recipe-batch .rb-pair {
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:2px 8px;
+}
+.recipe-batch > .rb-pair {align-items:center; font-size:16px}
+.recipe-batch .rb-stepper {display:flex; align-items:center; border-radius:12px; background:var(--fill)}
+.recipe-batch :is(button,input,summary) {
+  color:var(--blue);
+  min-height:44px;
+  background:none;
+  border:0;
+  padding:0;
+  font-size:16px;
+  font-weight:550;
+  cursor:pointer;
+}
+.recipe-batch .rb-stepper button {width:44px; font-size:23px}
+.recipe-batch .rb-stepper button:disabled {color:var(--ter); cursor:default}
+.recipe-batch .rb-stepper input {width:52px; text-align:center; color:var(--label); cursor:text}
+.recipe-batch :is(input,button,summary):focus-visible {outline:2px solid var(--blue); outline-offset:-2px; border-radius:10px}
+.recipe-batch .rb-summary {background:var(--fill); padding:12px; border-radius:14px; margin-top:10px}
+.recipe-batch .rb-summary strong {font-size:17px}
+.recipe-batch .rb-summary .rb-pair {margin-top:5px}
+.recipe-batch .rb-total {border-top:1px solid var(--sep); padding-top:7px; font-size:16px}
+.recipe-batch .rb-ok {color:var(--ok-text)}
+.recipe-batch .rb-warning {color:var(--mid-text)}
+.recipe-batch .rb-short {color:var(--warn-text)}
+.recipe-batch .rb-max {text-align:left; width:100%}
+.recipe-batch ol {list-style:none; margin:0; padding:0}
+.recipe-batch li {padding:10px 0; color:var(--sec); border-bottom:1px solid var(--sep)}
+.recipe-batch li b {color:var(--label)}
+.recipe-batch li .rb-pair {font-size:16px; margin-bottom:3px}
+.recipe-batch summary {padding:11px 0}
+.recipe-batch p {font-size:14px; color:var(--sec); margin:0}
+.recipe-batch details p {margin-bottom:10px}
