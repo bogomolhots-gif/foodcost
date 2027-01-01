@@ -150,36 +150,38 @@ function SalesPreview({ menu, station, file, preview, patch, apply }) {
   </div>;
 }
 
-function SalesFile({ menu, station, onSales, onPendingSales, children }) {
-  const [file, setFile] = useState(null);
+function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
+  const local = useState(null);
+  const [file, setFile] = salesImport ?? local;
+  const [applied, setApplied] = useState('');
   const [opened, setOpened] = useState(false);
   const input = useRef(null);
-  const request = useRef(0);
-  const preview = useMemo(() => file?.table && previewMenuSales(menu, file.table, file.decisions),
-    [menu, file?.table, file?.decisions]);
-  const pending = Boolean(file?.loading || preview?.groups);
-  React.useLayoutEffect(() => {
-    if (!pending || !onPendingSales) return;
-    onPendingSales(true);
-    return () => onPendingSales(false);
-  }, [pending, onPendingSales]);
+  const changed = file?.table && file.scope !== scope;
+  const preview = useMemo(() => !changed && file?.table && previewMenuSales(menu, file.table, file.decisions),
+    [changed, menu, file?.table, file?.decisions]);
+  const pending = Boolean(file?.loading || changed || preview?.groups);
   const read = async event => {
     const source = event.target.files?.[0];
     event.target.value = '';
     if (!source) return;
-    const id = ++request.current;
+    setApplied('');
     if (source.size > 5_000_000) return setFile({ error: 'Подойдёт файл до 5 МБ.' });
-    setFile({ loading: true });
+    // Identity survives navigation within this station. Clearing, replacing
+    // or switching stations invalidates even a read from an unmounted tab.
+    const request = { loading: true };
+    const finish = next => setFile(current => current === request ? next : current);
+    setFile(request);
     try {
       const table = await readSpreadsheet(await source.arrayBuffer(), source.name, { menuSales: true });
-      if (id === request.current) setFile({ table, name: source.name, till: station.factHookahs ?? '', decisions: new Map() });
+      finish({ table, scope, name: source.name, till: station.factHookahs ?? '', decisions: new Map() });
     } catch {
-      if (id === request.current) setFile({ error: 'Не удалось прочитать файл. Сохраните таблицу в CSV или Excel.' });
+      finish({ error: 'Не удалось прочитать файл. Сохраните таблицу в CSV или Excel.' });
     }
   };
   const apply = (sales, till) => {
     onSales(sales, till);
-    setFile({ applied: 'Записано · ' + number(preview.total) + ' шт. Пропущено · ' + number(preview.excluded) + ' шт.' });
+    setFile(null);
+    setApplied('Записано · ' + number(preview.total) + ' шт. Пропущено · ' + number(preview.excluded) + ' шт.');
   };
   return <>
     <details className="sr-details" onToggle={event => setOpened(event.currentTarget.open)}>
@@ -193,23 +195,36 @@ function SalesFile({ menu, station, onSales, onPendingSales, children }) {
       <button onClick={() => input.current.click()}>{preview?.groups ? 'Выбрать другой файл' : 'Выбрать Excel или CSV'}</button>
     </details>
     {file?.loading && <p role="status">Читаем таблицу…</p>}
-    {file?.applied && <p role="status">{file.applied}</p>}
+    {applied && <p role="status">{applied}</p>}
+    {changed && <>
+      <p role="alert">Изменился период, меню или итог продаж. Верните прежние значения или сверьте файл заново.
+        При новой сверке прежние сопоставления и введённый итог сбросятся.</p>
+      <button type="button" onClick={() => setFile({ ...file, scope, decisions: new Map(), till: station.factHookahs ?? '' })}>
+        Сверить файл заново
+      </button>
+    </>}
     {preview?.groups ? <SalesPreview menu={menu} station={station} file={file} preview={preview}
       patch={changes => setFile(current => ({ ...current, ...changes }))} apply={apply} />
       : (file?.error || preview?.error) && <p role="alert">{file.error || preview.error}</p>}
-    {file && !file.applied && <button onClick={() => { request.current++; setFile(null); }}>Отменить импорт</button>}
+    {file && <button onClick={() => setFile(null)}>Отменить импорт</button>}
     {!pending && children}
   </>;
 }
 
-function Variance({ onMenu, onPendingSales, ...props }) {
+function Variance({ onMenu, salesImport, ...props }) {
   const { station, menu } = props;
+  if ((!menu.length || !props.shelf.rows.length) && salesImport?.[0]) return <>
+    <p role="alert">Для продолжения сверки нужны полка и рецепты этой точки. Черновик остался в этом окне.</p>
+    <button type="button" onClick={() => salesImport[1](null)}>Отменить импорт</button>
+  </>;
   if (!menu.length) return <>
     <p>Сохраните рецепты в меню на шаге «3 Расчёт». После ввода продаж сравним расход каждого аромата с нормой.</p>
     <button onClick={onMenu}>К расчёту чаши</button>
   </>;
-  const scope = JSON.stringify([station.venueId, station.history?.[0]?.id, station.days, menu.map(row => [row.id, row.name])]);
-  return <SalesFile key={scope} menu={menu} station={station} onSales={props.onSales} onPendingSales={onPendingSales}>
+  const context = JSON.stringify([station.venueId, station.history?.[0]?.id, station.days, menu.map(row => [row.id, row.name])]);
+  // Editing cash totals in the normal form must not remount its input.
+  const scope = JSON.stringify([context, station.factHookahs, station.menuSales]);
+  return <SalesFile key={context} scope={scope} menu={menu} station={station} onSales={props.onSales} salesImport={salesImport}>
     <CurrentVariance {...props} />
   </SalesFile>;
 }
@@ -300,7 +315,9 @@ function PriceChanges({ station }) {
 }
 
 export default function StockReview(props) {
-  const [screen, setScreen] = useState(props.openSales ? 'variance' : '');
+  const file = props.salesImport?.[0];
+  const [screen, setScreen] = useState(props.openSales || file?.table || file?.loading ? 'variance' : '');
+  React.useEffect(() => { if (props.openSales) setScreen('variance'); }, [props.openSales]);
   const [date, setDate] = useState(() => dateForPurchaseForm());
   const [delivery, setDelivery] = useState('1');
   return <div className="stock-review">

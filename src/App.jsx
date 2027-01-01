@@ -1179,7 +1179,7 @@ function ReportInterest({ signed, interested, busy, error, request }) {
   </Section>;
 }
 
-function VenueSheet({ station, onOpen, onCreate, onClose, onReport, onTransfer, busy, reportInterest, reviewMeasurements, reviewEntry }) {
+function VenueSheet({ station, onOpen, onCreate, onClose, onReport, onTransfer, busy, reportInterest, reviewMeasurements, reviewEntry, reviewDrafts }) {
   const [adding, setAdding] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [name, setName] = useState("");
@@ -1193,6 +1193,7 @@ function VenueSheet({ station, onOpen, onCreate, onClose, onReport, onTransfer, 
   return <ModalSheet label="Заведения" close={onClose}>
     <Section>
       <Stat label={current || "Заведение"} note="Текущее заведение" />
+      {reviewDrafts}
       {reviewMeasurements}
       {reviewEntry}
       {others.map(venue => <button key={venue.id} type="button" className="row tap venue-option" disabled={busy}
@@ -1260,7 +1261,9 @@ const openingProblem = {
   price: "проверьте цену за грамм, например 8,50",
 };
 
-function OpeningStock({ rows, apply }) {
+// The inventory tab unmounts while a report is open. Keep the form and the
+// optional grid with this station session only, never in the saved station.
+function useOpeningStock(rows) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(emptyOpeningStock);
   const [file, setFile] = useState(null);
@@ -1271,6 +1274,16 @@ function OpeningStock({ rows, apply }) {
     [OPENING_HEADERS, [draft.name, draft.brand, draft.weight, draft.price]], rows) : null, [open, draft, rows]);
   const importPlan = useMemo(() => open && file?.grid ? previewOpeningStock(file.grid, rows) : null, [open, file, rows]);
   const update = patch => { setDraft(current => ({ ...current, ...patch })); setMessage(""); };
+  const dirty = Boolean(draft.name.trim() || draft.weight.trim() || draft.price.trim() ||
+    draft.brand.trim() !== (draft.previousBrand || "").trim());
+  const pending = dirty || Boolean(file?.loading || file?.grid);
+  const cancelFile = () => { request.current++; setFile(null); };
+  const clear = () => {
+    cancelFile();
+    setOpen(false);
+    setDraft(emptyOpeningStock);
+    setMessage("");
+  };
 
   async function readOpening(file) {
     if (!file) return;
@@ -1286,6 +1299,13 @@ function OpeningStock({ rows, apply }) {
     }
   }
 
+  return { open, setOpen, draft, setDraft, file, message, setMessage, update, manual, importPlan,
+    pending, dirty, readOpening, cancelFile, clear };
+}
+
+function OpeningStock({ session, apply }) {
+  const { open, setOpen, draft, setDraft, file, message, setMessage, update, manual, importPlan,
+    pending, dirty, readOpening, cancelFile } = session;
   function add(changes) {
     if (!changes.length) return;
     apply(changes);
@@ -1296,12 +1316,13 @@ function OpeningStock({ rows, apply }) {
     <button type="button" className="row tap" aria-expanded={open} onClick={() => setOpen(value => !value)}>
       {open ? "Свернуть начальные остатки" : "Добавить начальные остатки"}
     </button>
+    {pending && <div className="row block"><small>Черновик только в этом окне. В расчёт попадут внесённые позиции.</small></div>}
     {open && <>
       <form onSubmit={event => {
         event.preventDefault();
         if (!manual.changes?.length) return;
         add(manual.changes);
-        setDraft(current => ({ ...emptyOpeningStock, brand: current.brand }));
+        setDraft(current => ({ ...emptyOpeningStock, brand: current.brand, previousBrand: current.brand }));
       }}>
         <Text label="Аромат на полке" value={draft.name} onChange={name => update({ name })} placeholder="Например, Mint" />
         <Text label="Бренд аромата" value={draft.brand} onChange={brand => update({ brand })} placeholder="Необязательно" />
@@ -1310,6 +1331,9 @@ function OpeningStock({ rows, apply }) {
         {draft.name.trim() && draft.weight.trim() && manual.problems[0] &&
           <div className="row alert" role="status">{openingProblem[manual.problems[0].reason]}</div>}
         <button type="submit" className="row tap" disabled={!manual.changes?.length}>Внести остаток</button>
+        {dirty && <button type="button" className="row tap sub" onClick={() => {
+          setDraft(emptyOpeningStock); setMessage("");
+        }}>Очистить строку остатка</button>}
       </form>
       <a className="row tap sub" download="foodcost-начальные-остатки.csv"
         href={"data:text/csv;charset=utf-8," + encodeURIComponent(openingStockCsv)}>Скачать шаблон начальных остатков</a>
@@ -1329,11 +1353,11 @@ function OpeningStock({ rows, apply }) {
             <li key={line}>{line}. {name ? `${name} · ` : ""}{openingProblem[reason]}</li>
           ))}</ul>
         </div>}
-        <Tap disabled={!importPlan.changes.length} onClick={() => { add(importPlan.changes); setFile(null); }}>
+        <Tap disabled={!importPlan.changes.length} onClick={() => { add(importPlan.changes); cancelFile(); }}>
           Добавить начальные позиции
         </Tap>
       </>}
-      {file && <Tap tone="sub" onClick={() => { request.current++; setFile(null); }}>Отменить загрузку остатков</Tap>}
+      {file && <Tap tone="sub" onClick={cancelFile}>Отменить загрузку остатков</Tap>}
     </>}
     {message && <div className="row" role="status">{message}</div>}
   </Section>;
@@ -1554,7 +1578,9 @@ function FoodCostStation({ tg, current }) {
   const [usageLimit, setUsageLimit] = useState(SUMMARY_PAGE_SIZE);
   const [purchaseLimit, setPurchaseLimit] = useState(SUMMARY_PAGE_SIZE);
   const [measurements, setMeasurements] = useState(null);
-  const [pendingSales, setPendingSales] = useState(false);
+  const salesImport = useState(null);
+  const [salesFile, setSalesFile] = salesImport;
+  const pendingSales = Boolean(salesFile?.loading || salesFile?.table);
   const [pendingRecipes, setPendingRecipes] = useState(0);
   const [recipeSession, setRecipeSession] = useState(0);
   const editDraft = useRecipeSession(true, d, pilotLaunch?.userId, current);
@@ -1924,6 +1950,7 @@ function FoodCostStation({ tg, current }) {
   };
 
   const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
+  const opening = useOpeningStock(shelf.rows);
   const saveMenuRecipe = (fields, id) => {
     const previous = id ? menu.find(row => row.id === id) : null;
     const entry = menuRecipe({ ...fields, id: id ?? uniqueId(), parts: previous?.parts ?? d.mixQuote });
@@ -2181,6 +2208,8 @@ function FoodCostStation({ tg, current }) {
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
   const clearPeriodDrafts = () => {
+    opening.clear();
+    setSalesFile(null);
     copyAttempt.current++;
     setCopyReceipt(null);
     invoiceRead.current++;
@@ -2197,7 +2226,24 @@ function FoodCostStation({ tg, current }) {
   // A native confirmation may arrive after changing the form, file or venue.
   const discardRequest = useRef(null);
   React.useLayoutEffect(() => { discardRequest.current = null; },
-    [d, tab, sheet, measurements, pendingSales, pendingRecipes, editDraft.offer, newDraft.offer, imp, entry, receiptDraft, backupPreview]);
+    [d, tab, sheet, measurements, salesFile, opening.draft, opening.file, pendingRecipes, editDraft.offer, newDraft.offer, imp, entry, receiptDraft, backupPreview]);
+  const reviewDraft = target => {
+    sheetOpener.current = null;
+    setSheet(null);
+    setTab("inv");
+    setGuideTarget({ id: target });
+  };
+  const reviewDrafts = (pendingSales || opening.pending) && <>
+    <div className="row" role="status"><span className="lb">
+      <b>Не внесено в расчёт</b>
+      <small>При смене заведения, закрытии или возврате периода черновики удалятся. До этого можно вернуться к проверке.</small>
+    </span></div>
+    {opening.pending && <Tap onClick={() => {
+      opening.setOpen(true);
+      reviewDraft(guideTargets.opening.id);
+    }}>Проверить начальные остатки</Tap>}
+    {pendingSales && <Tap onClick={() => reviewDraft("food-stock-review")}>Продолжить сверку продаж</Tap>}
+  </>;
   const pendingMeasurements = measurements?.loading ? "Файл замеров ещё читается"
     : measurementPlan?.changes?.length ? `Не записано замеров · ${f(measurementPlan.changes.length)}`
     : measurementPlan?.problems?.length ? `Строк для проверки · ${f(measurementPlan.problems.length)}` : "";
@@ -2228,6 +2274,7 @@ function FoodCostStation({ tg, current }) {
   </>;
   const editWarning = changedReceipt ? " Правки поставки не сохранятся." : "";
   const draftWarning = (pendingMeasurements ? " Замеры из файла не запишутся." : "")
+    + (opening.pending ? " Начальные остатки из черновика не запишутся." : "")
     + (pendingSales ? " Продажи из файла не запишутся." : "")
     + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
     + editWarning;
@@ -3306,7 +3353,7 @@ function FoodCostStation({ tg, current }) {
               text="Впишите по каждому аромату: сколько было в начале периода и сколько осталось сейчас. Разницу с учётом поставок приложение посчитает само."
               status={shelf.anyCounted ? `Пересчитано ароматов: ${shelf.rows.filter((r) => r.counted && !r.invalidCount).length} из ${shelf.rows.length}` : "Пересчёт ещё не начат"} />
 
-            <OpeningStock key={`opening-${d.venueId}`} rows={shelf.rows} apply={changes =>
+            <OpeningStock key={`opening-${d.venueId}`} session={opening} apply={changes =>
               recordEdit(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current,
                 { kind: "opening", count: changes.length })} />
             <Section>
@@ -3329,10 +3376,10 @@ function FoodCostStation({ tg, current }) {
             {shelf.rows.length > 0 && <MeasurementCard csv={measurementCsv} state={measurements} plan={measurementPlan}
               onFile={readMeasurements} onApply={applyMeasurements} onCancel={clearMeasurements} />}
 
-            {shelf.rows.length > 0 && <Section id="food-stock-review" title="Контроль склада">
+            {(shelf.rows.length > 0 || pendingSales) && <Section id="food-stock-review" title="Контроль склада">
               <StockReview key={d.venueId} station={d} shelf={shelf} menu={menu} onMeasure={measureIngredient}
                 openSales={guideTarget?.id === "food-stock-review"}
-                onPendingSales={setPendingSales}
+                salesImport={salesImport}
                 onSales={(input, till) => {
                   const edit = current => current === d
                     ? { ...current, menuSales: readMenuSales(menu, input), factHookahs: till ?? d.factHookahs } : current;
@@ -3535,6 +3582,7 @@ function FoodCostStation({ tg, current }) {
                 <Section id={guideTargets.closing.id} label="Закрытие периода"
                   footer="Остаток «осталось» станет новым «было», поставки обнулятся, цена грамма сохранится.">
                   {sheet !== "venues" && reviewMeasurements}
+                  {sheet !== "venues" && reviewDrafts}
                   <Tap onClick={closePeriod} disabled={needsReportFix}>Закрыть период и начать новый</Tap>
                 </Section>
               </>
@@ -3745,6 +3793,7 @@ function FoodCostStation({ tg, current }) {
               <Tap onClick={event => openSheet(event, "activity")}>Журнал действий</Tap>
               {(prev || menu.length > 0) && <Tap onClick={event => openSheet(event, "menu-periods")}>Сравнить продажи меню</Tap>}
               {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "venue-report")}>Сводка сети по периодам</Tap>}
+              {sheet !== "venues" && reviewDrafts}
             </Section>
             <Step num="4" title="Отчитайтесь" text={prev ? "Текст, таблица и отправка в базу относятся к текущему периоду."
               : "Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу."} />
@@ -4012,7 +4061,7 @@ function FoodCostStation({ tg, current }) {
       {sheet === "venues" && <VenueSheet station={d} reportInterest={reportInterest}
         onReport={() => setSheet("venue-report")}
         onTransfer={() => setSheet("transfer")}
-        reviewMeasurements={reviewMeasurements} reviewEntry={reviewEntry}
+        reviewMeasurements={reviewMeasurements} reviewEntry={reviewEntry} reviewDrafts={reviewDrafts}
         busy={deleting || sent === "wait"} onOpen={openVenue}
         onCreate={name => openVenue(`venue_${uniqueId()}`, name)} onClose={() => setSheet(null)} />}
     </div>
