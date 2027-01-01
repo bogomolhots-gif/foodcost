@@ -44,6 +44,7 @@ it('сверяет реальное закрытие, переключает п�
   expect(JSON.stringify(closed.history[0])).not.toMatch(/Летний|Управляющий/);
   expect(closed.history[0].soldMenu.remaining).toBe(2062.5);
   click('Сравнить продажи меню');
+  await panel().findByText(/^(Север|Юг)$/);
   expect(panel().getByRole('status')).toHaveTextContent('+791,50 ₽');
   expect(panel().getByRole('status')).toHaveTextContent('Число продаж+635,50 ₽');
   expect(panel().getByRole('status')).toHaveTextContent('Себестоимость-54,00 ₽');
@@ -69,12 +70,14 @@ it('при смене точки не использует рецепты и и�
   await boot({ ...station, venueArchives: [{ id: 'south', name: 'Юг', data: other }] });
   click('4 Отчёт');
   click('Сравнить продажи меню');
+  await panel().findByText(/^(Север|Юг)$/);
   expect(panel().getByText('Север')).toBeVisible();
   expect(panel().queryByText('Закрытое меню')).toBeNull();
   click('Готово');
   click('Сменить заведение');
   click('Открыть Юг');
   click('Сравнить продажи меню');
+  await panel().findByText(/^(Север|Юг)$/);
   expect(panel().getByText('Юг')).toBeVisible();
   expect(panel().getByText(/Сейчас закрыто · 1/)).toBeVisible();
   expect(panel().queryByRole('link')).toBeNull();

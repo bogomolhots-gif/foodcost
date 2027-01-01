@@ -1,9 +1,27 @@
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { stockNotices } from './scripts/stock-notices.mjs'
 import { defineConfig, loadEnv } from 'vite'
 import { foodApiOrigin } from './src/food-origin.js'
 import { PRODUCTION_ORIGIN, RESERVE_ORIGIN } from './src/tbf-route.js'
 import react from '@vitejs/plugin-react'
+
+// WebKit can remember a failed import for the lifetime of the tab. Link
+// retries to this exact build's hashed chunks, without reloading the station.
+const reportImports = {
+  name: 'food-report-imports',
+  apply: 'build',
+  enforce: 'pre',
+  load(id) {
+    if (id !== fileURLToPath(new URL('./src/report-imports.js', import.meta.url))) return
+    return ['WorkForecast', 'MenuPeriods', 'VenueReport'].map(name => {
+      const entry = fileURLToPath(new URL('./src/' + name + '.jsx', import.meta.url))
+      const ref = this.emitFile({ type: 'chunk', id: entry, name, preserveSignature: 'strict' })
+      return `const url${name} = import.meta.ROLLUP_FILE_URL_${ref};
+        export const load${name} = n => import(/* @vite-ignore */ n ? url${name} + '?retry=' + n : url${name});`
+    }).join('\n')
+  },
+}
 
 // The local OCR worker loads <language>.traineddata.gz by name. Keep the
 // language files beside the hashed bundles without preloading them.
@@ -32,7 +50,7 @@ export default defineConfig(({ mode }) => {
   const { VITE_TBF_API_ORIGIN } = loadEnv(mode, import.meta.dirname, 'VITE_TBF_')
   const apiOrigin = foodApiOrigin(VITE_TBF_API_ORIGIN)
   return {
-    plugins: [react(), ocrAssets, {
+    plugins: [react(), ocrAssets, reportImports, {
       name: 'food-api-preconnect',
       transformIndexHtml() {
         const hosts = mode === 'production' && apiOrigin === PRODUCTION_ORIGIN
@@ -47,7 +65,11 @@ export default defineConfig(({ mode }) => {
     build: {
       rollupOptions: {
         output: {
-          manualChunks: { 'react-core': ['react', 'react-dom/client', 'react/jsx-runtime'] },
+          manualChunks: {
+            'react-core': ['react', 'react-dom/client', 'react/jsx-runtime'],
+            // Reuse the same local closing logic on startup and in all reports.
+            'station-core': ['./src/closing-day.js', './src/menu-basis.js', './src/work-observations.js', './src/invoice.js'],
+          },
         },
       },
     },

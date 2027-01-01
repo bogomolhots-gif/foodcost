@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { compareMenuPeriods, factors, menuPeriodCsv, menuPeriodNames } from './menu-periods.js';
-import './menu-periods.css';
+export { default as css } from './menu-periods.css?inline';
 
 const rubles = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = amount => rubles.format((amount || 0) / 100) + ' ₽';

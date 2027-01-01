@@ -13,7 +13,10 @@ const station = { ...DEFAULTS, profile: { venue: 'Север', consent: true, na
 const saved = () => JSON.parse(localStorage.getItem(key));
 const click = name => fireEvent.click(screen.getByRole('button', { name }));
 const change = (name, value) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
-const open = () => click('Прогноз по рабочим дням');
+const open = async () => {
+  click('Прогноз по рабочим дням');
+  await screen.findByLabelText('Работали, дней');
+};
 const panel = () => within(screen.getByRole('dialog', { name: 'Прогноз закупки' }));
 async function boot(patch = {}) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
@@ -30,7 +33,7 @@ afterEach(() => {
 it('отделяет прогноз от календарной закупки, подтверждает только дни и возвращает их с закрытием', async () => {
   await boot();
   const prior = saved();
-  open();
+  await open();
   expect(panel().getByText('Пока нет данных для прогноза')).toBeVisible();
   expect(panel().queryByRole('link')).toBeNull();
   change('Работали, дней', '4');
@@ -48,7 +51,7 @@ it('отделяет прогноз от календарной закупки, 
   const approved = saved();
   expect(approved).toEqual({ ...prior, workSchedule: { venue: 'north', calendar: 7, count: 4, availability: [], verified: false } });
   click('Готово');
-  open();
+  await open();
   expect(panel().getByLabelText('Работали, дней')).toHaveValue('4');
   expect(panel().getByLabelText('Вперёд, дней')).toHaveValue('7');
   click('Готово');
@@ -67,7 +70,7 @@ it('исключает дни отсутствия, не смешивает дв
   const other = { ...DEFAULTS, inv: { Мята: { start: '80', end: '25' } } };
   await boot({ inv: { Мята: { start: '100', end: '0' } },
     venueArchives: [{ id: 'south', name: 'Юг', data: other }] });
-  open();
+  await open();
   change('Работали, дней', '4');
   expect(panel().getByText(/Уточните дни наличия товара/)).toBeVisible();
   fireEvent.click(panel().getByText('Мята'));
@@ -81,14 +84,14 @@ it('исключает дни отсутствия, не смешивает дв
   click('Сменить заведение');
   click('Открыть Юг');
   click('2 Остатки');
-  open();
+  await open();
   expect(panel().getByLabelText('Работали, дней')).toHaveValue('');
   expect(panel().queryByRole('link')).toBeNull();
   click('Готово');
   click('Сменить заведение');
   click('Открыть Север');
   click('2 Остатки');
-  open();
+  await open();
   expect(panel().getByRole('status')).toHaveTextContent('350 г');
   click('Убрать сохранённые дни');
   expect(saved().workSchedule).toBeNull();

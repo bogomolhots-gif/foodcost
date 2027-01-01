@@ -1,5 +1,5 @@
 import { filled, groupedDecimal } from './calc.js';
-import { closingDay } from './venue-report.js';
+import { closingDay } from './closing-day.js';
 import { validStockMove } from './stock-transfers.js';
 import { validCountJournal } from './count-sheets.js';
 import { inventoryLabelKey } from './measurement.js';

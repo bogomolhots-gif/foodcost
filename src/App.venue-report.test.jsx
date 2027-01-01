@@ -44,6 +44,7 @@ it('выбирает общую дату, показывает вклад и с�
   await open({ factHookahs: 'ошибка' });
   const before = saved();
   click(label);
+  await report().findByRole('combobox');
   const select = report().getByRole('combobox', { name: 'Период для сводки сети' });
   expect(select).toHaveValue('2026-12-29/7');
   expect(report().getByRole('region', { name: 'Общий результат' })).toHaveTextContent('22,75%');
@@ -74,7 +75,7 @@ it('открывается из списка заведений и объясн�
   const venues = within(screen.getByRole('dialog', { name: 'Заведения' }));
   expect(venues.getByRole('button', { name: 'Сравнить заведения' })).toBeVisible();
   fireEvent.click(venues.getByRole('button', { name: label }));
-  expect(dialog()).toHaveTextContent('Нет закрытых периодов с датой и длительностью.');
+  expect(await report().findByText('Нет закрытых периодов с датой и длительностью.')).toBeVisible();
   expect(report().queryByRole('combobox')).toBeNull();
   expect(report().queryByRole('link')).toBeNull();
   click('Готово');
@@ -95,6 +96,7 @@ it('включает все точки в расчёт и CSV даже при с
     data: { ...DEFAULTS, history: [{ ...south, id: 'archive-' + i }] } }));
   await open({ venueArchives });
   click(label);
+  await report().findByRole('combobox');
   expect(dialog()).toHaveTextContent('Учтено заведений · 11 из 11');
   expect(report().getByRole('region')).toHaveTextContent('310 000 ₽');
   expect(decodeURIComponent(report().getByRole('link').href).split('\r\n')).toHaveLength(12);
@@ -117,6 +119,7 @@ it('объединяет два настоящих закрытия и пере�
   click('2 Остатки');
   await act(async () => click('Закрыть период и начать новый'));
   click(label);
+  await report().findByRole('combobox');
   expect(report().getByRole('region')).toHaveTextContent('Выручка по меню3 600 ₽');
   expect(report().getByRole('region')).toHaveTextContent('Затраты с замерами1 108 ₽');
   expect(report().getByRole('region')).toHaveTextContent('Разница затрат+50 ₽');
@@ -125,6 +128,7 @@ it('объединяет два настоящих закрытия и пере�
   await act(async () => click('Вернуть последний период'));
   click('4 Отчёт');
   click(label);
+  await report().findByRole('combobox');
   expect(report().queryByRole('link')).toBeNull();
   expect(dialog()).toHaveTextContent('Учтено заведений · 1 из 2');
 });

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { venuePeriods, venueReport, venueReportCsv } from './venue-report.js';
-import './venue-report.css';
+export { default as css } from './venue-report.css?inline';
 
 const format = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
 const number = value => format.format(value === 0 ? 0 : value);

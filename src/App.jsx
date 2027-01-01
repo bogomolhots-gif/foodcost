@@ -23,8 +23,8 @@ import VenueHelp from "./VenueHelp.jsx";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { menuReport, menuReportLines, menuTotals } from "./menu-report.js";
 import MenuReport from "./MenuReport.jsx";
-import { menuBasis } from "./menu-periods.js";
-import MenuPeriods from "./MenuPeriods.jsx";
+import { menuBasis } from "./menu-basis.js";
+import { MenuPeriods, WorkForecast, VenueReport, PrepareReports } from "./DeferredReport.jsx";
 import { useRecipeSession } from "./recipe-session.js";
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
@@ -32,8 +32,7 @@ import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
 import { interstitialBlockId, openAdsgram } from "./adsgram.js";
 import { buildPurchasePlan, collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
 import SupplierBaskets from "./SupplierBaskets.jsx";
-import WorkForecast from "./WorkForecast.jsx";
-import { savedSchedule, workSnapshot } from "./work-forecast.js";
+import { savedSchedule, workSnapshot } from "./work-observations.js";
 import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
   guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
 import { recordFoodActivity, useFoodReward } from "./food-reward.js";
@@ -43,13 +42,12 @@ import StockReview from "./StockReview.jsx";
 import PhotoInvoice from "./PhotoInvoice.jsx";
 import StationDigest from "./StationDigest.jsx";
 import ClosedPeriod, { periodLabels } from "./ClosedPeriod.jsx";
-import VenueReport from "./VenueReport.jsx";
 import StockTransfer from "./StockTransfer.jsx";
 import CountSheets from "./CountSheets.jsx";
 import { trackCountEdits } from "./count-sheets.js";
 import ActivityLog from "./ActivityLog.jsx";
 import { measurementAction, receiptAction, withAction, withSheetAction } from "./activity-log.js";
-import { closingDay } from "./venue-report.js";
+import { closingDay } from "./closing-day.js";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -1601,7 +1599,7 @@ function FoodCostStation({ tg, current }) {
     openSheet(event, "period");
   };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "transfer", "counts", "activity", "resume-count", "work-forecast"].includes(sheet)) return;
+    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "menu-periods", "transfer", "counts", "activity", "resume-count", "work-forecast"].includes(sheet)) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
@@ -3981,6 +3979,9 @@ function FoodCostStation({ tg, current }) {
             </div>
             <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
               {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
+          </Section>
+          <Section title="Работа без сети" footer="Прогноз закупки, продажи меню и сводка сети будут доступны до закрытия или перезагрузки приложения.">
+            <PrepareReports />
           </Section>
           <Section id={guideTargets.backups.id} title="Расчёты и копии" footer={storageLabel}>
             <Tap onClick={exportBackup}>Скачать копию расчётов</Tap>

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { savedSchedule, workForecast, workForecastCsv } from './work-forecast.js';
-import './work-forecast.css';
+export { default as css } from './work-forecast.css?inline';
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
 const rubles = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
