@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { basketCsv, basketLineKey, basketOptions, compareBaskets } from './supplier-baskets.js';
+import MixedBasket from './MixedBasket.jsx';
 import './supplier-baskets.css';
 
 const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -17,7 +18,7 @@ function description(row, count) {
   return 'Товары ' + money(row.goodsCents) + ' · доставка ' + money(row.deliveryCents);
 }
 
-function Ranking({ comparison, count, onOpen }) {
+function Ranking({ comparison, count, onOpen, onMixed }) {
   const [limit, setLimit] = useState(page);
   const { rows, ready, differenceCents } = comparison;
   return <>
@@ -30,6 +31,7 @@ function Ranking({ comparison, count, onOpen }) {
         : <span>Откройте поставщика и задайте условия.</span>}
     </div>
     <p>По выбранным фасовкам и последним закупкам. Уточните цены и наличие перед заказом.</p>
+    <button className="mb-launch" type="button" onClick={onMixed}>Сочетать фасовки и поставщиков</button>
     {rows.slice(0, limit).map(row => <button key={row.id} type="button" className="sb-link"
       aria-label={'Условия поставщика «' + row.name + '»'} onClick={() => onOpen(row.id)}>
       <span className="sb-label">{row.name}
@@ -43,20 +45,23 @@ function Ranking({ comparison, count, onOpen }) {
   </>;
 }
 
-function Conditions({ row, onChange }) {
+function Conditions({ row, onChange, temporary = false }) {
   const labels = [['delivery', 'Доставка, ₽'], ['minimum', 'Минимум товаров, ₽'], ['freeFrom', 'Бесплатно от, ₽']];
   const { input, terms } = row;
   return <div className="sb-terms">
     {labels.map(([key, label]) => <label key={key}>{label}
       <input inputMode="decimal" value={input[key]} maxLength={24} autoComplete="off"
+        aria-label={temporary ? label + ' · ' + row.name : undefined}
         placeholder={key === 'freeFrom' ? 'Нет порога' : 'Укажите'}
         aria-invalid={terms.errors.includes(key)}
         onChange={event => onChange(row.id, { ...input, [key]: event.target.value })} />
     </label>)}
     {terms.errors.length > 0 && <p className="warn" role="alert">Укажите сумму от нуля с точностью до копейки.
       Порог бесплатной доставки должен быть больше нуля. Если его нет, оставьте поле пустым.</p>}
-    <p>Введите 0, если доставка бесплатная или нет минимума. Условия сохраняются для этого заведения.</p>
+    <p>Введите 0, если доставка бесплатная или нет минимума.
+      {temporary ? ' Изменения только для подбора.' : ' Условия сохраняются для этого заведения.'}</p>
     {!input.delivery && !input.minimum && !input.freeFrom && <button type="button"
+      aria-label={temporary ? 'Без доставки и минимума · ' + row.name : undefined}
       onClick={() => onChange(row.id, { delivery: '0', minimum: '0', freeFrom: '' })}>
       Доставка 0 ₽, без минимума
     </button>}
@@ -135,13 +140,15 @@ function Offer({ row, basket, days, onChange, onChoose, onReset, onBack }) {
 export default function SupplierBaskets({ prices, plan, days, conditions, onChange, onReview }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [mixing, setMixing] = useState(false);
   const [choices, setChoices] = useState(new Map());
   const head = useRef(null);
   const basket = useMemo(() => !open ? null : days === null
     ? { issue: 'Проверьте период и запас в днях.' } : basketOptions(plan, prices), [open, days, plan, prices]);
   const comparison = useMemo(() => basket && compareBaskets(basket, conditions, choices), [basket, conditions, choices]);
   const active = comparison?.rows.find(row => row.id === selected);
-  const show = id => {
+  const show = (id, mixed = false) => {
+    setMixing(mixed);
     setSelected(id);
     head.current?.focus({ preventScroll: true });
     head.current?.scrollIntoView?.({ block: 'start' });
@@ -158,10 +165,12 @@ export default function SupplierBaskets({ prices, plan, days, conditions, onChan
       {basket.review && <button type="button" onClick={onReview}>Проверить замеры для сравнения</button>}
     </> : <>
       <small>План на {quantity(days)} дн. · {basket.items.length} поз. · {weight(basket.requiredG)}</small>
-      {active ? <Offer key={active.id} basket={basket} row={active} days={days} onChange={onChange}
+      {mixing ? <MixedBasket key={JSON.stringify([days, basket.items.map(item => [item.key, item.grams])])}
+        basket={basket} suppliers={comparison.rows} prices={prices} days={days} Conditions={Conditions}
+        onBack={() => show(null)}/> : active ? <Offer key={active.id} basket={basket} row={active} days={days} onChange={onChange}
         onChoose={(key, packG) => setChoices(new Map(choices).set(basketLineKey(active.id, key), packG))}
         onReset={reset} onBack={() => show(null)} />
-        : <Ranking comparison={comparison} count={basket.items.length} onOpen={show} />}
+        : <Ranking comparison={comparison} count={basket.items.length} onOpen={show} onMixed={() => show(null, true)} />}
     </>)}
   </details>;
 }

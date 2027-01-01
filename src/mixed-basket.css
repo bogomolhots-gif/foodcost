@@ -1,0 +1,19 @@
+.supplier-baskets .mb-launch, .supplier-baskets .mb-choice, .supplier-baskets .mb-run,
+.supplier-baskets .mb-csv {padding:10px; text-align:center; border-radius:11px; margin:8px 0; background:var(--fill)}
+.supplier-baskets :is(.mb-run,.mb-csv,.mb-choice[aria-pressed=true]) {background:var(--action-blue); color:white}
+.mb-form :is(.mb-vendor,.mb-limits,.mb-product,.mb-group,.mb-help) {border-top:1px solid var(--sep); padding-top:8px}
+.mb-form .mb-group, .mb-form .mb-product {padding-bottom:8px}
+.mb-form .sb-size {margin-bottom:0}
+.mb-form summary {font-size:15px}
+.mb-form .mb-strict {display:flex; align-items:center; gap:9px; font-size:14px; min-height:44px; cursor:pointer}
+.mb-form .mb-strict input {width:22px; height:22px; min-height:22px; padding:0; flex-shrink:0; accent-color:var(--action-blue)}
+.mb-form .mb-search {width:100%; text-align:left; margin:8px 0}
+.mb-lot {background:var(--fill); padding:10px; margin-top:8px; border-radius:10px}
+.mb-fields {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px}
+.mb-fields label {font-size:14px}
+.mb-form .mb-fields input {display:block; text-align:left; margin-top:4px; background:var(--group); width:100%}
+.mb-fields input::placeholder {font-size:14px}
+.mb-form .mb-pack {margin-top:8px}
+.mb-form .mb-choice {text-align:left}
+.mb-form .mb-results {scroll-margin-top:calc(132px + var(--food-safe-top, 0px)); outline:none}
+.mb-form .sb-label > * {min-width:0}

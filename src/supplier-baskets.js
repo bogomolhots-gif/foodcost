@@ -2,7 +2,7 @@ import { filled, r2, validPurchaseDate } from './calc.js';
 import { invoiceCsvText } from './invoice.js';
 import { supplierName, supplierOrderEstimate } from './supplier-prices.js';
 
-const supplierId = name => supplierName(name).toLocaleLowerCase('ru');
+export const supplierId = name => supplierName(name).toLocaleLowerCase('ru');
 const fields = ['delivery', 'minimum', 'freeFrom'];
 const safe = value => Number.isSafeInteger(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER / 2;
 
@@ -27,7 +27,7 @@ function moneyCents(input) {
   return safe(cents) ? cents : null;
 }
 
-function deliveryTerms(input) {
+export function deliveryTerms(input) {
   const errors = [];
   const delivery = moneyCents(input.delivery);
   const minimum = moneyCents(input.minimum);
@@ -78,7 +78,7 @@ export function basketOptions(plan, prices) {
     : { issue: 'Для позиций заказа нет закупок с ценой, датой и поставщиком.' };
 }
 
-const deliveryFee = (goods, terms) => terms.freeFrom !== null && goods >= terms.freeFrom ? 0 : terms.delivery;
+export const deliveryFee = (goods, terms) => terms.freeFrom !== null && goods >= terms.freeFrom ? 0 : terms.delivery;
 
 // Show the best single replacement that unlocks a minimum or cuts the
 // delivered total. Never add filler products or change the selected pack.
