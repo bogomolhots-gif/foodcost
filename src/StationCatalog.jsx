@@ -1,10 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { foodPilotLaunch } from "./food-pilot.js";
 import { receiptTotals, searchFlavors, shelfMatch } from "./station-catalog.js";
+import { compareReceipt, receiptBenchmarks } from "./receipt-comparison.js";
 import "./station-catalog.css";
 
 const rubles = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 });
-const rate = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const rate = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 5 });
+const cents = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const doseFormat = new Intl.NumberFormat("ru-RU", { maximumSignificantDigits: 15 });
+const gramPrice = value => value > 0 && value < 0.00001 ? "<0,00001" : rate.format(value);
 
 export function CatalogIcon({ bowl = false }) {
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round"
@@ -50,7 +54,62 @@ export function Notice({ children, retry }) {
   </div>;
 }
 
-function Receipt({ flavor, initial, onSave, onBack, PurchaseSource, forMix }) {
+function Change({ label, delta }) {
+  const sign = delta < 0 ? "−" : delta > 0 ? "+" : "";
+  return <div><small>{label}</small>
+    <b className={delta < 0 ? "fc-saving" : delta > 0 ? "fc-increase" : ""}>
+      {sign}{cents.format(Math.abs(delta))} ₽
+    </b></div>;
+}
+
+function Benchmark({ title, reference, result, dose }) {
+  return <div className="fc-benchmark">
+    <div className="fc-benchmark-title"><strong>{title}</strong>
+      {result && <b>{gramPrice(reference.rate)} ₽/г</b>}
+    </div>
+    {reference?.date && <small>{reference.carried ? "Дата в истории" : "Дата закупки"} · {reference.date.split("-").reverse().join(".")}</small>}
+    {result ? <div className="fc-changes">
+      <Change label="На партию" delta={result.batch.delta} />
+      {result.bowl && <Change label={"Чаша · " + dose + " г"} delta={result.bowl.delta} />}
+    </div> : <small>{reference?.issue || (reference ? "Слишком большая сумма для сравнения." : "Нет сохранённой цены покупки.")}</small>}
+  </div>;
+}
+
+function PriceComparison({ reference, total, purchaseDate }) {
+  const { shelf, purchase, bowlG, hasUndated, damaged } = reference;
+  const current = compareReceipt(total, shelf, bowlG);
+  const previous = compareReceipt(total, purchase, bowlG);
+  const dose = bowlG ? doseFormat.format(bowlG) : "";
+  const costs = result => cents.format(result.before) + " → " + cents.format(result.next) + " ₽";
+  if (!current && !previous) return <p className="fc-hint">
+    {shelf.issue || "Не удалось сравнить цены."} {purchase || damaged ? "Проверьте данные закупок." : "Цены прошлых закупок не найдены."}
+  </p>;
+  return <section className="fc-comparison" aria-label="Сравнение цены">
+    <h3>Разница при новой цене</h3>
+    <Benchmark title="Цена полки" reference={shelf} result={current} dose={dose} />
+    <Benchmark title={purchase && !purchase.date ? "Покупка без даты" : purchase ? "Последняя с датой" : "Прошлая покупка"}
+      reference={purchase} result={previous} dose={dose} />
+    {hasUndated && <p>{purchase?.date ? "Есть и закупки без даты." : "Порядок закупок по датам неизвестен."}</p>}
+    {purchase?.date && purchaseDate && purchase.date > purchaseDate && <p>У новой партии указана более ранняя дата.</p>}
+    {damaged && <p>Неполные данные о закупках исключены.</p>}
+    <p>{current?.bowl || previous?.bowl ? "В чаше только этот аромат. Плюс означает удорожание." :
+      "Для сравнения на чашу проверьте вес закладки в расчёте."}</p>
+    <details>
+      <summary>Как посчитано</summary>
+      <p>Сравниваем одинаковый вес. Стоимость округляем до копеек перед вычитанием.</p>
+      {[[current, "Полка"], [previous, "Закупка"]].map(([value, name]) => value && <div key={name}>
+        <b>{name}</b>
+        <span>Партия · {costs(value.batch)}</span>
+        {value.bowl && <span>Чаша · {costs(value.bowl)}</span>}
+      </div>)}
+      <p>Цена полки учитывает начальный остаток и приход. Для закупки берём оплаченные строки одного аромата и линейки.
+        При равных датах используем первую запись. Доставку и расходники не добавляем.</p>
+    </details>
+  </section>;
+}
+
+function Receipt({ flavor, initial, onSave, onBack, PurchaseSource, forMix, shelf, comparison }) {
+  const reference = useMemo(() => receiptBenchmarks(flavor, shelf, comparison), [flavor, shelf, comparison]);
   const [values, setValues] = useState(() => ({
     name: flavor.name, brand: flavor.brand, packs: "1",
     packG: initial?.packG || "", packPrice: initial?.brand === flavor.brand ? initial.packPrice : "",
@@ -83,8 +142,10 @@ function Receipt({ flavor, initial, onSave, onBack, PurchaseSource, forMix }) {
     {invalid && <p className="fc-hint fc-error" role="alert">{invalid}</p>}
     {total && <div className="fc-preview" aria-live="polite">
       <span>{rubles.format(total.grams)} г за {rubles.format(total.price)} ₽</span>
-      <b>{rate.format(total.pricePerG)} ₽/г</b>
+      <b>{gramPrice(total.pricePerG)} ₽/г</b>
     </div>}
+    {total && <PriceComparison total={total} reference={reference} purchaseDate={values.purchaseDate} />}
+    <p className="fc-receipt-note">Полка изменится только после добавления фактической поставки.</p>
     <button className="fc-submit" type="submit" disabled={!total}>
       {forMix ? "Добавить в приход и в микс" : "Добавить в приход"}
     </button>
@@ -108,7 +169,7 @@ export function useCatalogPanel(choice) {
 
 const emptyPage = { items: [], total: 0, offset: 0 };
 
-export function AromaFinder({ telegram, shelf, selected, initial, onPurchase, onPick, PurchaseSource }) {
+export function AromaFinder({ telegram, shelf, selected, initial, onPurchase, onPick, PurchaseSource, comparison }) {
   const launch = foodPilotLaunch(telegram);
   const signed = launch?.raw;
   const [text, setText] = useState("");
@@ -147,7 +208,7 @@ export function AromaFinder({ telegram, shelf, selected, initial, onPurchase, on
   </Notice>;
 
   return <div className="fc-pane" ref={panel}>
-    {choice ? <Receipt flavor={choice} initial={initial} PurchaseSource={PurchaseSource}
+    {choice ? <Receipt flavor={choice} initial={initial} PurchaseSource={PurchaseSource} shelf={shelf} comparison={comparison}
       onSave={onPurchase} onBack={() => setChoice(null)} forMix={!!onPick} />
     : <>
       <Finder label="Поиск по Миксологу" placeholder="Бренд, линейка или аромат" value={text} onChange={value => {

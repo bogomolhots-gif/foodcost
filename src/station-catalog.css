@@ -232,6 +232,29 @@ html .ios[data-theme="dark"] {
 }
 .fc-preview small { display:block; color:var(--sec); margin-top:4px; font-size:13px; }
 .fc-preview b { font-size:18px; color:var(--fc-paid); text-align:right; }
+.fc-receipt .fc-preview { flex-wrap:wrap; margin-bottom:8px; }
+.fc-receipt .fc-supplier .val.pill { padding-block:0; }
+.fc-receipt .fc-supplier input { min-height:44px; }
+.fc-receipt .fc-supplier .row { padding-block:5px; }
+.fc-receipt-note, .fc-comparison { overflow-wrap:anywhere; font-size:14px; line-height:1.35; }
+.fc-receipt-note { margin:10px 2px; color:var(--sec); }
+.fc-comparison { background:var(--group); border-radius:14px; padding:12px 13px 0; }
+.fc-comparison h3 { font-size:16px; margin:0; letter-spacing:-.02em; }
+.fc-comparison :is(p, small) { color:var(--sec); font-size:14px; }
+.fc-comparison p { margin:5px 0; }
+.fc-comparison small, .fc-comparison details span { display:block; }
+.fc-benchmark { padding-block:10px; }
+.fc-benchmark + .fc-benchmark { border-top:1px solid var(--sep); }
+.fc-benchmark-title { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 10px; }
+.fc-benchmark-title strong, .fc-benchmark-title b { font-weight:600; }
+.fc-changes { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px; margin-top:5px; }
+.fc-changes > div + div { text-align:right; }
+.fc-changes b { font-size:17px; font-weight:650; }
+.fc-changes .fc-saving { color:var(--fc-paid); }
+.fc-changes .fc-increase { color:var(--warn-text); }
+.fc-comparison summary { color:var(--blue); cursor:pointer; padding-block:12px; min-height:44px; font-weight:600; }
+.fc-comparison details[open] { padding-bottom:8px; }
+.fc-comparison details div { margin-block:8px; }
 .fc-pane .fc-submit {
   display:block;
   width:100%;

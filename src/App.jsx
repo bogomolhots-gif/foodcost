@@ -3920,6 +3920,7 @@ function FoodCostStation({ tg, current }) {
       </ModalSheet>}
       {flavorOpen && <ModalSheet catalog label="Ароматы Миксолога" close={() => setSheet(null)}>
         <AromaFinder key={d.venueId} telegram={tg} shelf={shelf} PurchaseSource={PurchaseSource}
+          comparison={{ arrivals, invoices: d.invoices, purchaseTerms, supplierPrices: d.supplierPrices, gramsPerBowl: d.gramsPerBowl }}
           initial={sheet === "receipt-flavor" ? entry : null}
           selected={sheet === "mix-flavor" ? d.mixQuote : null}
           onPick={sheet === "mix-flavor" ? pickShelfRow : null}
