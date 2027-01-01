@@ -5,14 +5,14 @@
     "sha256": "ee9097c296566aaf2b9902abf4bd79bcc483dc80ce653d8c61171f6d21f56d4d"
   },
   {
-    "name": "StockLabels-CjkRWB2x.js",
+    "name": "StockLabels-DX-cjAS_.js",
     "size": 19951,
-    "sha256": "71589161c52ab083b84cee43031e39b0e1269769052e1a51a881b81c92bd114f"
+    "sha256": "3d138c74a7e731c5adb2168431fece5050cc21a63d4b24e26ba4834d200e0ac9"
   },
   {
-    "name": "VenueReport-Bfqp_QNB.js",
-    "size": 15520,
-    "sha256": "c354b0e25be31bcaf301fe41e8211382e8c4633cda51b7dfb58cbca674123841"
+    "name": "VenueReport-D330tea5.js",
+    "size": 25128,
+    "sha256": "915e7e3819437cf5a7d9ba8a542f24223b822e7431d2f5594fae6ae593f19a71"
   },
   {
     "name": "WorkForecast-DbUqXyt8.js",
@@ -63,5 +63,15 @@
     "name": "xlsx-B2eTCt_Q.js",
     "size": 500005,
     "sha256": "af49f50bf8b3acb4ad0867fc1ab4972a4548e4d5debb95b2b7ffb325700655f6"
+  },
+  {
+    "name": "StockLabels-CjkRWB2x.js",
+    "size": 19951,
+    "sha256": "71589161c52ab083b84cee43031e39b0e1269769052e1a51a881b81c92bd114f"
+  },
+  {
+    "name": "VenueReport-Bfqp_QNB.js",
+    "size": 15520,
+    "sha256": "c354b0e25be31bcaf301fe41e8211382e8c4633cda51b7dfb58cbca674123841"
   }
 ]
