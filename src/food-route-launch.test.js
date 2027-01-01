@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { PRODUCTION_ORIGIN as main, RESERVE_ORIGIN as backup } from "./tbf-route.js";
+import { PRODUCTION_ORIGIN as main, RESERVE_ORIGIN as backup, PRIMARY_IP_ORIGIN as direct } from "./tbf-route.js";
 
 const signed = "synthetic-webapp";
 const path = "pilot/report-interest";
@@ -194,4 +194,45 @@ it('checks again for a sole waiting report without replaying it on repeated onli
     [main+'/health','GET'], [main+'/health','GET'], [backup+'/health','GET'],
     [backup+'/food/'+path,'POST'],
   ]);
+});
+
+it.each([direct, backup, main])('verifies the last working direct IP on reconnect before using %s', async winner => {
+  vi.useFakeTimers();
+  try {
+    vi.resetModules();
+    vi.stubEnv('VITE_TBF_API_ORIGIN',main);
+    const win = Object.assign(new EventTarget(),{Telegram:{WebApp:{initData:signed}}});
+    vi.stubGlobal('window',win);
+    const probes = [], writes = [];
+    let back = false;
+    vi.stubGlobal('fetch',async (url,opts)=>{
+      const {origin,pathname} = new URL(url);
+      if (pathname === '/health') {
+        probes.push([origin,Date.now(),opts.credentials,opts.headers,opts.body]);
+        if (!back && origin !== direct) throw new TypeError('not reachable');
+        if (back && origin !== winner) return new Promise(()=>{});
+        return healthy();
+      }
+      if (opts.method === 'POST') writes.push(origin);
+      return Response.json({ok:true});
+    });
+    const {requestFoodApi:send} = await import('./food-api.js');
+    await send(signed,'boot');
+    expect(probes.splice(0).map(x=>x[0])).toEqual([main,backup,direct]);
+    back = true;
+    win.dispatchEvent(new Event('offline'));
+    win.dispatchEvent(new Event('online'));
+    win.dispatchEvent(new Event('online'));
+    expect(probes).toEqual([]);
+    const now = Date.now();
+    const result = Promise.all([send(signed,path,'POST',{interested:true}),send(signed,'read')]);
+    await vi.advanceTimersByTimeAsync(350);
+    const order = [direct,backup,main];
+    expect(probes).toEqual(order.slice(0,order.indexOf(winner)+1)
+      .map((origin,i)=>[origin,now+120*i,'omit',undefined,undefined]));
+    await result;
+    expect(writes).toEqual([winner]);
+    await vi.advanceTimersByTimeAsync(3600);
+    expect(probes).toHaveLength(order.indexOf(winner)+1);
+  } finally { vi.useRealTimers(); }
 });

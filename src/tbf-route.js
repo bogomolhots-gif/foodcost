@@ -34,7 +34,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
     if (event.type === "online" && pending?.stale) pending.connectionReturned?.();
     revision++;
     if (!chosen) return;
-    preferred = chosen === RESERVE_ORIGIN ? RESERVE_ORIGIN : primary;
+    preferred = chosen;
     chosen = "";
   }
   globalThis.window?.addEventListener?.("offline", forgetConnection, true);
@@ -44,7 +44,11 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
     if (chosen) return chosen;
     if (pending && !pending.stale) return pending.result;
     const first = preferred;
-    const second = other(first);
+    // Recheck the previously verified direct IP first after a network
+    // change. Keep the reserve second, with DNS one stagger behind it.
+    const recheckDirect = first === PRIMARY_IP_ORIGIN;
+    const second = recheckDirect ? RESERVE_ORIGIN : other(first);
+    const third = recheckDirect ? primary : PRIMARY_IP_ORIGIN;
     // Only public health checks compete. Never fan out a Telegram session,
     // a selection, a payment or a save. Only the caller sends actual data.
     const previous = pending;
@@ -55,16 +59,14 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
       const control = new AbortController();
       let done = false;
       let startedSecond = false;
-      let startedIP = false;
+      let startedThird = false;
       let misses = 0;
       const started = Date.now();
       // A broken session request can coexist with a fast /health response.
       // Give its peer a head start on recovery. A hard error starts both immediately.
       const delay = recovering ? Math.max(waitMs, Math.min(750, limitMs / 2)) : waitMs;
       const fallback = setTimeout(startSecond, delay);
-      // DNS can send the domain and the standby to the same IP. Only if both
-      // are slow or unreachable, try the other address without a DNS lookup.
-      const byIP = setTimeout(startIP, 1250);
+      const thirdTimer = setTimeout(startThird, recheckDirect ? Math.min(1250, 2 * waitMs) : 1250);
       const cutoff = setTimeout(() => finish(""), remaining ?? limitMs);
 
       // After all three sockets have stalled, no callbacks may remain
@@ -90,7 +92,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         if (done) return;
         done = true;
         clearTimeout(fallback);
-        clearTimeout(byIP);
+        clearTimeout(thirdTimer);
         clearTimeout(cutoff);
         clearTimeout(resume);
         if (probe.stale) {
@@ -119,10 +121,10 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         startedSecond = true;
         void check(second);
       }
-      function startIP() {
-        if (done || startedIP) return;
-        startedIP = true;
-        void check(PRIMARY_IP_ORIGIN);
+      function startThird() {
+        if (done || startedThird) return;
+        startedThird = true;
+        void check(third);
       }
       async function check(origin) {
         if (probe.stale) return finish("");
@@ -141,7 +143,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         } catch { /* No request details go into telemetry or logs. */ }
         if (done) return;
         if (++misses === 3) finish("");
-        else if (misses === 2) startIP();
+        else if (misses === 2) startThird();
         else startSecond();
       }
       void check(first);
