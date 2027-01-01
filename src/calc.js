@@ -494,6 +494,7 @@ export const DEFAULTS = {
   profile: null,          // {venue, role, name, phone, consent, tgId, tgUser, createdAt}
   venueId: "primary", venueArchives: [],
   arrivals: [], invoices: [], inv: {}, prices: {},
+  stockMoves: [], transferHead: null, // Journal and most recent reversible opening-stock transfer.
   days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {}, supplierPrices: [],
   supplierConditions: {}, // Delivery assumptions per venue, independent of receipts and closing periods.
   gramSource: "manual", manualGram: "8",

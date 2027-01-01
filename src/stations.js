@@ -5,6 +5,7 @@ import { readSupplierConditions } from "./supplier-baskets.js";
 import { readMenuRecipes } from "./menu.js";
 import { readMenuSales } from "./stock-review.js";
 import { acceptsGrams, readBowl } from "./station-catalog.js";
+import { detachedTransferHistory, validTransferJournal } from "./stock-transfers.js";
 
 export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales"];
 
@@ -15,6 +16,10 @@ const rowsOf = rows => Array.isArray(rows) && rows.every(records);
 
 export const lastClosure = (station) => station.periodUndo?.id && station.history?.[0]?.id === station.periodUndo.id
   ? station.periodUndo : null;
+
+// Keep the previous period available if all transfers are reversed. Never
+// reopen it on one side while the other venue still owns transferred stock.
+export const canReopen = station => !station.transferHead && !!lastClosure(station);
 
 // Retain only the last period's file digests once the first new edit
 // releases the detailed undo snapshot. A matching file is a warning, not a ban.
@@ -70,6 +75,7 @@ function readVenueData(raw) {
   if (!records(raw) || ![raw.arrivals, raw.bowls, raw.supplies, raw.history, raw.invoices ?? []].every(rowsOf) ||
       !records(raw.inv) || !records(raw.prices)) throw new Error("Invalid calculation data");
   const data = calculationData(raw);
+  if (!validTransferJournal(data)) throw new Error("Invalid transfer journal");
   if (!records(data.purchaseTerms)) data.purchaseTerms = {};
   data.supplierPrices = collectSupplierPrices(data.supplierPrices, [], []);
   data.supplierConditions = readSupplierConditions(data.supplierConditions);
@@ -112,7 +118,7 @@ export function readCalculations(input) {
 
 export function restoreCalculations(current, { data, venues }) {
   return {
-    ...DEFAULTS, ...data,
+    ...DEFAULTS, ...(venues ? data : detachedTransferHistory(data)),
     profile: venues ? { ...current.profile, venue: venues.active.name } : current.profile,
     queue: current.queue, venueId: venues?.active.id ?? current.venueId,
     venueArchives: venues?.others ?? current.venueArchives,
@@ -138,7 +144,7 @@ export function appendVenueCalculations(current, { data, venues, venueName }, id
     do { id = `${idPrefix}_${++serial}`; } while (occupiedIds.has(id));
     occupiedIds.add(id);
     occupiedNames.add(nameKey(name));
-    return { id, name, data: venue.data };
+    return { id, name, data: detachedTransferHistory(venue.data) };
   });
   return { ...current, venueArchives: [...added, ...current.venueArchives] };
 }

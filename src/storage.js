@@ -287,15 +287,20 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
     }
   }
 
-  function saveLocal(data) {
+  function saveLocal(data, { requireDevice = false } = {}) {
     if (!isCurrent() || !owned(data) || (legacyScoped(data) && !legacyScoped(draft?.data))) return "failed";
-    readGeneration++;
     // A signed edit is not synced just because this WebView lacks CloudStorage.
     // Keep it pending for a later launch that has the bridge available.
-    draft = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: signed,
+    const next = { data, base: draft?.base ?? null, known: !!draft?.known, dirty: signed,
       pendingCommit: draft?.pendingCommit, lastWrite: draft?.lastWrite };
+    // Both sides of a transfer must reach one device record first. A failed
+    // attempt cannot enter a pending draft and later be retried in secret.
+    if (requireDevice && (recovery || status === "conflict" || status === "unsaved-conflict" ||
+        status === "failed" || deviceIssue === "changed" || !persist(next))) return "failed";
+    readGeneration++;
+    draft = next;
     if (recovery) return status;
-    deviceSaved = persist(draft);
+    deviceSaved = requireDevice || persist(draft);
     status = deviceSaved ? (cloud ? "pending" : "device") : "failed";
     return status;
   }
