@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { readWholeCount } from './calc.js';
 import { menuNameKey } from './menu.js';
-import { readSpreadsheet } from './invoice.js';
+import { readDraftTable } from './draft-table.js';
 import { dateForPurchaseForm, supplierChanges } from './supplier-prices.js';
 import { forecastStock, menuSalesTemplate, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
 import './stock-review.css';
@@ -159,24 +159,27 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
   const changed = file?.table && file.scope !== scope;
   const preview = useMemo(() => !changed && file?.table && previewMenuSales(menu, file.table, file.decisions),
     [changed, menu, file?.table, file?.decisions]);
-  const pending = Boolean(file?.loading || changed || preview?.groups);
+  const pending = Boolean(file?.loading || file?.previous || file?.retry || changed || preview?.groups);
   const read = async event => {
     const source = event.target.files?.[0];
     event.target.value = '';
+    await load(source);
+  };
+  const load = async source => {
     if (!source) return;
     setApplied('');
-    if (source.size > 5_000_000) return setFile({ error: 'Подойдёт файл до 5 МБ.' });
+    const previous = file?.previous ?? (file?.table ? file : null);
+    if (source.size > 5_000_000) return setFile({ previous, error: 'Подойдёт файл до 5 МБ.' });
     // Identity survives navigation within this station. Clearing, replacing
     // or switching stations invalidates even a read from an unmounted tab.
-    const request = { loading: true };
+    const request = { loading: true, previous };
     const finish = next => setFile(current => current === request ? next : current);
     setFile(request);
-    try {
-      const table = await readSpreadsheet(await source.arrayBuffer(), source.name, { menuSales: true });
-      finish({ table, scope, name: source.name, till: station.factHookahs ?? '', decisions: new Map() });
-    } catch {
-      finish({ error: 'Не удалось прочитать файл. Сохраните таблицу в CSV или Excel.' });
-    }
+    const { table, error, retry } = await readDraftTable(source, { menuSales: true });
+    if (error) return finish({ error, retry, previous, scope });
+    const check = previewMenuSales(menu, table);
+    if (!check.groups) return finish({ error: check.error, previous });
+    finish({ table, scope, name: source.name, till: station.factHookahs ?? '', decisions: new Map() });
   };
   const apply = (sales, till) => {
     onSales(sales, till);
@@ -206,7 +209,13 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
     {preview?.groups ? <SalesPreview menu={menu} station={station} file={file} preview={preview}
       patch={changes => setFile(current => ({ ...current, ...changes }))} apply={apply} />
       : (file?.error || preview?.error) && <p role="alert">{file.error || preview.error}</p>}
-    {file && <button onClick={() => setFile(null)}>Отменить импорт</button>}
+    {file?.retry && (file.scope === scope
+      ? <button type="button" onClick={() => load(file.retry)}>Повторить чтение продаж</button>
+      : <p role="alert">Изменился период, меню или итог продаж. Выберите файл заново.</p>)}
+    {file?.previous ? <>
+      <p>Прежние сопоставления и итог сохранены в этом окне.</p>
+      <button type="button" onClick={() => setFile(file.previous)}>Вернуться к прежней сверке</button>
+    </> : file && <button onClick={() => setFile(null)}>Отменить импорт</button>}
     {!pending && children}
   </>;
 }
@@ -316,7 +325,7 @@ function PriceChanges({ station }) {
 
 export default function StockReview(props) {
   const file = props.salesImport?.[0];
-  const [screen, setScreen] = useState(props.openSales || file?.table || file?.loading ? 'variance' : '');
+  const [screen, setScreen] = useState(props.openSales || file ? 'variance' : '');
   React.useEffect(() => { if (props.openSales) setScreen('variance'); }, [props.openSales]);
   const [date, setDate] = useState(() => dateForPurchaseForm());
   const [delivery, setDelivery] = useState('1');

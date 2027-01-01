@@ -49,6 +49,7 @@ import ActivityLog from "./ActivityLog.jsx";
 import { measurementAction, receiptAction, withAction, withSheetAction } from "./activity-log.js";
 import { closingDay } from "./closing-day.js";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
+import { readDraftTable } from "./draft-table.js";
 
 /* ══════════════════════════════════════════════════════════
    FOOD COST · СТАНЦИЯ
@@ -1263,7 +1264,7 @@ const openingProblem = {
 
 // The inventory tab unmounts while a report is open. Keep the form and the
 // optional grid with this station session only, never in the saved station.
-function useOpeningStock(rows) {
+function useOpeningStock(rows, scope) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(emptyOpeningStock);
   const [file, setFile] = useState(null);
@@ -1272,12 +1273,15 @@ function useOpeningStock(rows) {
   useEffect(() => () => { request.current++; }, []);
   const manual = useMemo(() => open ? previewOpeningStock(
     [OPENING_HEADERS, [draft.name, draft.brand, draft.weight, draft.price]], rows) : null, [open, draft, rows]);
-  const importPlan = useMemo(() => open && file?.grid ? previewOpeningStock(file.grid, rows) : null, [open, file, rows]);
+  const stale = Boolean((file?.grid || file?.retry) && file.scope !== scope);
+  const importPlan = useMemo(() => open && !stale && file?.grid ? previewOpeningStock(file.grid, rows) : null,
+    [open, stale, file, rows]);
   const update = patch => { setDraft(current => ({ ...current, ...patch })); setMessage(""); };
   const dirty = Boolean(draft.name.trim() || draft.weight.trim() || draft.price.trim() ||
     draft.brand.trim() !== (draft.previousBrand || "").trim());
-  const pending = dirty || Boolean(file?.loading || file?.grid);
+  const pending = dirty || Boolean(file?.loading || file?.grid || file?.previous || file?.retry);
   const cancelFile = () => { request.current++; setFile(null); };
+  const restoreFile = () => { request.current++; setFile(file.previous); };
   const clear = () => {
     cancelFile();
     setOpen(false);
@@ -1285,22 +1289,31 @@ function useOpeningStock(rows) {
     setMessage("");
   };
 
-  async function readOpening(file) {
-    if (!file) return;
+  async function readOpening(source) {
+    if (!source) return;
     const id = ++request.current;
+    const previous = file?.previous ?? (file?.grid ? file : null);
     setMessage("");
-    setFile(file.size > MAX_IMPORT_BYTES ? { error: "Размер файла должен быть в пределах 15 МБ." } : { loading: true });
-    if (file.size > MAX_IMPORT_BYTES) return;
-    try {
-      const grid = await readSpreadsheet(await file.arrayBuffer(), file.name);
-      if (id === request.current) setFile({ grid });
-    } catch {
-      if (id === request.current) setFile({ error: "Не удалось прочитать таблицу. Выберите Excel или CSV." });
+    if (source.size > MAX_IMPORT_BYTES) {
+      return setFile({ previous, error: "Размер файла должен быть в пределах 15 МБ." });
     }
+    setFile({ loading: true, previous });
+    const { table: grid, error, retry } = await readDraftTable(source);
+    if (id !== request.current) return;
+    if (error) return setFile({ previous, error, retry, scope });
+    if (previous) {
+      const check = previewOpeningStock(grid, rows);
+      if (!check.changes?.length) {
+        const first = check.problems?.[0];
+        const reason = first ? `Строка ${first.line}. ${openingProblem[first.reason]}` : "Нет новых позиций.";
+        return setFile({ previous, error: check.error || reason });
+      }
+    }
+    setFile({ grid, scope });
   }
 
   return { open, setOpen, draft, setDraft, file, message, setMessage, update, manual, importPlan,
-    pending, dirty, readOpening, cancelFile, clear };
+    pending, dirty, stale, recheck: () => setFile({ ...file, scope }), readOpening, cancelFile, restoreFile, clear };
 }
 
 function OpeningStock({ session, apply }) {
@@ -1357,7 +1370,12 @@ function OpeningStock({ session, apply }) {
           Добавить начальные позиции
         </Tap>
       </>}
-      {file && <Tap tone="sub" onClick={cancelFile}>Отменить загрузку остатков</Tap>}
+      {session.stale && <div className="row alert" role="alert">Изменился период. Сверьте дату остатков или выберите другой файл.</div>}
+      {session.stale && file?.grid && <Tap onClick={session.recheck}>Сверить остатки заново</Tap>}
+      {file?.retry && !session.stale && <Tap onClick={() => readOpening(file.retry)}>Повторить чтение остатков</Tap>}
+      {file?.previous
+        ? <Tap onClick={session.restoreFile}>Вернуть прежнюю таблицу остатков</Tap>
+        : file && <Tap tone="sub" onClick={cancelFile}>Отменить загрузку остатков</Tap>}
     </>}
     {message && <div className="row" role="status">{message}</div>}
   </Section>;
@@ -1580,7 +1598,7 @@ function FoodCostStation({ tg, current }) {
   const [measurements, setMeasurements] = useState(null);
   const salesImport = useState(null);
   const [salesFile, setSalesFile] = salesImport;
-  const pendingSales = Boolean(salesFile?.loading || salesFile?.table);
+  const pendingSales = Boolean(salesFile?.loading || salesFile?.table || salesFile?.previous || salesFile?.retry);
   const [pendingRecipes, setPendingRecipes] = useState(0);
   const [recipeSession, setRecipeSession] = useState(0);
   const editDraft = useRecipeSession(true, d, pilotLaunch?.userId, current);
@@ -1950,7 +1968,8 @@ function FoodCostStation({ tg, current }) {
   };
 
   const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
-  const opening = useOpeningStock(shelf.rows);
+  const periodScope = JSON.stringify([d.venueId, d.history?.[0]?.id, d.days]);
+  const opening = useOpeningStock(shelf.rows, periodScope);
   const saveMenuRecipe = (fields, id) => {
     const previous = id ? menu.find(row => row.id === id) : null;
     const entry = menuRecipe({ ...fields, id: id ?? uniqueId(), parts: previous?.parts ?? d.mixQuote });
@@ -2517,8 +2536,9 @@ function FoodCostStation({ tg, current }) {
   };
 
   /* ── отчёт ── */
-  const soldMenu = useMemo(() => tab === "rep" && !needsReportFix && (menu.length || c.factHookahs)
-    ? menuReport(d, shelf, c, menu) : null, [tab, needsReportFix, menu, d, shelf, c]);
+  const review = useMemo(() => tab === "rep" && !needsReportFix && (menu.length || c.factHookahs)
+    ? reconcileMenu(menu, d.menuSales, d.factHookahs, shelf, d.arrivals) : null, [tab, needsReportFix, menu, d, shelf, c]);
+  const soldMenu = useMemo(() => review ? menuReport(d, shelf, c, menu, review) : null, [review, d, shelf, c, menu]);
   const reviewMenu = ({ action, id, key }) => {
     if (action === "measure") return measureIngredient(key);
     if (action === "price") return reviewPrice(key);
@@ -3809,7 +3829,8 @@ function FoodCostStation({ tg, current }) {
               <Tap onClick={reviewPeriod}>Проверить период</Tap>
             </Section>}
             {soldMenu && <Section id="food-menu-report" title="Продажи и себестоимость меню">
-              <MenuReport key={d.venueId} report={soldMenu} example={!d.seenDemo} onFix={reviewMenu} />
+              <MenuReport key={periodScope}
+                report={soldMenu} menu={menu} review={review} example={!d.seenDemo} onFix={reviewMenu} />
             </Section>}
             {!needsReportFix && <CostChanges comparison={costChanges} previous={prev}
               preliminary={!d.seenDemo || c.autoPriceFallback || (d.gramSource === "auto" && !!shelf.openingPricesMissing)} />}

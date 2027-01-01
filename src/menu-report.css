@@ -24,3 +24,12 @@
 .menu-report ol { padding: 0; margin: 8px 0; list-style: none; }
 .menu-report li { padding-top: 4px; border-top: .5px solid var(--sep); }
 .menu-report li p { margin-top: 4px; }
+.menu-report details > button { display: block; max-width: 100%; }
+.mr-variance { background: var(--fill); padding: 10px; border-radius: 12px; }
+.mr-variance :is(input, select) { display: block; box-sizing: border-box; width: 100%; min-width: 0;
+  min-height: 44px; margin-bottom: 8px; padding: 8px; font-size: 16px; color: var(--label);
+  background: var(--bg); border: 1px solid var(--sep); border-radius: 9px; }
+.mr-variance button { display: block; width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.mr-variance .mr-recipe { font-size: 14px; }
+.menu-report .mr-variance summary strong { font-size: 16px; }
+.menu-report .mr-variance small { margin-top: 3px; font-size: 13px; }
