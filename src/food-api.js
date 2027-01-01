@@ -62,6 +62,19 @@ async function send(request, canRetry) {
   };
   signal?.addEventListener("abort", cancel, { once: true });
   let timer = setTimeout(cancel, remaining());
+  // A slow /health can consume the usual retry margin. If WebKit keeps
+  // reading a dead socket on a new link, give it a moment to finish, then
+  // spend the existing one retry on this read-only catalog page.
+  const win = globalThis.window;
+  let wake;
+  const resumeCatalog = () => {
+    if (wake !== undefined) return;
+    wake = setTimeout(() => {
+      wake = undefined;
+      if (!controller.signal.aborted && !signal?.aborted && sameLaunch() && !expired() &&
+          remaining() >= 400 && !globalThis.document?.hidden && globalThis.navigator?.onLine !== false) cancel();
+    }, 120);
+  };
   let origin, response;
   try {
     const choice = route.choose();
@@ -77,6 +90,7 @@ async function send(request, canRetry) {
       clearTimeout(timer);
       timer = setTimeout(cancel, 2600);
     }
+    if (canRetry) win?.addEventListener?.("online", resumeCatalog);
     response = await wait(fetch(`${origin}/food/${path}`, options));
     if (!sameLaunch()) throw new DOMException("Aborted", "AbortError");
     if (!response.ok) throw Object.assign(new Error("Food Cost API is unavailable"), { status: response.status });
@@ -95,6 +109,8 @@ async function send(request, canRetry) {
     }
     throw error;
   } finally {
+    if (canRetry) win?.removeEventListener?.("online", resumeCatalog);
+    clearTimeout(wake);
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancel);
   }

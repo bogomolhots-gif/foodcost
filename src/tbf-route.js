@@ -17,8 +17,8 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
 
   // One production route per WebView. Drop the cached address on disconnect
   // before any earlier online handler can send a save on the new network.
-  // Some WebViews only report the return. Neither event starts a request,
-  // cancels an in-flight write or replays a login.
+  // A return may wake an existing route lookup, never create a new
+  // operation, interrupt a write or replay signed data.
   function forgetConnection(event) {
     // Some WebViews report the same return more than once, even in separate
     // tasks. Keep the fresh probe for at most its own timeout. An explicit
@@ -30,6 +30,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
       lastOnline = now;
     }
     if (pending && (event.type === "offline" || pending.started)) pending.stale = true;
+    if (event.type === "online" && pending?.stale) pending.connectionReturned?.();
     if (!chosen) return;
     preferred = chosen === RESERVE_ORIGIN ? RESERVE_ORIGIN : primary;
     chosen = "";
@@ -64,6 +65,22 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
       const byIP = setTimeout(startIP, 1250);
       const cutoff = setTimeout(() => finish(""), remaining ?? limitMs);
 
+      // After all three sockets have stalled, no callbacks may remain
+      // before cutoff. Wake only the original anonymous route lookup once.
+      let resume;
+      if (remaining === undefined) {
+        probe.connectionReturned = () => {
+          clearTimeout(resume);
+          resume = setTimeout(() => {
+            const elapsed = Date.now() - started;
+            if (done || pending !== probe || lastOnline === undefined ||
+                globalThis.document?.hidden || globalThis.navigator?.onLine === false ||
+                elapsed < 0 || elapsed + waitMs >= limitMs) return;
+            finish("");
+          }, waitMs);
+        };
+      }
+
       // When another caller has already started a fresh check, hand pending
       // callers its result without replaying any signed read or write.
       probe.replace = result => finish("", result);
@@ -73,6 +90,7 @@ export function tbfRoute(primary, { fetcher = (...args) => fetch(...args), waitM
         clearTimeout(fallback);
         clearTimeout(byIP);
         clearTimeout(cutoff);
+        clearTimeout(resume);
         if (probe.stale) {
           control.abort();
           if (replacement) return resolve(replacement);
