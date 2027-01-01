@@ -300,7 +300,7 @@ function PriceChanges({ station }) {
 }
 
 export default function StockReview(props) {
-  const [screen, setScreen] = useState('');
+  const [screen, setScreen] = useState(props.openSales ? 'variance' : '');
   const [date, setDate] = useState(() => dateForPurchaseForm());
   const [delivery, setDelivery] = useState('1');
   return <div className="stock-review">

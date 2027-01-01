@@ -1,0 +1,26 @@
+.menu-report { padding: 14px 16px 6px; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums; }
+.menu-report p, .menu-report small { display: block; color: var(--sec); font-size: 14px; margin: 0; }
+.menu-report .warn { color: var(--warn-text); }
+.menu-report .mr-total, .menu-report .mr-check { border-radius: 12px; background: var(--fill); padding: 12px;
+  margin-bottom: 12px; }
+.menu-report .mr-total strong { display: block; font-size: 28px; letter-spacing: -.03em; margin: 2px 0; }
+.menu-report .mr-total span { font-size: 14px; }
+.menu-report .warn + .mr-total { margin-top: 10px; }
+.menu-report .mr-check { margin-top: 6px; padding-bottom: 2px; }
+.menu-report .mr-check p { margin-top: 4px; }
+.menu-report .mr-amount { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 6px 0; }
+.menu-report .mr-amount b { margin-inline-start: auto; }
+.menu-report details { border-top: .5px solid var(--sep); margin-top: 10px; }
+.menu-report :is(button, summary, a) { border: 0; padding: 11px 0; min-height: 44px; cursor: pointer;
+  background: none; font-weight: 550; color: var(--blue); text-align: left; text-decoration: none; }
+.menu-report a { display: inline-block; }
+.menu-report :is(button, summary, a):focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.menu-report summary strong { display: block; color: var(--label); font-size: 18px; margin-top: 4px; }
+.menu-report .mr-tabs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 6px; margin-bottom: 10px; }
+.menu-report .mr-tabs button { text-align: center; border-radius: 10px; background: var(--fill); padding: 8px 4px; }
+.menu-report .mr-tabs button[aria-pressed=true] { background: var(--action-blue); color: white; }
+.menu-report ol { padding: 0; margin: 8px 0; list-style: none; }
+.menu-report li { padding-top: 4px; border-top: .5px solid var(--sep); }
+.menu-report li p { margin-top: 4px; }

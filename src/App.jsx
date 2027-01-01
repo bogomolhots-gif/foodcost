@@ -14,8 +14,11 @@ import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
 import { readMixRecipe } from "./recipe-paste.js";
 import { readRecipeLink } from "./recipe-link.js";
+import RecipeScan from "./RecipeScan.jsx";
 import VenueHelp from "./VenueHelp.jsx";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
+import { menuReport, menuReportLines, menuTotals } from "./menu-report.js";
+import MenuReport from "./MenuReport.jsx";
 import { useRecipeSession } from "./recipe-session.js";
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
@@ -630,7 +633,7 @@ function CostInputNotice({ fields, onEdit, onSupplies }) {
   </Section>;
 }
 
-function CostChanges({ comparison, previous }) {
+function CostChanges({ comparison, previous, preliminary }) {
   if (!comparison) return null;
   const tone = value => value > 0 ? "warn" : value < 0 ? "ok" : undefined;
   return <Section title="Разница с последним периодом">
@@ -640,8 +643,17 @@ function CostChanges({ comparison, previous }) {
     {comparison.changes.map(row => <Stat key={row.key} label={row.label}
       note={`${f(row.before, 2)} ₽ → ${f(row.now, 2)} ₽`} value={rubleChange(row.delta)} tone={tone(row.delta)} />)}
     {comparison.remainder !== null && comparison.remainder !== 0 && <Stat
-      label={Math.abs(comparison.remainder) <= .02 ? "Разница в округлении" : "Прочая разница в итогах"}
+      label={Math.abs(comparison.remainder) <= .04 ? "Разница в округлении" : "Прочая разница в итогах"}
       value={rubleChange(comparison.remainder)} />}
+    {!!comparison.factors?.length && <details className="coal-plan">
+      <summary>Что повлияло на стоимость чаши</summary>
+      <p>План на одну чашу. Сначала меняем цены и расходы, затем закладку, расход угля и число чаш в месяц.
+        Перерасход по замерам сюда не входит.</p>
+      {(preliminary || previous?.preliminary) && <p className="warn">В сравнении есть предварительные расчёты.</p>}
+      {comparison.factors.map(row => <Stat key={row.label} label={row.label} note={row.note}
+        value={rubleChange(row.delta)} tone={tone(row.delta)} />)}
+      {comparison.remainder !== 0 && <Stat label="Округление" value={rubleChange(comparison.remainder)} />}
+    </details>}
   </Section>;
 }
 
@@ -893,9 +905,9 @@ function RecipeStock({ capacity, onMeasure }) {
   </>;
 }
 
-function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onMeasure, setPendingRecipes, session }) {
-  const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState(null);
+function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onMeasure, setPendingRecipes, session, initialRecipe }) {
+  const [open, setOpen] = useState(Boolean(initialRecipe));
+  const [selected, setSelected] = useState(initialRecipe ?? null);
   const [editing, setEditing] = useState(false);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(SUMMARY_PAGE_SIZE);
@@ -968,6 +980,7 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
   const [shown, setShown] = useState(6);
   const [pasteOpen, setPasteOpen] = useState(!!incoming);
   const [pasted, setPasted] = useState(incoming || "");
+  const [fromGuest, setFromGuest] = useState(false);
   const [addingToMenu, setAddingToMenu] = useState(false);
   const [menuNotice, setMenuNotice] = useState("");
   useRecipeDraft(pasteOpen && !!pasted.trim() && pasted !== incoming, setPendingRecipes);
@@ -1005,12 +1018,18 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
 
   function closePaste() {
     if (incoming) onDismissIncoming();
+    setFromGuest(false);
     setPasted("");
     setPasteOpen(false);
   }
 
   return (
     <Section id={guideTargets.mix.id} title="Себестоимость микса">
+      {!pasteOpen && <RecipeScan onRead={text => {
+        setPasted(text);
+        setFromGuest(true);
+        setPasteOpen(true);
+      }}/>}
       {quote.lines.map(line => (
         <div className="quote-ingredient" key={line.key}>
           <Field label={line.label} hint={recipeIssue(line) ?? `${f(line.price, 2)} ₽/г`}
@@ -1040,6 +1059,7 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, cost, priceMix, m
       {shelf.rows.length > 0 && !pasteOpen && <Tap onClick={() => setPasteOpen(true)}>Вставить рецепт из Миксолога</Tap>}
       {pasteOpen && <>
         {incoming && <div className="row block" role="status">Из Миксолога · сверьте ароматы и вес. Цены возьмём с вашей полки. Остатки не изменятся.</div>}
+        {fromGuest && <div className="row block" role="status">Рецепт гостя · проверьте состав и вес. Перенос в расчёт не списывает остатки.</div>}
         <label className="row block quote-paste">
           <span>Рецепт в граммах</span>
           <textarea aria-label="Рецепт в граммах" value={pasted} maxLength={6000} onChange={event => setPasted(event.target.value)}
@@ -1967,9 +1987,10 @@ function FoodCostStation({ tg, current }) {
   const reviewInventory = () => focusInventory(reviewTarget, { id: "food-inventory-problem" });
   const measureIngredient = key => focusInventory(shelf.rows.find(row => row.key === key),
     { id: "food-inventory-problem", block: "center", ingredient: key });
-  const reviewPrice = () => {
+  const reviewPrice = (key) => {
     if (firstProblem) return reviewInventory();
-    const row = shelf.rows.find(item => item.missingOpeningPrice && !item.hasPrice)
+    const row = shelf.rows.find(item => item.key === key && item.missingOpeningPrice)
+      ?? shelf.rows.find(item => item.missingOpeningPrice && !item.hasPrice)
       ?? shelf.rows.find(item => item.missingOpeningPrice);
     if (!row) return;
     setOpeningPriceKey(row.key);
@@ -2178,7 +2199,9 @@ function FoodCostStation({ tg, current }) {
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
     const variance = reconcileMenu(menu, d.menuSales, d.factHookahs, shelf, d.arrivals);
+    const soldMenu = !variance.error && menuTotals(menuReport(d, shelf, c, menu, variance));
     const snap = {
+      ...(soldMenu && { soldMenu }),
       ...(!variance.error && !variance.pending.length && { menuOver: { grams: variance.overG, rubles: variance.overRub } }),
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       unmeasuredCount: missing, salesRecorded: filled(d.factHookahs),
@@ -2188,6 +2211,7 @@ function FoodCostStation({ tg, current }) {
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
       stockG: r2(shelf.stockG), stockRub: r2(shelf.stockRub),
       avgGram: r2(c.avgGram), gramsPerBowl: c.gramsPerBowl,
+      coalsPerBowl: n(d.coalsPerBowl),
       factHookahs: c.factHookahs, factGrams: r2(c.factGrams), deltaRub: r2(c.deltaRub),
       tobacco: r2(c.tobacco), coal: r2(c.coal), bowls: r2(c.bowls), supplies: r2(c.supplies),
       total: r2(c.total), price: c.price, fc: r2(c.fc), margin: r2(c.margin), hookahs: c.hookahs,
@@ -2369,6 +2393,17 @@ function FoodCostStation({ tg, current }) {
   };
 
   /* ── отчёт ── */
+  const soldMenu = useMemo(() => tab === "rep" && !needsReportFix && (menu.length || c.factHookahs)
+    ? menuReport(d, shelf, c, menu) : null, [tab, needsReportFix, menu, d, shelf, c]);
+  const reviewMenu = ({ action, id, key }) => {
+    if (action === "measure") return measureIngredient(key);
+    if (action === "price") return reviewPrice(key);
+    const target = action === "sales"
+      ? (shelf.rows.length ? { tab: "inv", id: "food-stock-review" } : guideTargets.opening)
+      : guideTargets[action];
+    setGuideTarget({ ...target, recipeId: id });
+    setTab(target.tab);
+  };
   const report = useMemo(() => {
     if (tab !== "rep") return "";
     if (needsCostFix) return "Проверьте поля на вкладке «3 Расчёт». После исправления здесь появится готовый отчёт.";
@@ -2394,6 +2429,7 @@ function FoodCostStation({ tg, current }) {
       c.factGrams > 0
         ? `Факт. закладка: ${dose(c.factGrams)} г при норме ${weight(c.gramsPerBowl)} г (${r2(c.deltaG) > 0 ? "+" : ""}${dose(c.deltaG)} г → ${r2(c.deltaRub) > 0 ? "+" : ""}${money(c.deltaRub)} ₽ за период)`
         : ``,
+      ...menuReportLines(soldMenu),
       prev ? `\nПрошлый период: ${money(prev.total, 1)} ₽ · food cost ${f(prev.fc, 1)}% → сейчас ${money(c.total, 1)} ₽ · ${f(c.fc, 1)}%` : ``,
       costChanges?.changes.length ? `Разница по статьям · ${costChanges.changes.map(row => `${row.label} ${rubleChange(row.delta)}`).join(" · ")}` : ``,
       top ? `\nТоп реализации:\n${top}` : ``,
@@ -2401,7 +2437,7 @@ function FoodCostStation({ tg, current }) {
       `План месяца (${weight(c.hookahs)} кальянов): бюджет ${money(c.monthTotal)} ₽` +
       (c.price > 0 ? ` · выручка ${money(c.monthRevenue)} ₽ · остаток после себестоимости ${money(monthRemaining)} ₽` : ``),
     ].filter((x) => x !== ``).join("\n");
-  }, [tab, d, shelf, coverage, c, prev, costChanges, monthRemaining, needsCostFix]);
+  }, [tab, d, shelf, coverage, c, prev, costChanges, monthRemaining, needsCostFix, soldMenu]);
 
   const csv = useMemo(() => {
     if (tab !== "rep") return "";
@@ -3182,8 +3218,9 @@ function FoodCostStation({ tg, current }) {
             {shelf.rows.length > 0 && <MeasurementCard csv={measurementCsv} state={measurements} plan={measurementPlan}
               onFile={readMeasurements} onApply={applyMeasurements} onCancel={clearMeasurements} />}
 
-            {shelf.rows.length > 0 && <Section title="Контроль склада">
+            {shelf.rows.length > 0 && <Section id="food-stock-review" title="Контроль склада">
               <StockReview key={d.venueId} station={d} shelf={shelf} menu={menu} onMeasure={measureIngredient}
+                openSales={guideTarget?.id === "food-stock-review"}
                 onPendingSales={setPendingSales}
                 onSales={(input, factHookahs = d.factHookahs) => setD(current => current === d
                   ? { ...current, menuSales: readMenuSales(menu, input), factHookahs } : current)}
@@ -3444,6 +3481,7 @@ function FoodCostStation({ tg, current }) {
               model={mixModel} invalidCost={needsCostFix} onMeasure={measureIngredient}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
             {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
+              initialRecipe={guideTarget?.recipeId}
               onChange={saveMenuRecipe} onRemove={removeMenuRecipe} onMeasure={measureIngredient} setPendingRecipes={setPendingRecipes} session={editDraft} />}
           </div>
         )}
@@ -3594,7 +3632,11 @@ function FoodCostStation({ tg, current }) {
               <div className="row alert" role="alert">Проверьте число дней между пересчётами.</div>
               <Tap onClick={reviewPeriod}>Проверить период</Tap>
             </Section>}
-            {!needsReportFix && <CostChanges comparison={costChanges} previous={prev} />}
+            {soldMenu && <Section id="food-menu-report" title="Продажи и себестоимость меню">
+              <MenuReport key={d.venueId} report={soldMenu} example={!d.seenDemo} onFix={reviewMenu} />
+            </Section>}
+            {!needsReportFix && <CostChanges comparison={costChanges} previous={prev}
+              preliminary={!d.seenDemo || c.autoPriceFallback || (d.gramSource === "auto" && !!shelf.openingPricesMissing)} />}
 
             {!needsReportFix && <Section title="Выгрузка без личных данных">
               <StationDigest key={d.venueId} station={d} shelf={shelf} cost={c} menu={menu} />

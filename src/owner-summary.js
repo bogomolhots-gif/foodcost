@@ -1,5 +1,6 @@
 import { filled, n, readWholeCount } from './calc.js';
 import { reconcileMenu } from './stock-review.js';
+import { menuReport, menuReportLines } from './menu-report.js';
 import { supplierChanges } from './supplier-prices.js';
 
 // Construct the local file from allowed aggregates. The detailed report has
@@ -9,6 +10,7 @@ export function ownerSummary(station, shelf, cost, menu) {
   const number = value => Number.isFinite(value) ? format.format(value) : 'нет данных';
   const sales = filled(station.factHookahs) ? readWholeCount(station.factHookahs) : null;
   const variance = reconcileMenu(menu, station.menuSales, station.factHookahs, shelf, station.arrivals);
+  const menuLines = variance.error ? [] : menuReportLines(menuReport(station, shelf, cost, menu, variance));
   const changes = supplierChanges(station.supplierPrices, station.arrivals, station.invoices ?? []);
   const counted = shelf.rows.filter(row => row.counted && !row.invalidCount);
   const estimate = !station.seenDemo || cost.autoPriceFallback || (station.gramSource === 'auto' && shelf.openingPricesMissing);
@@ -20,6 +22,7 @@ export function ownerSummary(station, shelf, cost, menu) {
     'По кассе · ' + (sales === null ? 'нет данных' : number(sales) + ' шт.'),
     'Себестоимость чаши · ' + number(cost.total) + ' ₽' + (estimate ? ' (предварительно)' : ''),
     cost.price > 0 && 'Доля себестоимости в цене · ' + number(cost.fc) + '%',
+    ...menuLines,
     'С замером · ' + counted.length + ' из ' + shelf.rows.length + ' поз.',
     counted.length > 0 && 'Израсходовано по замерам · ' + number(shelf.usedG) + ' г',
     counted.length > 0 && 'В наличии по замерам · ' + number(counted.reduce((sum, row) => sum + row.endG, 0)) + ' г',

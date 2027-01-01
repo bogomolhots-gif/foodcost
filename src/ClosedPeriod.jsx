@@ -80,7 +80,17 @@ export default function ClosedPeriod({ history, labels, start, venue, reportAmou
     add("Сверх рецептов", number.format(h.menuOver.grams) + " г / " +
       (Number.isFinite(h.menuOver.rubles) ? rubles(h.menuOver.rubles) : "нет цены"));
   }
+  const sold = h.soldMenu;
+  const menuAvailable = sold && [sold.revenue, sold.cost, sold.remaining, sold.foodCost].every(Number.isFinite);
+  if (menuAvailable) {
+    add("Выручка по меню", rubles(sold.revenue));
+    add("Затраты по рецептам", rubles(sold.cost));
+    add("Food cost меню", number.format(sold.foodCost) + "%");
+    add("После себестоимости", rubles(sold.remaining));
+    if (Number.isFinite(sold.afterCount)) add("С учётом замеров табака", rubles(sold.afterCount));
+  }
   const notes = [
+    menuAvailable && "Меню по ценам на момент закрытия, без скидок. Уголь, чаши и расходники по плану. Аренда, зарплаты и налоги не учтены.",
     partial && "Без замера · " + number.format(h.unmeasuredCount) + " поз.",
     h.preliminary && "Себестоимость предварительная.",
     !rows.length && "Нет сохранённых показателей.",

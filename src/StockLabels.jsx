@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeCanvas } from 'qrcode.react';
+import { readQrImage } from './qr-image.js';
 
 const labelFor = item => [item.name, item.brand].filter(Boolean).join(' · ');
 const tag = key => 'TBF-FC1:' + key;
@@ -8,26 +9,6 @@ const tag = key => 'TBF-FC1:' + key;
 // Treat scanned text as opaque data. It cannot change a count or open a URL.
 export function matchStockTag(text, items) {
   return items.find(item => tag(item.key) === text) ?? null;
-}
-
-async function readTag(file) {
-  if (file.size > 15_000_000) throw new Error('Подойдёт фото до 15 МБ.');
-  const url = URL.createObjectURL(file);
-  const image = new Image();
-  try {
-    image.src = url;
-    await image.decode();
-    const scale = Math.min(1, 1500 / Math.max(image.naturalWidth, image.naturalHeight));
-    const canvas = document.createElement('canvas');
-    const width = canvas.width = Math.round(image.naturalWidth * scale);
-    const height = canvas.height = Math.round(image.naturalHeight * scale);
-    const context = canvas.getContext('2d');
-    context.drawImage(image, 0, 0, width, height);
-    const { default: jsQR } = await import('jsqr');
-    return jsQR(context.getImageData(0, 0, width, height).data, width, height, { inversionAttempts: 'dontInvert' })?.data;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 function LabelImage({ item }) {
@@ -60,7 +41,7 @@ export default function StockLabels({ items, onMeasure }) {
     const id = ++request.current;
     setResult({ loading: true });
     try {
-      const code = await readTag(file);
+      const code = await readQrImage(file);
       if (id === request.current) setResult(code ? { code } : { error: 'Код не виден. Снимите одну этикетку целиком при хорошем освещении.' });
     } catch {
       if (id === request.current) setResult({ error: file.size > 15_000_000 ? 'Подойдёт фото до 15 МБ.' : 'Не удалось прочитать фото. Попробуйте PNG или JPEG.' });
