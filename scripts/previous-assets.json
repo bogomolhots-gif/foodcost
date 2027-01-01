@@ -1,0 +1,67 @@
+[
+  {
+    "name": "MenuPeriods-r5HTLmLk.js",
+    "size": 13160,
+    "sha256": "ee9097c296566aaf2b9902abf4bd79bcc483dc80ce653d8c61171f6d21f56d4d"
+  },
+  {
+    "name": "StockLabels-CjkRWB2x.js",
+    "size": 19951,
+    "sha256": "71589161c52ab083b84cee43031e39b0e1269769052e1a51a881b81c92bd114f"
+  },
+  {
+    "name": "VenueReport-Bfqp_QNB.js",
+    "size": 15520,
+    "sha256": "c354b0e25be31bcaf301fe41e8211382e8c4633cda51b7dfb58cbca674123841"
+  },
+  {
+    "name": "WorkForecast-DbUqXyt8.js",
+    "size": 17102,
+    "sha256": "ab9e404b1d8e7ede097833dcace18a3708192473a40c7130b629daa3bcff2f48"
+  },
+  {
+    "name": "jsQR-CqL6qwdN.js",
+    "size": 130638,
+    "sha256": "6c5cf6ce0a919e536609f3759d21bc867fe6524ce002541c22fde750db27f1a5"
+  },
+  {
+    "name": "pdf-engine-XqEbYEM3.js",
+    "size": 557014,
+    "sha256": "3dd46e43773cea0c1b382ed8bf7035a85c4b0cdea3561fa58276554f4be6f0aa"
+  },
+  {
+    "name": "pdf.worker.min-B5Yc7dP4.mjs",
+    "size": 1327591,
+    "sha256": "b4c8353ded0d88d2e2009574a29eb4e0c3ff7e942ecdf51ef5f71566a9667f31"
+  },
+  {
+    "name": "photo-ocr-BsQwD62m.js",
+    "size": 63963,
+    "sha256": "370011c24d96166c3d47649a9befb2f6dc98b47a02c1c77f011cb5dfbbcabef8"
+  },
+  {
+    "name": "react-core-c6vpYEMA.js",
+    "size": 141955,
+    "sha256": "08b9136494795e37d05d55ec489870d624e633ef4d41a0f6e1f24be4a20c0cea"
+  },
+  {
+    "name": "station-core-DS_Mx4TH.js",
+    "size": 36822,
+    "sha256": "83d1884c5e7ef83402583e9dd3721607f0a43a23b25a4911ce7d6661dc2f913b"
+  },
+  {
+    "name": "tesseract-core-lstm.wasm-C0FQbkn0.js",
+    "size": 3954181,
+    "sha256": "775a35df6f2ae100e02609443e6bd5cafcd07983dd6175454ca4a432a7730687"
+  },
+  {
+    "name": "worker.min-B9Bty8gg.js",
+    "size": 111162,
+    "sha256": "38645599043239c0eb6db08a6504a92dcdc292200535f3e9339cd77c4443b842"
+  },
+  {
+    "name": "xlsx-B2eTCt_Q.js",
+    "size": 500005,
+    "sha256": "af49f50bf8b3acb4ad0867fc1ab4972a4548e4d5debb95b2b7ffb325700655f6"
+  }
+]
