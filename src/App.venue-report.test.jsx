@@ -91,6 +91,75 @@ it('не добавляет кнопку сети единственной то�
   expect(screen.queryByRole('button', { name: label })).toBeNull();
 });
 
+it('показывает факторы по общим точкам, меняет базу и отбор только в окне сравнения', async () => {
+  const first = { ...north, id: 'old-n', closedAt: '2026-12-22' };
+  const second = { ...south, id: 'old-s', closedAt: first.closedAt };
+  const recent = { ...north, factHookahs: 12, soldMenu: {
+    revenue: 12600, cost: 3900, remaining: 8700, afterCount: 8350, foodCost: 30.95,
+  } };
+  const old = { ...first, id: 'oldest', closedAt: '2026-12-15' };
+  await open({ history: [recent, first, old], venueArchives: [
+    { id: 'park', name: 'Парк', data: { ...DEFAULTS, history: [south, second] } },
+    { id: 'east', name: 'Восток', data: { ...DEFAULTS, history: [north] } },
+  ] });
+  const before = saved();
+  click(label);
+  await report().findByRole('combobox');
+  click('Сравнить два периода');
+  const totals = () => report().getByRole('region', { name: 'Изменение по общим точкам' });
+  expect(totals()).toHaveTextContent('Сопоставимые точки · 2 из 3');
+  expect(totals()).toHaveTextContent('+1 550 ₽');
+  expect(totals()).toHaveTextContent('Число продаж+1 360 ₽');
+  expect(totals()).toHaveTextContent('Отклонение от норм-110 ₽');
+  expect(decodeURIComponent(report().getByRole('link').href)).toContain(';1360;600;-300;-110;1550');
+  fireEvent.click(report().getByText('Север', { selector: 'b' }));
+  expect(report().getByText(/Сверьте граммовки/)).toBeVisible();
+  fireEvent.click(report().getByText('Отбор точек'));
+  fireEvent.click(report().getByLabelText('Учитывать «Север»'));
+  expect(totals()).toHaveTextContent('хотя бы две');
+  expect(report().queryByRole('link')).toBeNull();
+  click('Вернуть все отметки');
+  const previous = report().getByLabelText('Более раннее закрытие');
+  fireEvent.change(previous, { target: { value: '2026-12-15/7' } });
+  expect(dialog()).toHaveTextContent('периодами · 7 дн.');
+  expect(totals()).toHaveTextContent('1 из 3');
+  expect(report().queryByRole('link')).toBeNull();
+  click('К сводке за один период');
+  expect(report().getByRole('link')).toHaveTextContent('Скачать сводку сети CSV');
+  click('Готово');
+  expect(saved()).toEqual(before);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('объясняет отсутствие подходящей даты и возвращается к сводке при смене верхнего периода', async () => {
+  await open();
+  click(label);
+  const selected = await report().findByRole('combobox');
+  click('Сравнить два периода');
+  expect(dialog()).toHaveTextContent('Нет более раннего закрытия');
+  expect(report().queryByRole('link')).toBeNull();
+  fireEvent.change(selected, { target: { value: '2026-12-30/7' } });
+  expect(report().getByRole('button', { name: 'Сравнить два периода' })).toBeVisible();
+  expect(dialog()).toHaveTextContent('Учтено заведений · 1 из 3');
+});
+
+it('позволяет исключить дубликат прежней сводки даже без нового закрытия у копии', async () => {
+  const prior = { ...north, id: 'old-n', closedAt: '2026-12-22' };
+  await open({ history: [north, prior], venueArchives: [
+    { id: 'park', name: 'Парк', data: { ...DEFAULTS, history: [south, { ...south, id: 'old-s', closedAt: prior.closedAt }] } },
+    { id: 'copy', name: 'Копия', data: { ...DEFAULTS, history: [prior] } },
+  ] });
+  click(label);
+  await report().findByRole('combobox');
+  click('Сравнить два периода');
+  expect(dialog()).toHaveTextContent('Совпадает с копией');
+  expect(report().queryByRole('link')).toBeNull();
+  fireEvent.click(report().getByText('Отбор точек'));
+  fireEvent.click(report().getByLabelText('Учитывать «Копия»'));
+  expect(report().getByRole('link')).toHaveTextContent('Скачать сравнение CSV');
+  expect(dialog()).toHaveTextContent('Сопоставимые точки · 2 из 3');
+});
+
 it('включает все точки в расчёт и CSV даже при свёрнутом списке', async () => {
   const venueArchives = Array.from({ length: 10 }, (_, i) => ({ id: 'p' + i, name: 'Точка ' + i,
     data: { ...DEFAULTS, history: [{ ...south, id: 'archive-' + i }] } }));

@@ -40,3 +40,6 @@
 .venue-report a { display: block; text-align: center; background: var(--action-blue); color: white; border-radius: 12px;
   margin: 14px 0 7px; }
 .venue-report .vr-method { margin-top: 6px; }
+.venue-report .vr-mode { display: block; width: 100%; padding-inline: 12px; text-align: center;
+  border-radius: 12px; background: var(--fill); margin-bottom: 10px; }
+.venue-report .vr-breakdown h3, .venue-report .vr-summary h3 { margin: 10px 0 4px; font-size: 15px; }

@@ -47,7 +47,8 @@ function closedMenu(snapshot) {
   // Importing a backup as a new venue retains the source period IDs. A
   // coinciding short ID alone is insufficient to identify a duplicate.
   const copy = snapshot.id ? JSON.stringify([snapshot.id, snapshot.closedAt, count, revenue, recipe, after]) : null;
-  return { values, copy };
+  const periodId = typeof snapshot.id === 'string' ? snapshot.id.trim() : '';
+  return { values, copy, periodId };
 }
 
 function markCopies(rows) {
@@ -104,6 +105,19 @@ function mismatch(venue, group) {
   return 'В этот день нет закрытия. Последнее · ' + dateLabel(venue.latest) + '.';
 }
 
+export function venueTotals(list) {
+  if (list.length < 2) return null;
+  let count = 0, revenue = 0, recipe = 0, measured = 0;
+  for (const values of list) {
+    count += values.count;
+    revenue += values.revenue;
+    recipe += values.recipe;
+    measured += values.measured;
+    if (!Number.isSafeInteger(count) || ![revenue, recipe, measured].every(safeCents)) return null;
+  }
+  return metrics(count, revenue, recipe, measured);
+}
+
 export function venueReport(ledger, group = ledger.preferred, excluded = new Set()) {
   const rows = ledger.venues.map(venue => {
     const entry = group?.entries.get(venue.index);
@@ -117,17 +131,9 @@ export function venueReport(ledger, group = ledger.preferred, excluded = new Set
   const skipped = rows.filter(row => row.reason);
   const report = { group, rows, included, skipped, totals: null };
   if (included.length < 2) return report;
-  let count = 0, revenue = 0, recipe = 0, measured = 0;
-  for (const { values } of included) {
-    count += values.count;
-    revenue += values.revenue;
-    recipe += values.recipe;
-    measured += values.measured;
-    if (!Number.isSafeInteger(count) || ![revenue, recipe, measured].every(safeCents)) {
-      return { ...report, issue: 'Суммы слишком велики для точного расчёта. Проверьте копии периодов.' };
-    }
-  }
-  report.totals = metrics(count, revenue, recipe, measured);
+  report.totals = venueTotals(included.map(row => row.values));
+  if (!report.totals) return { ...report, issue: 'Суммы слишком велики для точного расчёта. Проверьте копии периодов.' };
+  const { revenue } = report.totals;
   for (const row of included) {
     row.contribution = r2(100 * row.values.variance / revenue);
     row.share = r2(100 * row.values.revenue / revenue);
