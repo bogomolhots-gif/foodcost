@@ -1,0 +1,30 @@
+.sheet:has(.menu-periods) {max-height:min(94dvh,100%); overscroll-behavior:contain}
+.sheet:has(.menu-periods) .sheet-hd {padding-block:8px; z-index:1; gap:6px}
+.menu-periods {font-size:15px; line-height:1.4; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+.menu-periods p, .menu-periods small {display:block; font-size:14px; color:var(--sec)}
+.menu-periods p {margin:8px 0}
+.menu-periods h3 {font-size:17px; margin:16px 0 0}
+.menu-periods label {display:block; font-size:14px; margin-top:8px; position:relative}
+.menu-periods label:after {content:""; pointer-events:none; position:absolute; width:8px; height:8px;
+  right:15px; bottom:20px; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); color:var(--blue)}
+.menu-periods select {display:block; font-size:16px; border:0; border-radius:12px; box-shadow:var(--shadow);
+  margin:4px 0; width:100%; min-width:0; min-height:44px; cursor:pointer; padding:8px 30px 8px 10px;
+  appearance:none; -webkit-appearance:none; color:var(--blue); background:var(--group)}
+.menu-periods .mp-card {background:var(--group); box-shadow:var(--shadow); margin:12px 0 0; padding:12px 14px; border-radius:14px}
+.menu-periods .mp-card strong {display:block; font-size:26px; letter-spacing:-.03em}
+.menu-periods .mp-growth {color:var(--ok-text)}
+.menu-periods .mp-loss {color:var(--warn-text)}
+.menu-periods .mp-notice {color:var(--mid-text)}
+.menu-periods .mp-line {display:flex; flex-wrap:wrap; align-items:baseline; gap:0 8px; padding:3px 0}
+.menu-periods .mp-line b:last-child {margin-left:auto}
+.menu-periods .mp-items {padding-block:0}
+.menu-periods .mp-item {padding-bottom:10px}
+.menu-periods .mp-entry {margin-bottom:8px}
+.menu-periods .mp-items details+details {border-top:1px solid var(--sep)}
+.menu-periods :is(summary,button,a) {font-size:15px; display:block; min-height:44px; text-decoration:none; padding:11px 0;
+  background:none; color:var(--blue); cursor:pointer; font-weight:550; border:0}
+.menu-periods :is(select,summary,button,a):focus-visible {outline:2px solid var(--blue); outline-offset:1px}
+.menu-periods summary::-webkit-details-marker {display:none}
+.menu-periods .mp-help summary:after, .menu-periods summary small:after {content:" ⌄"; color:var(--blue)}
+.menu-periods .mp-help[open] summary:after, .menu-periods details[open] summary small:after {content:" ⌃"}
+.menu-periods a {margin-top:12px; text-align:center; border-radius:12px; background:var(--action-blue); color:white}

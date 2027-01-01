@@ -23,6 +23,8 @@ import VenueHelp from "./VenueHelp.jsx";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { menuReport, menuReportLines, menuTotals } from "./menu-report.js";
 import MenuReport from "./MenuReport.jsx";
+import { menuBasis } from "./menu-periods.js";
+import MenuPeriods from "./MenuPeriods.jsx";
 import { useRecipeSession } from "./recipe-session.js";
 import { compareCostPeriods } from "./cost-changes.js";
 import { queuedReportsCsv } from "./queued-reports.js";
@@ -2272,13 +2274,17 @@ function FoodCostStation({ tg, current }) {
     const prices = Object.fromEntries(shelf.rows.filter(r => r.hasPrice && !r.missingOpeningPrice).map(r => [r.key, String(r.perG)]));
     const purchaseTerms = Object.fromEntries(shelf.rows.filter(r => r.latest).map(r => [r.key, r.latest]));
     const variance = reconcileMenu(menu, d.menuSales, d.factHookahs, shelf, d.arrivals);
-    const soldMenu = !variance.error && menuTotals(menuReport(d, shelf, c, menu, variance));
+    const closedSales = !variance.error && menuReport(d, shelf, c, menu, variance);
+    const soldMenu = menuTotals(closedSales);
+    const preliminary = !d.seenDemo || c.autoPriceFallback || (d.gramSource === "auto" && shelf.openingPricesMissing > 0);
+    const basis = soldMenu && !preliminary && menuBasis(d, closedSales, menu, shelf, c);
     const snap = {
       ...(soldMenu && { soldMenu }),
+      ...(basis && { menuBasis: basis }),
       ...(!variance.error && !variance.pending.length && { menuOver: { grams: variance.overG, rubles: variance.overRub } }),
       id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
       unmeasuredCount: missing, salesRecorded: filled(d.factHookahs),
-      preliminary: !d.seenDemo || c.autoPriceFallback || (d.gramSource === "auto" && shelf.openingPricesMissing > 0),
+      preliminary,
       // The next period may start at zero and no longer carry the missing price.
       ...(coverage && { priceCoverage: coverage }),
       usedG: r2(shelf.usedG), usedRub: r2(shelf.usedRub), avgSold: r2(shelf.avgSold),
@@ -3729,6 +3735,7 @@ function FoodCostStation({ tg, current }) {
             </button>}
             <Section>
               <Tap onClick={event => openSheet(event, "activity")}>Журнал действий</Tap>
+              {(prev || menu.length > 0) && <Tap onClick={event => openSheet(event, "menu-periods")}>Сравнить продажи меню</Tap>}
               {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "venue-report")}>Сводка сети по периодам</Tap>}
             </Section>
             <Step num="4" title="Отчитайтесь" text={prev ? "Текст, таблица и отправка в базу относятся к текущему периоду."
@@ -3911,6 +3918,10 @@ function FoodCostStation({ tg, current }) {
       </ModalSheet>}
       {sheet === "venue-report" && d.venueArchives.length > 0 && <ModalSheet label="Сводка сети по периодам" close={() => setSheet(null)}>
         <VenueReport key={d.venueId} station={d} />
+      </ModalSheet>}
+      {sheet === "menu-periods" && <ModalSheet label="Продажи по периодам" close={() => setSheet(null)}>
+        <MenuPeriods key={d.venueId} venue={d.venueId} name={d.profile.venue || "Заведение"}
+          history={d.history} labels={stamps} menu={menu} />
       </ModalSheet>}
       {sheet === "period" && prev && <ModalSheet label="Итоги периода" close={() => setSheet(null)}>
         <ClosedPeriod key={d.venueId} venue={d.profile.venue || "Заведение"} history={d.history}
