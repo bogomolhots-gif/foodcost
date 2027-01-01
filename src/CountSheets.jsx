@@ -157,9 +157,12 @@ function Review({ review, confirm, blocked }) {
 }
 
 const statuses = { withdrawn: 'Отозван', expired: 'Срок изменился', closed: 'Принят' };
-export default function CountSheets({ station, shelf, save, newId, blocked, closeGuard }) {
+export default function CountSheets({ station, shelf, save, newId, blocked, closeGuard, initialSheetId }) {
   const { choices, pending, issue } = useMemo(() => countOptions(station, shelf), [station, shelf]);
-  const [page, setPage] = useState({ mode: 'home' });
+  const [page, setPage] = useState(() => {
+    const sheet = pending.find(item => item.id === initialSheetId && item.venueId === station.venueId);
+    return sheet ? { mode: 'send', sheet } : { mode: 'home' };
+  });
   const [error, setError] = useState('');
   const [dirty, setDirty] = useState(false);
   const [leaving, setLeaving] = useState(false);

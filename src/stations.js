@@ -7,6 +7,7 @@ import { readMenuSales } from "./stock-review.js";
 import { acceptsGrams, readBowl } from "./station-catalog.js";
 import { detachedTransferHistory, validTransferJournal } from "./stock-transfers.js";
 import { expireCountSheets, validCountJournal } from "./count-sheets.js";
+import { readActionLog } from "./activity-log.js";
 
 export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales"];
 
@@ -44,7 +45,9 @@ export function previousInvoiceMatch(station, rows, file) {
 }
 
 function calculationData(state) {
-  return Object.fromEntries(CALCULATION_FIELDS.filter(key => Object.hasOwn(state, key)).map(key => [key, state[key]]));
+  const data = Object.fromEntries(CALCULATION_FIELDS.filter(key => Object.hasOwn(state, key)).map(key => [key, state[key]]));
+  if (Object.hasOwn(data, "actionLog")) data.actionLog = readActionLog(data.actionLog);
+  return data;
 }
 
 export function switchVenue(state, id, newName) {

@@ -39,6 +39,9 @@ import VenueReport from "./VenueReport.jsx";
 import StockTransfer from "./StockTransfer.jsx";
 import CountSheets from "./CountSheets.jsx";
 import { trackCountEdits } from "./count-sheets.js";
+import ActivityLog from "./ActivityLog.jsx";
+import { measurementAction, receiptAction, withAction, withSheetAction } from "./activity-log.js";
+import { closingDay } from "./venue-report.js";
 import { readMenuSales, reconcileMenu } from "./stock-review.js";
 
 /* ══════════════════════════════════════════════════════════
@@ -1489,6 +1492,8 @@ function FoodCostStation({ tg, current }) {
   const savedState = useRef(null);
   const savedOperation = useRef(null);
   const countCloseGuard = useRef(null);
+  const measurementEdit = useRef(null);
+  const [resumeSheetId, setResumeSheetId] = useState(null);
   const costEdit = useRef(null);
   const mixEdit = useRef(null);
   const lastResult = useRef({});
@@ -1563,6 +1568,14 @@ function FoodCostStation({ tg, current }) {
     return { ...next, periodUndo: null };
   });
   const set = (patch) => setD((p) => ({ ...p, ...patch }));
+  const recordEdit = (update, event) => {
+    const at = event.at ?? new Date().toISOString();
+    setD(current => {
+      const next = update(current);
+      if (next === current || next.venueId !== current.venueId) return next;
+      return withAction(next, { ...event, at });
+    });
+  };
   /* каждый шаг открывается с начала — как отдельный экран */
   const go = (k) => { setTab(k); window.scrollTo(0, 0); };
   const openSheet = (event, name) => { sheetOpener.current = event.currentTarget; setSheet(name); };
@@ -1572,7 +1585,7 @@ function FoodCostStation({ tg, current }) {
     openSheet(event, "period");
   };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "transfer", "counts"].includes(sheet)) return;
+    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "transfer", "counts", "activity", "resume-count"].includes(sheet)) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
@@ -1902,22 +1915,23 @@ function FoodCostStation({ tg, current }) {
     const entry = menuRecipe({ ...fields, id: id ?? uniqueId(), parts: previous?.parts ?? d.mixQuote });
     if (!entry || (id && !previous) || menu.some(row => row.id !== id && menuNameKey(row.name) === menuNameKey(entry.name))) return false;
     if (!previous) commitCostEdit();
-    setD(current => {
+    recordEdit(current => {
       if (current.venueId !== d.venueId) return current;
       const rows = readMenuRecipes(current.menuRecipes);
       if (rows.some(row => row.id !== id && menuNameKey(row.name) === menuNameKey(entry.name))) return current;
       return { ...current, menuRecipes: id ? rows.map(row => row.id === id ? entry : row) : [entry, ...rows] };
-    });
+    }, { kind: previous ? "editRecipe" : "newRecipe", product: entry.name, cost: nonnegativeDecimal(entry.price),
+      previousCost: nonnegativeDecimal(previous?.price) });
     return true;
   };
   const removeMenuRecipe = async (entry) => {
     if (!(await confirmDiscard(`Убрать чашу «${entry.name}» из меню?`, ""))) return;
     editDraft.forget(entry.id);
-    setD(current => {
+    recordEdit(current => {
       if (current.venueId !== d.venueId) return current;
       const menuRecipes = readMenuRecipes(current.menuRecipes).filter(row => row.id !== entry.id);
       return { ...current, menuRecipes, menuSales: readMenuSales(menuRecipes, current.menuSales) };
-    });
+    }, { kind: "dropRecipe", product: entry.name });
   };
   const autoPriceNote = shelf.pricedUsedG > 0 ? "Цена грамма по учтённой реализации на шаге 2."
     : shelf.pricedAvailableG > 0 ? "Средняя цена грамма с учётом начального остатка и поставок." : undefined;
@@ -2069,13 +2083,13 @@ function FoodCostStation({ tg, current }) {
       id, name: item.name, brand: item.brand, grams: String(total.grams), price: String(total.price),
       packG: String(total.packG), ...purchaseSource(values),
     };
-    setD(current => current.venueId !== d.venueId ? current : {
+    recordEdit(current => current.venueId !== d.venueId ? current : {
       ...current, arrivals: [receipt, ...current.arrivals],
       gramSource: current.arrivals.length === 0 ? "auto" : current.gramSource,
       seenDemo: true,
       ...(addToMix && { mixBowlModel: null,
         mixQuote: [...current.mixQuote, { key: item.key, label: mixFlavorLabel(item), grams: "" }] }),
-    });
+    }, receiptAction("received", receipt));
     setSession((x) => [id, ...x]);
     buzz("light");
     if (fromCatalog) {
@@ -2110,12 +2124,13 @@ function FoodCostStation({ tg, current }) {
     const correctedAt = new Date().toISOString();
     const source = purchaseSource(receiptDraft, !!supplierName(receiptDraft.supplier));
     const { id, invoiceId } = receiptDraft;
-    setD(p => p.venueId === d.venueId ? ({ ...p,
+    const original = d.arrivals.find(row => row.id === id);
+    recordEdit(p => p.venueId === d.venueId ? ({ ...p,
       arrivals: p.arrivals.map(row => row.id === id ? {
         ...row, grams: String(draftGrams), price: String(draftPrice), correctedAt, ...(!invoiceId ? source : {}),
       } : row),
       invoices: invoiceId ? p.invoices.map(invoice => invoice.id === invoiceId ? { ...invoice, ...source } : invoice) : p.invoices,
-    }) : p);
+    }) : p, { ...receiptAction("corrected", { ...original, grams: draftGrams, price: draftPrice }, original), at: correctedAt });
     setReceiptDraft(null);
     setReceiptNote("Поставка исправлена");
     buzz("success");
@@ -2124,7 +2139,9 @@ function FoodCostStation({ tg, current }) {
   const removeReceipt = async (id) => {
     const editing = receiptDraft?.id === id;
     if (editing && changedReceipt && !(await confirmDiscard("Убрать поставку из прихода?", editWarning))) return;
-    setD(p => p === d ? { ...p, arrivals: p.arrivals.filter(row => row.id !== id) } : p);
+    const removed = d.arrivals.find(row => row.id === id);
+    recordEdit(p => p === d && removed ? { ...p, arrivals: p.arrivals.filter(row => row.id !== id) } : p,
+      receiptAction("removed", removed ?? {}));
     if (editing) setReceiptDraft(null);
     if (session.includes(id)) setSession(ids => ids.filter(item => item !== id));
     setReceiptNote("");
@@ -2143,7 +2160,9 @@ function FoodCostStation({ tg, current }) {
       if ((!current?.loading && !current?.grid) || current.edited?.has(row.key)) return current;
       return { ...current, edited: new Set(current.edited).add(row.key) };
     });
-    setD(p => p.venueId === d.venueId ? updateMeasurements(p, [{ row, quantities, openingPrice }]) : p);
+    const edit = p => p.venueId === d.venueId ? updateMeasurements(p, [{ row, quantities, openingPrice }]) : p;
+    if ("end" in quantities) recordEdit(edit, measurementAction(row, quantities.end, measurementEdit.current));
+    else setD(edit);
   };
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
@@ -2208,6 +2227,7 @@ function FoodCostStation({ tg, current }) {
     if (!isActive() || adminBusy.current || operationBlocked || savedOperation.current || savedState.current !== before) {
       return "Данные изменились. Проверьте операцию заново.";
     }
+    next = withSheetAction(before, next, new Date().toISOString());
     const status = store.saveLocal(next, { requireDevice: true });
     if (status !== "device" && status !== "pending") {
       if (store.deviceIssue === "changed") {
@@ -2259,13 +2279,13 @@ function FoodCostStation({ tg, current }) {
       top: shelf.rows.filter((r) => r.used > 0).slice(0, 5)
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
-    setD((p) => p === d ? ({
+    recordEdit((p) => p === d ? ({
       ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "", menuSales: {},
       history: [snap, ...(p.history || [])].slice(0, 24),
       previousInvoiceFiles: rememberInvoiceFiles(snap.id, invoices),
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
         previousTail: p.history?.[23] ?? null },
-    }) : p);
+    }) : p, { kind: "closed", at: snap.closedAt });
     clearPeriodDrafts();
     buzz("success");
     go("rep");
@@ -2275,22 +2295,22 @@ function FoodCostStation({ tg, current }) {
     const venue = (d.profile.venue || "Заведение").slice(0, 100);
     if (!(await confirmDiscard(`«${venue}» · ${stamps[index]}. Удалить период из истории?`, ""))) return;
     // A copy restored as a second venue can retain the original period IDs.
-    setD(current => current.venueId !== d.venueId || current.history[index] !== period ? current : {
+    recordEdit(current => current.venueId !== d.venueId || current.history[index] !== period ? current : {
       ...current, history: current.history.filter((_, i) => i !== index),
       previousInvoiceFiles: index === 0 && current.previousInvoiceFiles?.id === period.id ? null : current.previousInvoiceFiles,
       periodUndo: index === 0 ? null : current.periodUndo,
-    });
+    }, { kind: "dropPeriod", day: closingDay(period.closedAt) });
   };
 
   const reopenPeriod = async () => {
     const closure = canReopen(d) && lastClosure(d);
     if (!closure || !(await confirmDiscard("Вернуть последний период? Его поставки, остатки и цены снова можно будет редактировать." + countNoteForClose))) return;
-    setD((current) => {
+    recordEdit((current) => {
       if (!canReopen(current) || lastClosure(current) !== closure) return current;
       const history = current.history.slice(1);
       if (closure.previousTail) history.push(closure.previousTail);
       return { ...current, ...closure.before, periodUndo: null, history };
-    });
+    }, { kind: "reopened", day: closingDay(d.history[0].closedAt) });
     clearPeriodDrafts();
     buzz("success");
     go("inv");
@@ -2361,7 +2381,8 @@ function FoodCostStation({ tg, current }) {
 
   const applyMeasurements = () => {
     if (!measurementPlan?.changes.length) return;
-    setD(current => current.venueId === d.venueId ? updateMeasurements(current, measurementPlan.changes) : current);
+    recordEdit(current => current.venueId === d.venueId ? updateMeasurements(current, measurementPlan.changes) : current,
+      { kind: "measurements", count: measurementPlan.changes.length });
     setMeasurements({ applied: measurementPlan.changes.length, kept: measurementPlan.kept?.length });
     buzz("success");
   };
@@ -2411,8 +2432,9 @@ function FoodCostStation({ tg, current }) {
       }
       const invoice = { id: uid(), ...staged.mapping.file, ...purchaseSource(staged.mapping), importedAt: new Date().toISOString() };
       const items = staged.items.map(row => ({ ...row, invoiceId: invoice.id }));
-      setD(p => p.venueId === d.venueId ? ({ ...p, arrivals: [...items, ...p.arrivals], invoices: [invoice, ...(p.invoices || [])],
-        gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource, seenDemo: true }) : p);
+      recordEdit(p => p.venueId === d.venueId ? ({ ...p, arrivals: [...items, ...p.arrivals], invoices: [invoice, ...(p.invoices || [])],
+        gramSource: p.arrivals.length === 0 ? "auto" : p.gramSource, seenDemo: true }) : p,
+      { kind: "invoice", at: invoice.importedAt, count: items.length, grams: stagedTotals.grams, cost: stagedTotals.rub });
       buzz("light");
       setImp(current => current === staged ? null : current);
     } finally {
@@ -2427,8 +2449,9 @@ function FoodCostStation({ tg, current }) {
     const label = name && name.length <= 80 ? ` «${name}»` : "";
     const question = `Убрать накладную${label}?\n${positions(invoice.rows)} · ${weight(invoice.grams)} г · ${money(invoice.rub)} ₽.`;
     if (!(await confirmDiscard(question, editing ? editWarning : ""))) return;
-    setD(p => p === d ? ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
-      invoices: (p.invoices || []).filter(item => item.id !== invoice.id) }) : p);
+    recordEdit(p => p === d ? ({ ...p, arrivals: p.arrivals.filter(row => row.invoiceId !== invoice.id),
+      invoices: (p.invoices || []).filter(item => item.id !== invoice.id) }) : p,
+    { kind: "dropInvoice", count: invoice.rows, grams: invoice.grams, cost: invoice.rub });
     if (editing) setReceiptDraft(null);
     setReceiptNote("");
   };
@@ -3246,7 +3269,8 @@ function FoodCostStation({ tg, current }) {
               status={shelf.anyCounted ? `Пересчитано ароматов: ${shelf.rows.filter((r) => r.counted && !r.invalidCount).length} из ${shelf.rows.length}` : "Пересчёт ещё не начат"} />
 
             <OpeningStock key={`opening-${d.venueId}`} rows={shelf.rows} apply={changes =>
-              setD(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current)} />
+              recordEdit(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current,
+                { kind: "opening", count: changes.length })} />
             <Section>
               <Tap onClick={event => openSheet(event, "counts")}>Совместная инвентаризация</Tap>
               {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "transfer")}>Перемещения между заведениями</Tap>}
@@ -3267,8 +3291,12 @@ function FoodCostStation({ tg, current }) {
               <StockReview key={d.venueId} station={d} shelf={shelf} menu={menu} onMeasure={measureIngredient}
                 openSales={guideTarget?.id === "food-stock-review"}
                 onPendingSales={setPendingSales}
-                onSales={(input, factHookahs = d.factHookahs) => setD(current => current === d
-                  ? { ...current, menuSales: readMenuSales(menu, input), factHookahs } : current)}
+                onSales={(input, till) => {
+                  const edit = current => current === d
+                    ? { ...current, menuSales: readMenuSales(menu, input), factHookahs: till ?? d.factHookahs } : current;
+                  if (till === undefined) setD(edit);
+                  else recordEdit(edit, { kind: "sales", count: Number(till) });
+                }}
                 onTill={factHookahs => set({ factHookahs })} onMenu={() => go("cost")} />
             </Section>}
 
@@ -3301,11 +3329,11 @@ function FoodCostStation({ tg, current }) {
                           {r.missingOpeningPrice ? "Указать цену остатка" : "Цена начального остатка"}
                         </button>}
                         {r.inG === 0 && (
-                          <button className="mini" onClick={() => setD((p) => {
+                          <button className="mini" onClick={() => recordEdit((p) => {
                             const inv = { ...p.inv }, prices = { ...p.prices };
                             delete inv[r.inventoryKey]; delete prices[r.inventoryKey];
                             return { ...p, inv, prices };
-                          })}>убрать аромат</button>
+                          }, { kind: "dropStock", product: r.label })}>убрать аромат</button>
                         )}
                       </span>
                       <span className="pair">
@@ -3316,6 +3344,8 @@ function FoodCostStation({ tg, current }) {
                         <input className="num box" inputMode="decimal" placeholder="—" aria-label={`${r.label}: осталось`}
                           id={r.key === focusKey && !r.invalidStart ? "food-inventory-problem" : undefined}
                           aria-invalid={r.invalidEnd || undefined} value={r.endValue}
+                          onFocus={() => { measurementEdit.current = uniqueId(); }}
+                          onBlur={() => { measurementEdit.current = null; }}
                           onChange={(e) => updateInventory(r, { end: e.target.value })} />
                       </span>
                     </div>
@@ -3669,9 +3699,10 @@ function FoodCostStation({ tg, current }) {
                 <small id="closed-report-stamp">{stamps[0]}</small></span>
               <span aria-hidden="true">›</span>
             </button>}
-            {d.venueArchives.length > 0 && <Section>
-              <Tap onClick={event => openSheet(event, "venue-report")}>Сводка сети по периодам</Tap>
-            </Section>}
+            <Section>
+              <Tap onClick={event => openSheet(event, "activity")}>Журнал действий</Tap>
+              {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "venue-report")}>Сводка сети по периодам</Tap>}
+            </Section>
             <Step num="4" title="Отчитайтесь" text={prev ? "Текст, таблица и отправка в базу относятся к текущему периоду."
               : "Готовый текст управляющему, таблица для Excel и отправка итогов в общую базу."} />
 
@@ -3832,8 +3863,19 @@ function FoodCostStation({ tg, current }) {
       </main>
 
       {/* ── профиль ── */}
-      {sheet === "counts" && <ModalSheet label="Совместная инвентаризация" close={dismissSheet}>
+      {sheet === "activity" && <ModalSheet label="Журнал действий" close={dismissSheet}>
+        <ActivityLog key={d.venueId} station={d} viewPeriod={index => {
+          if (!d.history?.[index]) return;
+          setPeriodStart(index);
+          setSheet("period");
+        }} resume={id => {
+          setResumeSheetId(id);
+          setSheet("resume-count");
+        }} />
+      </ModalSheet>}
+      {(sheet === "counts" || sheet === "resume-count") && <ModalSheet label="Совместная инвентаризация" close={dismissSheet}>
         <CountSheets key={d.venueId} station={d} shelf={shelf} save={saveOperation} newId={uniqueId}
+          initialSheetId={sheet === "resume-count" ? resumeSheetId : null}
           blocked={operationBlocked} closeGuard={countCloseGuard} />
       </ModalSheet>}
       {sheet === "transfer" && d.venueArchives.length > 0 && <ModalSheet label="Перемещения" close={() => setSheet(null)}>
@@ -3864,6 +3906,7 @@ function FoodCostStation({ tg, current }) {
         <ModalSheet label="Профиль" close={() => setSheet(null)}>
           <Section>
             <Tap onClick={() => setSheet("venues")}>Заведения</Tap>
+            <Tap onClick={() => setSheet("activity")}>Журнал действий</Tap>
             <Tap onClick={reopenGuide}>Как пользоваться Food Cost</Tap>
             <Text label="Заведение" value={d.profile.venue}
               onChange={(v) => set({ profile: { ...d.profile, venue: v } })} />
