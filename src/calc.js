@@ -120,7 +120,7 @@ export function receiptFlavor(row) {
   return { name, brand, key: flavorKey(name, brand) };
 }
 
-function flavorFromKey(key) {
+export function flavorFromKey(key) {
   if (!key.startsWith(FLAVOR_KEY_PREFIX)) return null;
   try {
     const parts = JSON.parse(key.slice(FLAVOR_KEY_PREFIX.length));

@@ -37,7 +37,30 @@ export function menuBasis(station, report, menu, shelf, cost) {
     rows.push({ id: sold.id, count: sold.count, price: cents(sold.price), cost: cents(sold.cost), parts });
   }
   const basis = { version: 1, venue: station.venueId, extras: cost.coal + cost.bowls + cost.supplies, rows };
-  return validateRows(basis, report.count, cents(report.revenue), cents(report.cost)) ? basis : null;
+  const details = validateRows(basis, report.count, cents(report.revenue), cents(report.cost));
+  if (!details) return null;
+  if (!Number.isFinite(report.measured?.remaining)) return basis;
+  // An explicit null means this closure could not validate the weights.
+  // Legacy snapshots with no such field still have their original totals.
+  return { ...basis, usage: measuredWeights(shelf, details.rates, bad) };
+}
+
+// Optional detail inside the existing local snapshot. Keep measured weights
+// only for keys already in the sold recipes. Other stock stays anonymous.
+function measuredWeights(shelf, rates, bad) {
+  const rows = [];
+  let otherG = 0, otherRub = 0;
+  for (const product of shelf.rows) {
+    const { key, used, usedRub, counted, baseG } = product;
+    if (!baseG && !rates.has(key) && !product.invalidCount) continue;
+    if (!counted || product.invalidCount || !nonnegative(used) || !nonnegative(usedRub) ||
+        key !== product.inventoryKey || bad.has(key) || !product.hasPrice || product.missingOpeningPrice ||
+        [product.startValue, product.endValue].some(value =>
+          groupedDecimal(String(value ?? '').trim().replace(/\s*г(?:р\.?)?$/iu, '')) === null)) return null;
+    if (rates.has(key)) rows.push([key, used]);
+    else { otherG += used; otherRub += usedRub; }
+  }
+  return rows.length === rates.size ? { rows, otherG, otherRub } : null;
 }
 
 // A cost is rounded for all servings of one position, exactly as at closing.

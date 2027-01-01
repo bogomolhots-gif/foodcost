@@ -16,7 +16,9 @@ function readPeriod(period, venue) {
   if (revenue === null || revenue < count || cost === null || cost < 0 || balance !== revenue - cost ||
       sold.foodCost !== r2(100 * cost / revenue)) return { issue: 'Итоги продаж и затрат не сходятся.' };
   const details = validateRows(basis, count, revenue, cost);
-  return { count, revenue, cost, balance, details, broken: !!basis && !details };
+  const stock = { missing: period.unmeasuredCount, coverage: period.priceCoverage, afterCount: sold.afterCount,
+    grams: period.usedG, rubles: period.usedRub, usage: details ? basis.usage : undefined };
+  return { count, revenue, cost, balance, details, stock, broken: !!basis && !details };
 }
 
 export const factors = {
