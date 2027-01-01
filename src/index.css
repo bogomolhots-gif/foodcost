@@ -1,3 +1,4 @@
 html, body, #root { margin: 0; padding: 0; min-height: 100%; }
 body { background: #F2F2F7; }
 @media (prefers-color-scheme: dark) { body { background: #000; } }
+.sheet:has(#foodcost-backups) .sheet-hd { z-index: 1; }
