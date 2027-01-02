@@ -5,9 +5,9 @@
     "sha256": "f6b36ef36caffacb8e64ba70214d54a5a98899a97acf249d01fcdd3e4f167083"
   },
   {
-    "name": "StockLabels-D3NiferG.js",
+    "name": "StockLabels-Bq_M3gQm.js",
     "size": 19951,
-    "sha256": "8fc50f4d71cfa260b2e894b6f16749ae2a7b516a7725671582096b72e3c6fe83"
+    "sha256": "35a450b2073d7f01323dc1753ffaceae176f09cf74d64c805557b2368fdbb947"
   },
   {
     "name": "VenueReport-BO6_K_3q.js",
@@ -63,6 +63,11 @@
     "name": "xlsx-B2eTCt_Q.js",
     "size": 500005,
     "sha256": "af49f50bf8b3acb4ad0867fc1ab4972a4548e4d5debb95b2b7ffb325700655f6"
+  },
+  {
+    "name": "StockLabels-D3NiferG.js",
+    "size": 19951,
+    "sha256": "8fc50f4d71cfa260b2e894b6f16749ae2a7b516a7725671582096b72e3c6fe83"
   },
   {
     "name": "StockLabels-TP8HoIqY.js",
