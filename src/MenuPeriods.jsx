@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { compareMenuPeriods, factors, menuPeriodCsv, menuPeriodNames } from './menu-periods.js';
 import { menuCostChanges, menuCostCsv, planDrivers, stockDrivers } from './menu-costs.js';
-export { default as css } from './menu-periods.css?inline';
+import ShiftLosses from './ShiftLosses.jsx';
+import menuCss from './menu-periods.css?inline';
+import lossCss from './shift-losses.css?inline';
+export const css = menuCss + lossCss;
 
 const rubles = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = amount => rubles.format((amount || 0) / 100) + '\u00A0₽';
@@ -206,7 +209,11 @@ function Instructions() {
   return <p>Сохраните рецепты с ценами в меню. В «2 Остатки» откройте «План и факт» и сверьте продажи по рецептам с числом чаш по кассе. При закрытии периода сохранятся суммы для сравнения.</p>;
 }
 
-export default function MenuPeriods({ venue, name, history, labels, menu }) {
+export default function MenuPeriods(props) {
+  return props.losses ? <ShiftLosses {...props} /> : <ComparePeriods {...props} />;
+}
+
+function ComparePeriods({ venue, name, history, labels, menu }) {
   const [from, setFrom] = useState(1);
   const [to, setTo] = useState(0);
   const report = useMemo(() => compareMenuPeriods(history, venue, from, to), [history, venue, from, to]);

@@ -1,0 +1,32 @@
+.sheet:has(.shift-losses) {max-height:min(94dvh,100%); overscroll-behavior:contain}
+.sheet:has(.shift-losses) .sheet-hd {padding-block:8px; z-index:1; gap:6px}
+.shift-losses {font-size:15px; line-height:1.4; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; outline:0}
+.shift-losses :is(p,small) {display:block; font-size:14px; color:var(--sec)}
+.shift-losses p {margin:8px 0}
+.shift-losses :is(h3,h4) {font-size:17px; margin:4px 0 8px}
+.shift-losses h4 {font-size:15px; margin-top:14px}
+.shift-losses label {display:block; color:var(--sec); font-size:14px; margin:8px 0}
+.shift-losses :is(select,input,button,a) {display:block; width:100%; min-width:0; min-height:44px;
+  padding:10px 6px; border:0; border-radius:11px; font-size:15px; font-weight:550; color:var(--blue);
+  text-align:center; text-decoration:none; background:none; cursor:pointer}
+.shift-losses :is(select,input) {font-size:16px; text-align:left; font-weight:400; margin:6px 0;
+  background:var(--group); box-shadow:var(--shadow); padding:8px 10px}
+.shift-losses input {color:var(--label); border:1px solid var(--sep); background:var(--fill); cursor:text; box-shadow:none}
+.shift-losses .sl-period {position:relative}
+.shift-losses .sl-period select {appearance:none; -webkit-appearance:none; padding-right:34px}
+.shift-losses .sl-period::after {content:""; position:absolute; pointer-events:none; top:15px; right:16px;
+  width:8px; height:8px; border:solid var(--blue); border-width:0 2px 2px 0; transform:rotate(45deg)}
+.shift-losses :is(button,input,a,select):focus-visible {outline:2px solid var(--blue); outline-offset:1px}
+.shift-losses .sl-card {background:var(--group); box-shadow:var(--shadow); border-radius:14px; padding:12px 14px; margin:10px 0}
+.shift-losses .sl-head strong {font-size:22px; letter-spacing:-.02em}
+.shift-losses .sl-head p {margin-bottom:0}
+.shift-losses .sl-line {display:flex; flex-wrap:wrap; align-items:baseline; gap:0 10px; padding:3px 0}
+.shift-losses .sl-line b {margin-left:auto}
+.shift-losses .sl-entry, .shift-losses .sl-final {border-top:1px solid var(--sep); margin-top:8px; padding-top:7px}
+.shift-losses .sl-entry small {margin-top:4px}
+.shift-losses :is(.sl-tabs,.sl-actions,.sl-fields) {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px}
+.shift-losses .sl-tabs {grid-template-columns:repeat(3,minmax(0,1fr)); margin:10px 0}
+.shift-losses .sl-tabs button, .shift-losses .sl-undo {background:var(--group); padding-inline:2px; font-size:14px}
+.shift-losses :is(.sl-primary,.sl-download,button[aria-pressed=true]) {background:var(--action-blue); color:white}
+.shift-losses button:disabled {background:var(--fill); color:var(--sec); cursor:default}
+.shift-losses [role=alert] {color:var(--warn-text)}

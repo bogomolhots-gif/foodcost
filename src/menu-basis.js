@@ -1,4 +1,5 @@
 import { groupedDecimal, r2, receiptFlavor } from './calc.js';
+export { lossBasis } from './loss-basis.js';
 
 const safe = value => Number.isSafeInteger(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER / 4;
 const nonnegative = value => Number.isFinite(value) && value >= 0;

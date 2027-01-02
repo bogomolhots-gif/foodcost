@@ -9,7 +9,7 @@ import { detachedTransferHistory, validTransferJournal } from "./stock-transfers
 import { expireCountSheets, validCountJournal } from "./count-sheets.js";
 import { readActionLog } from "./activity-log.js";
 
-export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales", "workSchedule"];
+export const PERIOD_FIELDS = ["arrivals", "invoices", "previousInvoiceFiles", "inv", "prices", "purchaseTerms", "supplierPrices", "days", "factHookahs", "menuSales", "workSchedule", "shiftLosses"];
 
 const ACCOUNT_FIELDS = ["profile", "queue", "venueId", "venueArchives"];
 const CALCULATION_FIELDS = Object.keys(DEFAULTS).filter(key => !ACCOUNT_FIELDS.includes(key));
@@ -121,9 +121,28 @@ export function readCalculations(input) {
   return { data, venues: { active, others } };
 }
 
-export function restoreCalculations(current, { data, venues }) {
+// An archive copied under a different venue ID must never attach another
+// venue's shift records, including via undo or the archived 25th period.
+function separateLosses(data) {
+  const undo = data.periodUndo;
+  if (!data.shiftLosses && !undo?.before?.shiftLosses && !undo?.previousTail?.losses &&
+      !data.history?.some(period => period?.losses)) return data;
+  const separate = period => {
+    if (!period?.losses) return period;
+    const { losses, ...totals } = period;
+    return totals;
+  };
+  return { ...data, shiftLosses: null, history: data.history.map(separate),
+    ...(undo && { periodUndo: { ...undo, before: { ...undo.before, shiftLosses: null },
+      previousTail: separate(undo.previousTail) } }) };
+}
+
+export function restoreCalculations(current, { data, venues, venueName }) {
+  const another = (venueName && current.profile?.venue?.trim() !== venueName) ||
+    [data.shiftLosses, data.periodUndo?.before?.shiftLosses, data.periodUndo?.previousTail?.losses,
+      ...(data.history ?? []).map(period => period?.losses)].some(book => book && book.venue !== current.venueId);
   return {
-    ...DEFAULTS, ...(venues ? data : detachedTransferHistory(data)),
+    ...DEFAULTS, ...(venues ? data : detachedTransferHistory(another ? separateLosses(data) : data)),
     profile: venues ? { ...current.profile, venue: venues.active.name } : current.profile,
     queue: current.queue, venueId: venues?.active.id ?? current.venueId,
     venueArchives: venues?.others ?? current.venueArchives,
@@ -149,7 +168,7 @@ export function appendVenueCalculations(current, { data, venues, venueName }, id
     do { id = `${idPrefix}_${++serial}`; } while (occupiedIds.has(id));
     occupiedIds.add(id);
     occupiedNames.add(nameKey(name));
-    return { id, name, data: detachedTransferHistory(venue.data) };
+    return { id, name, data: detachedTransferHistory(separateLosses(venue.data)) };
   });
   return { ...current, venueArchives: [...added, ...current.venueArchives] };
 }

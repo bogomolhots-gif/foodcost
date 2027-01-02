@@ -23,7 +23,7 @@ import VenueHelp from "./VenueHelp.jsx";
 import { computeMenuRecipes, menuNameKey, menuRecipe, readMenuRecipes } from "./menu.js";
 import { menuReport, menuReportLines, menuTotals } from "./menu-report.js";
 import MenuReport from "./MenuReport.jsx";
-import { menuBasis } from "./menu-basis.js";
+import { menuBasis, lossBasis } from "./menu-basis.js";
 import { MenuPeriods, WorkForecast, VenueReport, PrepareReports } from "./DeferredReport.jsx";
 import { useRecipeSession } from "./recipe-session.js";
 import { compareCostPeriods } from "./cost-changes.js";
@@ -1643,7 +1643,7 @@ function FoodCostStation({ tg, current }) {
     openSheet(event, "period");
   };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "menu-periods", "transfer", "counts", "activity", "resume-count", "work-forecast"].includes(sheet)) return;
+    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "menu-periods", "shift-losses", "transfer", "counts", "activity", "resume-count", "work-forecast"].includes(sheet)) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
@@ -2089,7 +2089,7 @@ function FoodCostStation({ tg, current }) {
     focusInventory(row, { id: "food-opening-price", block: "center" });
   };
   const prev = (d.history || [])[0] || null;
-  const stamps = useMemo(() => tab === "rep" ? periodLabels(d.history || []) : [], [tab, d.history]);
+  const stamps = useMemo(() => tab === "rep" || sheet === "shift-losses" ? periodLabels(d.history || []) : [], [tab, sheet, d.history]);
   const costChanges = useMemo(() => compareCostPeriods(prev, c), [prev, c]);
   const dTotal = costChanges?.delta ?? 0;
   // Reconcile the displayed monthly amounts after scaling the unrounded costs.
@@ -2347,12 +2347,14 @@ function FoodCostStation({ tg, current }) {
     const soldMenu = menuTotals(closedSales);
     const preliminary = !d.seenDemo || c.autoPriceFallback || (d.gramSource === "auto" && shelf.openingPricesMissing > 0);
     const basis = soldMenu && !preliminary && menuBasis(d, closedSales, menu, shelf, c);
+    const periodId = uid();
     const snap = {
       ...(soldMenu && { soldMenu }),
       ...(basis && { menuBasis: basis }),
+      ...(d.shiftLosses?.venue === d.venueId && { losses: { ...lossBasis(d, shelf, variance, closedSales), periodId } }),
       ...(workUsage && { workUsage }),
       ...(!variance.error && !variance.pending.length && { menuOver: { grams: variance.overG, rubles: variance.overRub } }),
-      id: uid(), closedAt: new Date().toISOString(), days: n(d.days),
+      id: periodId, closedAt: new Date().toISOString(), days: n(d.days),
       unmeasuredCount: missing, salesRecorded: filled(d.factHookahs),
       preliminary,
       // The next period may start at zero and no longer carry the missing price.
@@ -2368,7 +2370,7 @@ function FoodCostStation({ tg, current }) {
         .map((r) => ({ name: r.label, used: r2(r.used), rub: r2(r.usedRub) })),
     };
     recordEdit((p) => p === d ? ({
-      ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "", menuSales: {}, workSchedule: null,
+      ...p, inv, prices, purchaseTerms, supplierPrices, arrivals: [], invoices: [], factHookahs: "", menuSales: {}, workSchedule: null, shiftLosses: null,
       history: [snap, ...(p.history || [])].slice(0, 24),
       previousInvoiceFiles: rememberInvoiceFiles(snap.id, invoices),
       periodUndo: { id: snap.id, before: Object.fromEntries(PERIOD_FIELDS.map(field => [field, p[field]])),
@@ -2536,8 +2538,8 @@ function FoodCostStation({ tg, current }) {
   };
 
   /* ── отчёт ── */
-  const review = useMemo(() => tab === "rep" && !needsReportFix && (menu.length || c.factHookahs)
-    ? reconcileMenu(menu, d.menuSales, d.factHookahs, shelf, d.arrivals) : null, [tab, needsReportFix, menu, d, shelf, c]);
+  const review = useMemo(() => (tab === "rep" || sheet === "shift-losses") && !needsReportFix && (menu.length || c.factHookahs)
+    ? reconcileMenu(menu, d.menuSales, d.factHookahs, shelf, d.arrivals) : null, [tab, sheet, needsReportFix, menu, d, shelf, c]);
   const soldMenu = useMemo(() => review ? menuReport(d, shelf, c, menu, review) : null, [review, d, shelf, c, menu]);
   const reviewMenu = ({ action, id, key }) => {
     if (action === "measure") return measureIngredient(key);
@@ -2783,6 +2785,7 @@ function FoodCostStation({ tg, current }) {
       const otherVenues = restored.venues?.others ?? [];
       const states = [restored.data, ...otherVenues.map(venue => venue.data)];
       setBackupPreview({ restored, request, venueId: d.venueId, count: states.length,
+        losses: states.some(state => state.shiftLosses || state.periodUndo?.before?.shiftLosses || state.history.some(p => p.losses)),
         receipts: states.reduce((sum, state) => sum + state.arrivals.length, 0),
         periods: states.reduce((sum, state) => sum + state.history.length, 0) });
     } catch {
@@ -3378,6 +3381,7 @@ function FoodCostStation({ tg, current }) {
                 { kind: "opening", count: changes.length })} />
             <Section>
               <Tap onClick={event => openSheet(event, "counts")}>Совместная инвентаризация</Tap>
+              <Tap onClick={event => openSheet(event, "shift-losses")}>Потери по сменам</Tap>
               {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "transfer")}>Перемещения между заведениями</Tap>}
             </Section>
 
@@ -3811,6 +3815,7 @@ function FoodCostStation({ tg, current }) {
             </button>}
             <Section>
               <Tap onClick={event => openSheet(event, "activity")}>Журнал действий</Tap>
+              <Tap onClick={event => openSheet(event, "shift-losses")}>Потери по сменам</Tap>
               {(prev || menu.length > 0) && <Tap onClick={event => openSheet(event, "menu-periods")}>Сравнить продажи меню</Tap>}
               {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "venue-report")}>Сводка сети по периодам</Tap>}
               {sheet !== "venues" && reviewDrafts}
@@ -4006,6 +4011,11 @@ function FoodCostStation({ tg, current }) {
         <MenuPeriods key={d.venueId} venue={d.venueId} name={d.profile.venue || "Заведение"}
           history={d.history} labels={stamps} menu={menu} />
       </ModalSheet>}
+      {sheet === "shift-losses" && <ModalSheet label="Потери по сменам" close={dismissSheet}>
+        <MenuPeriods key={periodScope} losses station={d} labels={stamps} save={saveOperation} blocked={operationBlocked}
+          shelf={shelf} review={review} report={soldMenu} sales={menuTotals(soldMenu)} closeGuard={countCloseGuard}
+          measure={key => { sheetOpener.current = null; setSheet(null); measureIngredient(key); }} />
+      </ModalSheet>}
       {sheet === "period" && prev && <ModalSheet label="Итоги периода" close={() => setSheet(null)}>
         <ClosedPeriod key={d.venueId} venue={d.profile.venue || "Заведение"} history={d.history}
           labels={stamps} start={periodStart} reportAmount={reportAmount} />
@@ -4050,7 +4060,7 @@ function FoodCostStation({ tg, current }) {
             <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
               {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
           </Section>
-          <Section title="Работа без сети" footer="Прогноз закупки, продажи меню и сводка сети будут доступны до закрытия или перезагрузки приложения.">
+          <Section title="Работа без сети" footer="Прогноз закупки, продажи меню, потери по сменам и сводка сети будут доступны до закрытия или перезагрузки приложения.">
             <PrepareReports />
           </Section>
           <Section id={guideTargets.backups.id} title="Расчёты и копии" footer={storageLabel}>
@@ -4061,6 +4071,7 @@ function FoodCostStation({ tg, current }) {
                 onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; void previewBackup(file); }} />
             </label>
             {backupPreview && <>
+              {backupPreview.losses && <div className="row block">Ведомости потерь восстанавливаются только в исходной точке. При добавлении отдельной копии они останутся в файле.</div>}
               <Stat label={`Заведений в копии: ${f(backupPreview.count)}`} note={`Поставок: ${f(backupPreview.receipts)} · Периодов: ${f(backupPreview.periods)}`} />
               <Tap onClick={() => applyBackup(true)}>Добавить как отдельные заведения</Tap>
               <Tap tone="red" onClick={() => applyBackup(false)}>Заменить расчёты</Tap>

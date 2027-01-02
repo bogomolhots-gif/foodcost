@@ -499,6 +499,7 @@ export const DEFAULTS = {
   actionLog: [],           // Additional device-dated operations for this venue only.
   days: "30", purchaseDays: "", purchaseMode: "grams", purchaseTerms: {}, supplierPrices: [],
   workSchedule: null, // Optional confirmed working and in-stock days for this inventory period only.
+  shiftLosses: null, // Observed losses already included in the measured usage, never a stock deduction.
   supplierConditions: {}, // Delivery assumptions per venue, independent of receipts and closing periods.
   gramSource: "manual", manualGram: "8",
   gramsPerBowl: "24", bowlModel: null, mixBowlModel: null,
