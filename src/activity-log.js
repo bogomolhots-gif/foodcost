@@ -25,6 +25,7 @@ const kinds = {
   sheet: ['counts', 'Выдан лист'],
   accepted: ['counts', 'Принят ответ'],
   withdrawn: ['counts', 'Лист отозван'],
+  countUndo: ['counts', 'Сверка двух листов отменена'],
   newRecipe: ['menu', 'Чаша добавлена в меню'],
   editRecipe: ['menu', 'Изменена чаша в меню'],
   dropRecipe: ['menu', 'Чаша удалена из меню'],
@@ -57,7 +58,7 @@ function clean(raw) {
   const entry = { kind: raw.kind, at: raw.at };
   for (const [key, valid] of Object.entries(fields)) if (valid(raw[key])) entry[key] = raw[key];
   if (entry.kind === 'measurement' && (!entry.product || !Object.hasOwn(entry, 'was') || !Object.hasOwn(entry, 'now'))) return null;
-  if (['sheet', 'accepted', 'withdrawn'].includes(entry.kind) && (!entry.code || !entry.count)) return null;
+  if (['sheet', 'accepted', 'withdrawn', 'countUndo'].includes(entry.kind) && (!entry.code || !entry.count)) return null;
   if (entry.kind === 'accepted' && (!entry.applied || entry.applied > entry.count)) return null;
   return entry;
 }
@@ -100,13 +101,17 @@ export function withSheetAction(before, after, at) {
   if (before.countSheets === after.countSheets || !Array.isArray(after.countSheets) ||
       !validCountJournal(before) || !validCountJournal(after)) return after;
   const prior = new Map((before.countSheets ?? []).map(item => [item.id, item.status]));
-  const sheet = after.countSheets.find(item => prior.get(item.id) !== item.status);
-  if (!sheet) return after;
-  const kind = !prior.has(sheet.id) && sheet.status === 'open' ? 'sheet'
-    : prior.get(sheet.id) !== 'open' ? null
-    : sheet.status === 'closed' ? 'accepted' : sheet.status === 'withdrawn' ? 'withdrawn' : null;
-  return kind ? withAction(after, { kind, at: kind === 'sheet' ? sheet.at : at,
-    code: codeOf(sheet), count: sheet.size, applied: sheet.applied }) : after;
+  const updates = after.countSheets.filter(item => prior.get(item.id) !== item.status);
+  if (updates.length === 2 && updates.every(sheet => prior.get(sheet.id) === 'closed' && sheet.status === 'withdrawn')) {
+    return withAction(after, { kind: 'countUndo', at, code: codeOf(updates[0]), count: updates[0].size });
+  }
+  return updates.reverse().reduce((data, sheet) => {
+    const kind = !prior.has(sheet.id) && sheet.status === 'open' ? 'sheet'
+      : prior.get(sheet.id) !== 'open' ? null
+      : sheet.status === 'closed' && sheet.applied ? 'accepted' : sheet.status === 'withdrawn' ? 'withdrawn' : null;
+    return kind ? withAction(data, { kind, at: kind === 'sheet' ? sheet.at : at,
+      code: codeOf(sheet), count: sheet.size, applied: sheet.applied }) : data;
+  }, after);
 }
 
 function detailsOf(item) {

@@ -92,6 +92,9 @@ function eligibleRows(state, shelf) {
 export function countOptions(state, shelf = computeShelf(state)) {
   if (!validCountJournal(state)) return { ...issue('Проверьте журнал совместной инвентаризации.'), choices: [], pending: [] };
   const pending = batch(state).filter(sheet => sheet.status === 'open');
+  if (pending.some(sheet => sheet.venueId !== state.venueId)) {
+    return { ...issue('Открытые листы относятся к другому заведению. Проверьте журнал.'), choices: [], pending: [] };
+  }
   const assigned = new Set(pending.flatMap(sheet => sheet.rows.map(row => row.key)));
   const choices = eligibleRows(state, shelf).filter(row => !assigned.has(row.key));
   return { choices, pending };
@@ -129,7 +132,8 @@ function finish(state, sheet, status, applied) {
 }
 
 export function withdrawCountSheet(state, sheet) {
-  if (sheet?.status !== 'open' || !batch(state).includes(sheet)) return issue(stale);
+  if (sheet?.status !== 'open' || sheet.venueId !== state.venueId || !batch(state).includes(sheet)) return issue(stale);
+  if (overlaps(batch(state), sheet).length > 1) return issue(pairOnly);
   return { next: finish(state, sheet, 'withdrawn') };
 }
 
@@ -141,8 +145,17 @@ export function expireCountSheets(state) {
     sheet?.status === 'open' ? receipt(sheet, 'expired') : sheet).slice(0, 24) };
 }
 
+// Reserve an address outside valid product labels. A client predating paired
+// counts sees a changed inventoryKey, so its original changed() check fails
+// closed even if one of the sheets was withdrawn separately in that client.
+// The tag is local to the assignment. Never put it in a file or in state.inv.
+const pairTag = '\u0000pair:';
+const tagged = item => item.inventoryKey.startsWith(pairTag);
+export const pairedSheet = sheet => sheet.rows.some(tagged);
+const originalSlot = item => tagged(item) ? item.inventoryKey.slice(pairTag.length) : item.inventoryKey;
+
 function changed(item, row) {
-  return !row || !sameProduct(item, row) || item.inventoryKey !== row.inventoryKey || row.invalidStart ||
+  return !row || !sameProduct(item, row) || originalSlot(item) !== row.inventoryKey || row.invalidStart ||
     row.counted || item.startG !== row.startG || item.baseG !== row.baseG;
 }
 
@@ -167,6 +180,7 @@ export function reviewCountSheet(state, file) {
   if (!sheet) return issue('Лист не выдавался в этом заведении или уже недействителен.');
   if (sheet.status === 'closed') return issue('Этот ответ уже принят. Повторная запись не нужна.');
   if (sheet.status !== 'open') return issue('Лист отозван или период изменился. Выдайте новый лист.');
+  if (pairedSheet(sheet) || overlaps(batch(state), sheet).length > 1) return issue(pairOnly);
   if (sheet.venueId !== state.venueId || file.rows.length !== sheet.size ||
       sheet.rows.some((item, index) => item.id !== file.rows[index].id || !sameProduct(item, file.rows[index]))) {
     return issue('Не совпадают заведение, позиции или коды строк. Ответ не принят.');
@@ -194,11 +208,135 @@ export function acceptCountSheet(state, file, chosenIds) {
   const chosen = new Set(chosenIds);
   const changes = review.rows.filter(({ item, reason }) => !reason && chosen.has(item.id));
   if (!changes.length || changes.length !== chosen.size || changes.length !== chosenIds.length) return issue(stale);
+  return writeReadings(state, review.sheet, changes);
+}
+
+function writeReadings(state, sheet, changes) {
   const inventory = new Map(Object.entries(state.inv));
   for (const { item, grams } of changes) {
-    inventory.set(item.inventoryKey, { ...inventory.get(item.inventoryKey), end: String(grams) });
+    const key = originalSlot(item);
+    inventory.set(key, { ...inventory.get(key), end: String(grams) });
   }
-  const next = finish(state, review.sheet, 'closed', changes.length);
+  const next = finish(state, sheet, 'closed', changes.length);
   return { next: { ...next, inv: Object.fromEntries(inventory), periodUndo: null, transferHead: null },
     count: changes.length };
+}
+
+// A single issue never overlaps another open assignment. Two simultaneous
+// assignments for exactly the same shelf snapshot form a pair, even after
+// reopening this venue. Both the journal and the two portable files stay v1.
+const pairOnly = 'Для этих позиций выданы два листа. Откройте пару и сверьте оба ответа.';
+function overlaps(records, sheet) {
+  const keys = new Set(sheet.rows.map(item => item.key));
+  const slots = new Set(sheet.rows.map(originalSlot));
+  return records.filter(other => other.status === 'open' &&
+    other.rows.some(row => keys.has(row.key) || slots.has(originalSlot(row))));
+}
+
+export function countPair(records, sheet) {
+  if (sheet?.status !== 'open' || !records.includes(sheet)) return null;
+  const pair = overlaps(records, sheet);
+  if (pair.length !== 2) return null;
+  const [a, b] = pair;
+  if (a.at !== b.at || a.size !== b.size || a.venueId !== b.venueId ||
+      !unique(pair.flatMap(s => [s.id, ...s.rows.map(item => item.id)]))) return null;
+  const index = new Map(a.rows.map(item => [item.key, item]));
+  return b.rows.every(item => {
+    const ref = index.get(item.key);
+    return ref && tagged(item) && sameProduct(ref, item) && ref.inventoryKey === item.inventoryKey &&
+      ref.startG === item.startG && ref.baseG === item.baseG;
+  }) ? pair : null;
+}
+
+export function issueCountPair(state, keys, newId, at) {
+  const first = issueCountSheet(state, keys, newId, at);
+  if (first.issue) return first;
+  const second = issueCountSheet(state, [...keys].reverse(), newId, at);
+  if (second.issue) return second;
+  const locked = [first.sheet, second.sheet].map(sheet => ({ ...sheet,
+    rows: sheet.rows.map(item => ({ ...item, inventoryKey: pairTag + item.inventoryKey })) }));
+  const next = { ...state, countSheets: [...locked, ...batch(state)] };
+  const pair = validCountJournal(next) && countPair(next.countSheets, locked[0]);
+  if (!pair) return issue('Не удалось создать два независимых листа. Повторите ещё раз.');
+  return { pair, next };
+}
+
+function currentPair(state, pair) {
+  return Array.isArray(pair) && pair.length === 2 && pair[0]?.venueId === state.venueId &&
+    validCountJournal(state) && countPair(batch(state), pair[0])?.every((sheet, i) => sheet === pair[i]);
+}
+
+export function withdrawCountPair(state, pair) {
+  if (!currentPair(state, pair)) return issue(stale);
+  return { next: finish(finish(state, pair[1], 'withdrawn'), pair[0], 'withdrawn') };
+}
+
+export function pairFile(sheet, file) {
+  if (!validFile(file)) return issue(invalid);
+  if (file.kind !== 'result') return issue('Это задание. Выберите заполненный ответ.');
+  if (file.id !== sheet.id) return issue('Код другого листа. Сверьте букву и код ответа.');
+  const source = new Map(sheet.rows.map(item => [item.id, item]));
+  const values = new Map();
+  for (const row of file.rows) {
+    const item = source.get(row.id);
+    if (!item || !sameProduct(item, row)) return issue('Не совпадают код строки, бренд или аромат.');
+    values.set(item.key, readGrams(row.grams));
+  }
+  return { values };
+}
+
+export function reviewCountPair(state, pair, files) {
+  if (!currentPair(state, pair) || !Array.isArray(files) || files.length !== 2) return issue(stale);
+  const [first, second] = pair.map((sheet, i) => pairFile(sheet, files[i]));
+  if (first.issue || second.issue) return issue(first.issue || second.issue);
+  const all = eligibleRows(state, computeShelf(state));
+  const shelf = new Map(all.map(row => [row.key, row]));
+  const edits = new Set(pair[1].rows.filter(row => row.edited).map(row => row.key));
+  const rows = pair[0].rows.map(item => {
+    const a = first.values.get(item.key) ?? null;
+    const b = second.values.get(item.key) ?? null;
+    const delta = a === null || b === null ? null : (Math.round(b * 100) - Math.round(a * 100)) / 100;
+    const reason = item.edited || edits.has(item.key) || changed(item, shelf.get(item.key))
+      ? 'Полка изменилась или уже есть свой замер'
+      : a > item.baseG || b > item.baseG ? 'Вес больше доступного' : '';
+    const status = reason ? 'blocked' : delta === null ? 'missing' : delta === 0 ? 'equal' : 'different';
+    return { item, a, b, delta, reason, status };
+  });
+  return { rows };
+}
+
+// Revalidate both replies. The first receipt carries the actual write count,
+// the second closes without a second write.
+export function acceptCountPair(state, pair, files, decisions) {
+  const review = reviewCountPair(state, pair, files);
+  if (review.issue) return review;
+  if (!Array.isArray(decisions) || !decisions.length || !unique(decisions.map(d => d?.id))) return issue(stale);
+  const chosen = new Map(decisions.map(d => [d?.id, d]));
+  const changes = [];
+  for (const { item, a, status } of review.rows) {
+    if (!chosen.has(item.id)) continue;
+    const decision = chosen.get(item.id);
+    if (status === 'blocked') return issue(stale);
+    if (status === 'equal') {
+      if (!exact(decision, ['id'])) return issue(stale);
+      changes.push({ item, grams: a });
+    } else {
+      const grams = readGrams(decision.repeat);
+      if (!exact(decision, ['id', 'repeat']) || grams === null || grams > item.baseG) return issue(stale);
+      changes.push({ item, grams });
+    }
+  }
+  if (changes.length !== chosen.size) return issue(stale);
+  const accepted = writeReadings(finish(state, pair[1], 'closed', 0), pair[0], changes);
+  return { ...accepted, undo: { before: state, after: accepted.next, pair } };
+}
+
+// In-memory only. saveOperation appends the journal event after acceptance.
+// Never undo over later edits or reactivate either returned file.
+export function undoCountPair(state, undo) {
+  if (!undo?.after || !undo.before || [...new Set([...Object.keys(state), ...Object.keys(undo.after)])]
+    .some(key => key !== 'actionLog' && state[key] !== undo.after[key])) return issue(stale);
+  const { next } = withdrawCountPair(undo.before, undo.pair);
+  if (!next) return issue(stale);
+  return { next: { ...next, actionLog: state.actionLog } };
 }
