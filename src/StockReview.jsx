@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { readWholeCount } from './calc.js';
 import { menuNameKey } from './menu.js';
 import { readDraftTable } from './draft-table.js';
+import { SheetPicker } from './InvoiceTable.jsx';
 import { salesColumns, salesPoints } from './sales-table.js';
 import { dateForPurchaseForm, supplierChanges } from './supplier-prices.js';
 import { forecastStock, menuSalesTemplate, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
@@ -163,7 +164,7 @@ function SalesColumns({ file, preview, target, patch }) {
   const update = changes => patch({ mapping: { ...m, skipMass: false, ignored: null, ...changes }, decisions: new Map(), till: '' });
   return <section className="sr-source sr-choice">
     <strong>Сверка таблицы</strong>
-    <small>{file.name} · первый лист</small>
+    <small>{file.name}</small>
     <p>Проверьте, что в файле один нужный период. Укажите все столбцы точек, кодов, единиц и возвратов, если они есть.</p>
     <details open={initiallyOpen.current}>
       <summary>Заголовок и колонки · строка {m.header + 1}</summary>
@@ -227,11 +228,12 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
   const [applied, setApplied] = useState('');
   const [opened, setOpened] = useState(false);
   const input = useRef(null);
-  const changed = file?.table && file.scope !== scope;
+  const reviewing = !!(file?.table || file?.sheets);
+  const changed = reviewing && file.scope !== scope;
   const target = String(station.profile?.venue ?? '').trim();
   const preview = useMemo(() => !changed && file?.table && previewMenuSales(menu, file.table, file.decisions,
     { ...file.mapping, target, ignoreExtra: !!file.mapping.ignored }), [changed, menu, file?.table, file?.decisions, file?.mapping, target]);
-  const pending = Boolean(file?.loading || file?.previous || file?.retry || file?.table);
+  const pending = Boolean(file?.loading || file?.previous || file?.retry || reviewing);
   const read = async event => {
     const source = event.target.files?.[0];
     event.target.value = '';
@@ -240,29 +242,44 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
   const load = async source => {
     if (!source) return;
     setApplied('');
-    const previous = file?.previous ?? (file?.table ? file : null);
+    const previous = file?.previous ?? (reviewing ? file : null);
     if (source.size > 5_000_000) return setFile({ previous, error: 'Подойдёт файл до 5 МБ.' });
     // Identity survives navigation within this station. Clearing, replacing
     // or switching stations invalidates even a read from an unmounted tab.
     const request = { loading: true, previous };
     const finish = next => setFile(current => current === request ? next : current);
     setFile(request);
-    const { table, error, retry } = await readDraftTable(source, { menuSales: true });
+    const { table, error, retry } = await readDraftTable(source, { menuSales: true, pickSheet: true });
     if (error) return finish({ error, retry, previous, scope });
+    const draft = { scope, venueId: station.venueId, name: source.name, previous };
+    finish(table.sheets ? { ...draft, sheets: table.sheets } : prepare(table, draft));
+  };
+  const prepare = (table, draft) => {
     if (table.length < 2 || table.length > 4116 || table.some(row => row.length > 64)) {
-      return finish({ error: 'Нужны заголовки, до 64 колонок и от 1 до 4096 строк продаж.', previous });
+      return { ...draft, error: 'Нужны заголовки, до 64 колонок и от 1 до 4096 строк продаж.' };
     }
     const mapping = salesColumns(table);
     const mappingOpen = !!(mapping.header || !mapping.name || !mapping.count || table[0].length > 2);
     if (!mappingOpen) {
       const check = previewMenuSales(menu, table);
-      if (!check.groups) return finish({ error: check.error, previous });
+      if (!check.groups) return { ...draft, error: check.error };
     }
-    finish({ table, scope, venueId: station.venueId, name: source.name, mapping, mappingOpen, previous: mappingOpen ? previous : null,
-      till: station.factHookahs ?? '', decisions: new Map() });
+    return { ...draft, table, mapping, mappingOpen, previous: mappingOpen ? draft.previous : null,
+      till: draft.sheets ? '' : station.factHookahs ?? '', decisions: new Map() };
+  };
+  const pickSheet = selected => {
+    const { sheets, name, venueId, previous } = file;
+    const draft = { sheets, name, venueId, previous, scope, selected };
+    let next;
+    try {
+      next = prepare(sheets[selected].read(), draft);
+    } catch {
+      next = { ...draft, error: 'Не удалось прочитать лист. Выберите другой лист или файл.' };
+    }
+    setFile(current => current === file ? next : current);
   };
   const patch = changes => setFile(current => current === file ? { ...current, ...changes } : current);
-  if (file?.table && file.venueId !== station.venueId) return <>
+  if (reviewing && file.venueId !== station.venueId) return <>
     <p role="alert">Точка изменилась. Выберите файл заново в нужной точке.</p>
     <button type="button" onClick={() => setFile(null)}>Отменить импорт</button>
   </>;
@@ -274,25 +291,26 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
   return <>
     <details className="sr-details" onToggle={event => setOpened(event.currentTarget.open)}>
       <summary>Загрузить продажи из кассы</summary>
-      {!file?.table && <>
-        <p>Выберите обезличенную выгрузку из 1С или iiko за один период. На первом листе нужны названия и число продаж без итогов. Сложные таблицы можно настроить.</p>
+      {!reviewing && <>
+        <p>Выберите обезличенную выгрузку из 1С или iiko за один период. Нужны названия и число продаж без итогов. Если листов несколько, укажите нужный.</p>
         {opened && <a download="foodcost-продажи.csv" href={'data:text/csv;charset=utf-8,' + encodeURIComponent(menuSalesTemplate(menu))}>
           Шаблон CSV из меню</a>}
       </>}
       <input type="file" hidden ref={input} accept=".csv,.xls,.xlsx" onChange={read} />
-      <button onClick={() => input.current.click()}>{file?.table ? 'Выбрать другой файл' : 'Выбрать Excel или CSV'}</button>
+      <button onClick={() => input.current.click()}>{reviewing ? 'Выбрать другой файл' : 'Выбрать Excel или CSV'}</button>
     </details>
     {file?.loading && <p role="status">Читаем таблицу…</p>}
     {applied && <p role="status">{applied}</p>}
     {changed && <>
       <p role="alert">Изменился период, меню или итог продаж. Верните прежние значения или сверьте файл заново.
         При новой сверке прежние сопоставления и введённый итог сбросятся.</p>
-      <button type="button" onClick={() => patch({ scope, decisions: new Map(), till: station.factHookahs ?? '',
-        mapping: salesColumns(file.table), mappingOpen: file.mappingOpen || file.mapped })}>
+      <button type="button" onClick={() => patch(file.table ? { scope, decisions: new Map(), till: file.sheets ? '' : station.factHookahs ?? '',
+        mapping: salesColumns(file.table), mappingOpen: file.mappingOpen || file.mapped } : { scope })}>
         Сверить файл заново
       </button>
     </>}
-    {preview && file.mappingOpen ? <SalesColumns file={file} preview={preview} target={target} patch={patch}/>
+    {!changed && file?.sheets && <SheetPicker draft={file} onPick={pickSheet} />}
+    {preview && file.mappingOpen ? <SalesColumns key={file.selected} file={file} preview={preview} target={target} patch={patch}/>
       : preview?.groups ? <>
         <button type="button" onClick={() => patch({ mappingOpen: true })}>Настроить колонки продаж</button>
         <SalesPreview menu={menu} station={station} file={file} preview={preview} patch={patch} apply={apply}/>

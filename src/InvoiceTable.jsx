@@ -4,6 +4,21 @@ import './invoice-table.css';
 
 const cell = value => String(value ?? '').trim();
 
+export function SheetPicker({ draft, onPick }) {
+  if (!draft.sheets.length) return <p className="row alert" role="alert">
+    Нет видимых листов. Сохраните нужный лист отдельно в Excel или CSV.
+  </p>;
+  return <div className="invoice-table sheet-picker">
+    <label>Лист Excel
+      <select aria-label="Лист Excel" value={draft.selected ?? ''} onChange={event => onPick(event.target.value)}>
+        <option value="" disabled>Выберите лист</option>
+        {draft.sheets.map((sheet, i) => <option key={i} value={i}>{sheet.name}</option>)}
+      </select>
+    </label>
+    <p>Показаны только видимые листы. При смене листа сбросим настройки и итог сверки.</p>
+  </div>;
+}
+
 export default function InvoiceTable({ draft, change }) {
   const { grid, file, headerRow, headers } = draft;
   const [sample, setSample] = useState(String(headerRow + 2));
@@ -15,7 +30,8 @@ export default function InvoiceTable({ draft, change }) {
   const choose = next => {
     const mapped = chooseTableHeader(grid, file, next);
     setSample(String(next + 2));
-    change({ ...mapped, supplier: draft.supplier, purchaseDate: draft.purchaseDate });
+    change({ ...mapped, sheets: draft.sheets, selected: draft.selected,
+      supplier: draft.supplier, purchaseDate: draft.purchaseDate });
   };
   return <div className="invoice-table">
     <label>Строка заголовка
@@ -31,7 +47,7 @@ export default function InvoiceTable({ draft, change }) {
     <details onToggle={event => setExpanded(event.currentTarget.open)}>
       <summary>Посмотреть строки файла</summary>
       {expanded && <>
-        <p>Первый лист. Считаем непустые строки, начиная с 1.</p>
+        <p>Считаем непустые строки, начиная с 1.</p>
         <label>Строка из {grid.length}
           <input type="number" min="1" max={grid.length} inputMode="numeric" value={sample}
             onChange={event => setSample(event.target.value)} />

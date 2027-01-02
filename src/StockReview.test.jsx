@@ -54,12 +54,17 @@ describe('проверка продаж из кассы', () => {
     expect(screen.getByText(/Записано · 4 шт. Пропущено · 5 шт./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Применить продажи' })).toBeNull();
   });
-  it('не записывает повторно те же продажи из первого листа Excel', async () => {
+  it('не записывает повторно те же продажи после выбора первого листа Excel', async () => {
     const { upload, onSales } = open({ menuSales: { m0: '2', m1: '1' } });
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Блюдо', 'Продано'], ['Сад', 1], ['Вечер', 2]]));
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['Блюдо', 'Продано'], ['Сад', 10]]));
     upload(async () => XLSX.write(book, { type: 'array', bookType: 'xlsx' }), 'iiko.xlsx');
+    const sheet = await screen.findByLabelText('Лист Excel');
+    expect(screen.queryByText('Применить продажи')).toBeNull();
+    change(sheet, '0');
+    expect(apply()).toBeDisabled();
+    change(screen.getByLabelText('Чаш по кассе'), '3');
     await screen.findByText(/Продажи уже совпадают/);
     expect(apply()).toBeDisabled();
     fireEvent.click(apply());

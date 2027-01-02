@@ -3,6 +3,7 @@
 .invoice-table :is(input, select, button) { background: var(--group); border: 0; border-radius: 9px;
   min-height: 44px; padding: 6px 10px; color: var(--blue); width: 100%; min-width: 0; font-size: 16px; }
 .invoice-table p { font-size: 14px; color: var(--sec); line-height: 1.4; margin: 8px 0 0; }
+.invoice-table.sheet-picker { padding-bottom: 14px; }
 .invoice-table summary { padding: 12px 0; min-height: 44px; color: var(--blue); font-weight: 550; cursor: pointer; }
 .invoice-table details[open] { padding-bottom: 12px; }
 .invoice-table details p { margin: 0 0 8px; }

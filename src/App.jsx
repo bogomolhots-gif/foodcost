@@ -10,7 +10,7 @@ import StorageReview from "./StorageReview.jsx";
 import { appendVenueCalculations, canReopen, exportCalculations, lastClosure, PERIOD_FIELDS, rememberInvoiceFiles, previousInvoiceMatch, readCalculations, restoreCalculations, switchVenue,
   venueComparison, venueComparisonCsv } from "./stations.js";
 import { compareInvoiceImport, inferInvoiceColumns, invoiceCsvText, invoiceFingerprint, invoicePackUnit, invoicePriceBasis, invoiceUnit, invoiceUsesPacks, invoiceUsesPortions, readSpreadsheet } from "./invoice.js";
-import InvoiceTable from "./InvoiceTable.jsx";
+import InvoiceTable, { SheetPicker } from "./InvoiceTable.jsx";
 import { chooseTableHeader, inferTableColumns, previewTableInvoice, tableOptions, tableUnit } from "./invoice-table.js";
 import { previewMeasurements, stockMeasurementCsv, updateMeasurements } from "./measurement.js";
 import { addOpeningStock, OPENING_HEADERS, openingStockCsv, previewOpeningStock } from "./opening-stock.js";
@@ -1609,7 +1609,7 @@ function FoodCostStation({ tg, current }) {
   const [measurements, setMeasurements] = useState(null);
   const salesImport = useState(null);
   const [salesFile, setSalesFile] = salesImport;
-  const pendingSales = Boolean(salesFile?.loading || salesFile?.table || salesFile?.previous || salesFile?.retry);
+  const pendingSales = Boolean(salesFile?.loading || salesFile?.sheets || salesFile?.table || salesFile?.previous || salesFile?.retry);
   const [pendingRecipes, setPendingRecipes] = useState(0);
   const [recipeSession, setRecipeSession] = useState(0);
   const editDraft = useRecipeSession(true, d, pilotLaunch?.userId, current);
@@ -2456,13 +2456,24 @@ function FoodCostStation({ tg, current }) {
     try {
       const buf = await file.arrayBuffer();
       if (request !== invoiceRead.current) return;
-      const [fingerprint, grid] = await Promise.all([invoiceFingerprint(buf), readSpreadsheet(buf, file.name)]);
+      const [fingerprint, grid] = await Promise.all([invoiceFingerprint(buf), readSpreadsheet(buf, file.name, { pickSheet: true })]);
       if (request !== invoiceRead.current) return;
-      setImp(chooseTableHeader(grid, { name: file.name, fingerprint }));
-      setGuideTarget({ id: "food-invoice-map" });
+      const source = { name: file.name, fingerprint };
+      setImp(grid.sheets ? { stage: "sheets", sheets: grid.sheets, file: source } : chooseTableHeader(grid, source));
+      setGuideTarget({ id: grid.sheets ? "food-invoice-sheets" : "food-invoice-map" });
     } catch (e) {
       if (request !== invoiceRead.current) return;
       setImp({ stage: "error", msg: "Не смог прочитать файл. Нужен .xlsx, .xls или .csv с таблицей." });
+    }
+  };
+
+  const pickInvoiceSheet = selected => {
+    const { sheets, file } = imp;
+    try {
+      const mapping = chooseTableHeader(sheets[selected].read(), file);
+      setImp({ ...mapping, sheets, selected });
+    } catch {
+      setImp({ stage: "sheets", sheets, file, selected, error: "Нужна таблица с названием, количеством и суммой. Выберите другой лист или файл." });
     }
   };
 
@@ -3066,7 +3077,7 @@ function FoodCostStation({ tg, current }) {
 
             {/* импорт файлом */}
             <Section id={guideTargets.invoice.id} title="Загрузить накладную файлом"
-              footer="Для выгрузки из 1С или iiko выберите Excel или CSV. Читаем первый лист на устройстве. PDF нужен с текстовым слоем, для скана выберите фото.">
+              footer="Для выгрузки из 1С или iiko выберите Excel или CSV. В книге с несколькими листами укажите нужный лист. PDF нужен с текстовым слоем, для скана выберите фото.">
               <label className="row tap">
                 <span>Выбрать Excel или CSV</span>
                 <input type="file" accept=".xlsx,.xls,.csv" className="hidden"
@@ -3110,12 +3121,22 @@ function FoodCostStation({ tg, current }) {
               </Section>
             )}
 
+            {imp?.sheets && (
+              <Section id="food-invoice-sheets" title="Откуда взять товары">
+                <SheetPicker draft={imp} onPick={pickInvoiceSheet} />
+                {imp.stage === "sheets" && <>
+                  {imp.error && <div className="row alert" role="alert">{imp.error}</div>}
+                  <Tap tone="red" onClick={() => setImp(null)}>Отменить</Tap>
+                </>}
+              </Section>
+            )}
+
             {imp?.stage === "map" && (
               <Section id="food-invoice-map" title="Что в каких колонках"
                 footer={imp.unit === "row"
                   ? "Переведём килограммы в граммы. У штучных товаров умножим количество на вес пачки."
                   : "Сверьте колонки с накладной. Если выбрана фасовка, вес пачки из этой колонки умножается на количество."}>
-                {imp.table && <InvoiceTable key={invoiceRead.current} draft={imp} change={setImp} />}
+                {imp.table && <InvoiceTable key={invoiceRead.current + "-" + imp.selected} draft={imp} change={setImp} />}
                 <Pick label="Название" value={imp.colName} onChange={(v) => setImp({ ...imp, colName: v, error: null })}
                   options={[["", "Выберите колонку"], ...invoiceOptions]} />
                 <Pick label="Бренд" value={imp.colBrand} onChange={(v) => setImp({ ...imp, colBrand: v, error: null })}
@@ -3211,6 +3232,7 @@ function FoodCostStation({ tg, current }) {
                 </div>}
                 {imp.review && <div className="row"><span className="lb invoice-name">
                   <b>{imp.review.checked ? "Сумма совпала с документом" : "Сверьте сумму с документом"}</b>
+                  {imp.mapping.sheets && <small>Лист «{imp.mapping.sheets[imp.mapping.selected].name}»</small>}
                   <small>{imp.mapping.headerRow < 0 ? "Без заголовка" : "Данные со строки " + (imp.mapping.headerRow + 2)}
                     {" · "}{imp.mapping.headers[imp.mapping.colQty]} · {imp.mapping.headers[imp.mapping.colSum]}</small>
                   {imp.review.excluded > 0 && <small>Строк итогов и услуг вне прихода · {imp.review.excluded}</small>}
@@ -3220,7 +3242,7 @@ function FoodCostStation({ tg, current }) {
                   setImp(current => ({ ...current, mapping: { ...current.mapping, ...patch } }))} />
                 <Tap onClick={() => {
                   setImp(imp.mapping);
-                  setGuideTarget({ id: imp.mapping.photo ? "food-invoice-photo" : "food-invoice-map" });
+                  setGuideTarget({ id: imp.mapping.photo ? "food-invoice-photo" : imp.mapping.sheets ? "food-invoice-sheets" : "food-invoice-map" });
                 }}>{imp.mapping.photo ? "Вернуться к фото и строкам" : "Изменить колонки"}</Tap>
                 <Tap onClick={commitImport} disabled={needsWeightReview}>{!duplicateInvoice ? "Добавить всё в приход"
                   : duplicateInvoice.previous ? "Добавить новую поставку"

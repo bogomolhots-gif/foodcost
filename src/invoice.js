@@ -36,10 +36,25 @@ export async function readSpreadsheet(buffer, name, options) {
   const workbook = csv !== null
     ? XLSX.read(csv, { type: "string", raw: true })
     : XLSX.read(buffer, { type: "array" });
-  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  const visible = workbook.SheetNames.filter((title, index) =>
+    !workbook.Workbook?.Sheets?.[index]?.Hidden && Object.hasOwn(workbook.Sheets, title));
+  const menuSales = options?.menuSales && csv === null;
+  // Keep the original file fingerprint for duplicate checks. Only the visible
+  // sheets are offered, and only the selected sheet is expanded into rows.
+  if (options?.pickSheet && csv === null && (workbook.SheetNames.length > 1 || !visible.length)) {
+    return { sheets: visible.map(title => sheetChoice(XLSX, title, workbook.Sheets[title], menuSales)) };
+  }
+  return visible.length ? sheetRows(XLSX, workbook.Sheets[visible[0]], menuSales) : [];
+}
+
+function sheetChoice(XLSX, name, sheet, menuSales) {
+  return { name, read: () => sheetRows(XLSX, sheet, menuSales) };
+}
+
+function sheetRows(XLSX, sheet, menuSales) {
   // Keep a displayed 001 distinct from 1 without using formatted (possibly
   // rounded) quantities. Work only on our local, transient sales workbook.
-  if (sheet && options?.menuSales && csv === null) {
+  if (sheet && menuSales) {
     for (const cell of Object.values(sheet)) {
       if (cell?.t === "n" && /^0\d+$/.test(cell.w) && Number.isSafeInteger(cell.v) && Number(cell.w) === cell.v) cell.v = cell.w;
     }
