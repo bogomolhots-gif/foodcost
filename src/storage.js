@@ -441,6 +441,12 @@ export function createStationStorage(telegram, storage, isCurrent = () => true) 
   }
 
   return {
+    // A read-only probe for an open comparison. Never switch records or
+    // advance the expected raw value when another tab edits this station.
+    deviceCurrent() {
+      try { return isCurrent() && !deviceBlocked && !recovery && (device().getItem(deviceKey) ?? null) === previousValue; }
+      catch { return false; }
+    },
     get canSync() { return !!cloud && !recovery && deviceIssue !== "changed"; },
     get canReadCloud() { return !!cloud; },
     get recovery() { return recovery; },

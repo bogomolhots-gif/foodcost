@@ -20,7 +20,7 @@ function historySamples(period, venue) {
   return samples.size ? { date: closingDay(period.closedAt).split('-').reverse().join('.'), samples } : null;
 }
 
-function previous(station, depth) {
+export function previousUsage(station, depth) {
   const history = station.history ?? [];
   const unique = (field, value) => history.filter(h => h?.[field] === value).length === 1;
   return history.slice(0, depth).map(period => {
@@ -80,7 +80,7 @@ export function workForecast(station, shelf, { days, availability = [], horizon,
   if (filled(days) && (!day(days) || Number(days) > calendar)) {
     return { error: 'Рабочих дней должно быть от 1 до ' + Math.floor(calendar) + '.' };
   }
-  const past = previous(station, depth);
+  const past = previousUsage(station, depth);
   const rows = observations(station, shelf, plan).map((row, i) => predict(row, shelf.rows[i], past, span, packs));
   const orders = rows.filter(row => row.orderG > 0);
   const weighted = rows.filter(row => !row.excluded);

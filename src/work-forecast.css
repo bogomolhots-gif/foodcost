@@ -32,3 +32,10 @@
 .work-forecast summary small:first-of-type:after, .work-forecast .wf-method summary:after {content:" ⌄"; color:var(--blue)}
 .work-forecast details[open] summary small:first-of-type:after, .work-forecast .wf-method[open] summary:after {content:" ⌃"}
 .work-forecast a {margin-top:12px; text-align:center; border-radius:12px; background:var(--action-blue); color:white}
+.wf-network .wf-shortage, .wf-network .wf-total {margin:8px 0}
+.wf-network .wf-shortage {padding-block:0}
+.wf-network .wf-offer {padding:10px 0; border-top:1px solid var(--sep)}
+.wf-network .wf-offer .wf-line b:last-of-type:not(:first-child) {color:var(--blue)}
+.wf-network .wf-method[open] {padding-bottom:10px}
+.wf-network .wf-offer button {margin:0; padding:10px; text-align:center; white-space:normal; overflow-wrap:anywhere}
+.wf-network .wf-offer .wf-line b:first-child {margin-left:0}

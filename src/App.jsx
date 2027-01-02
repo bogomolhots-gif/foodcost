@@ -3997,7 +3997,7 @@ function FoodCostStation({ tg, current }) {
           blocked={operationBlocked} closeGuard={countCloseGuard} />
       </ModalSheet>}
       {sheet === "transfer" && d.venueArchives.length > 0 && <ModalSheet label="Перемещения" close={() => setSheet(null)}>
-        <StockTransfer key={d.venueId} station={d} shelf={shelf} save={saveOperation} newId={uniqueId} blocked={operationBlocked} />
+        <StockTransfer key={d.venueId} isFresh={store.deviceCurrent} station={d} shelf={shelf} save={saveOperation} newId={uniqueId} blocked={operationBlocked} />
       </ModalSheet>}
       {sheet === "venue-report" && d.venueArchives.length > 0 && <ModalSheet label="Сводка сети по периодам" close={() => setSheet(null)}>
         <VenueReport key={d.venueId} station={d} />

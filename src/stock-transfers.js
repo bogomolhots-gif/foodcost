@@ -77,18 +77,26 @@ function checkVenue({ data, name }) {
   return null;
 }
 
-function checkProduct(venue, product, source) {
-  const { data } = venue;
+function identify(venue, product, prepared) {
   const { key, name, brand } = product;
   const normalized = inventoryLabelKey(name);
-  if ((data.arrivals ?? []).some(row => !object(row) || inventoryLabelKey(row.name) === normalized)) {
+  if (prepared ? prepared.arrived.has(normalized)
+    : (venue.data.arrivals ?? []).some(row => !object(row) || inventoryLabelKey(row.name) === normalized)) {
     return issue('В «' + venue.name + '» уже есть поставка с таким названием. Перемещение доступно до поставки.');
   }
-  const shelf = computeShelf(data);
-  const related = shelf.rows.filter(row => inventoryLabelKey(row.name) === normalized);
+  const related = prepared ? prepared.related.get(normalized) ?? []
+    : computeShelf(venue.data).rows.filter(row => inventoryLabelKey(row.name) === normalized);
   if (related.some(row => row.key !== key && (!brand || !row.brand || inventoryLabelKey(row.brand) === inventoryLabelKey(brand)))) {
     return issue('В «' + venue.name + '» есть похожий аромат. Сверьте точное название и бренд в обеих точках.');
   }
+  return { related };
+}
+
+function checkProduct(venue, product, source, prepared) {
+  const { data } = venue;
+  const { key } = product;
+  const { related, issue: conflict } = identify(venue, product, prepared);
+  if (conflict) return issue(conflict);
   const existing = Object.hasOwn(data.inv ?? {}, key);
   const priced = Object.hasOwn(data.prices ?? {}, key);
   if ((!existing && (source || priced)) || (existing && !related.some(r => r.key === key && r.inventoryKey === key))) {
@@ -104,17 +112,17 @@ function checkProduct(venue, product, source) {
   return { weight, side: { id: venue.id, name: venue.name, previous: data.transferHead ?? null, start, price } };
 }
 
-function buildMove([from, to], key, grams) {
-  const error = checkVenue(from) || checkVenue(to);
+function buildMove([from, to], key, grams, shelves) {
+  const error = !shelves && (checkVenue(from) || checkVenue(to));
   if (error) return issue(error);
   if (!key || Object.hasOwn(Object.prototype, key)) return issue('Выберите аромат с начальным остатком.');
-  const product = computeShelf(from.data).rows.find(row => row.key === key);
+  const product = shelves ? shelves[0].byKey.get(key) : computeShelf(from.data).rows.find(row => row.key === key);
   if (!product || product.name === '—' || !inventoryLabelKey(product.name) || receiptFlavor(product).key !== key) {
     return issue('Проверьте название и бренд аромата.');
   }
-  const source = checkProduct(from, product, true);
+  const source = checkProduct(from, product, true, shelves?.[0]);
   if (source.issue) return source;
-  const target = checkProduct(to, product, false);
+  const target = checkProduct(to, product, false, shelves?.[1]);
   if (target.issue) return target;
   const amount = units(grams);
   if (!(amount > 0)) return issue('Введите вес больше нуля с точностью до 0,01 г.');
@@ -144,6 +152,39 @@ export function previewTransfer(state, { toId, key, grams }) {
   return pair ? buildMove(pair, key, grams) : issue(missing);
 }
 
+// A comparison checks many products. Keep its indexes local to the render,
+// never on a station or archive. Posting always rechecks raw data instead.
+function indexStock(venue) {
+  const problem = checkVenue(venue);
+  if (problem) return issue(problem);
+  const receipts = venue.data.arrivals ?? [];
+  if (receipts.some(row => !object(row))) return issue('Проверьте строки поставок.');
+  const byKey = new Map(), related = new Map();
+  for (const row of computeShelf(venue.data).rows) {
+    const name = inventoryLabelKey(row.name);
+    byKey.set(row.key, row);
+    if (!related.has(name)) related.set(name, []);
+    related.get(name).push(row);
+  }
+  return { byKey, related, arrived: new Set(receipts.map(row => inventoryLabelKey(row.name))) };
+}
+
+export function incomingSources(state) {
+  const here = { id: state.venueId, name: state.profile?.venue || 'Заведение', data: state };
+  const target = indexStock(here);
+  if (target.issue) return target;
+  return {
+    conflict: product => identify(here, product, target).issue,
+    source(fromId) {
+      const pair = venues(state, fromId, state.venueId);
+      if (!pair) return issue(missing);
+      const from = indexStock(pair[0]);
+      if (from.issue) return from;
+      return { check: (key, grams) => buildMove(pair, key, grams, [from, target]) };
+    },
+  };
+}
+
 function changeBalance(data, key, side, undo) {
   const inv = { ...data.inv }, prices = { ...data.prices };
   if (undo && side.start === null) delete inv[key];
@@ -164,8 +205,19 @@ function replacePair(state, pair, changed) {
 // Rebuild the preview at the last possible moment. The same receipt ID
 // cannot be posted twice, even if a cancellation restored the old balances.
 export function postTransfer(state, proposed, id, at) {
-  if (!proposed || !token(id) || !instant(at) || proposed.from?.id !== state.venueId) return issue(stale);
-  const pair = venues(state, proposed.from.id, proposed.to?.id);
+  if (!proposed || proposed.from?.id !== state.venueId) return issue(stale);
+  return recordTransfer(state, proposed, id, at);
+}
+
+export function receiveTransfer(state, request, id, at) {
+  if (!request?.move || request.move.to?.id !== state.venueId ||
+      typeof request.recheck !== 'function' || !request.recheck(state, request.move)) return issue(stale);
+  return recordTransfer(state, request.move, id, at);
+}
+
+function recordTransfer(state, proposed, id, at) {
+  if (!token(id) || !instant(at)) return issue(stale);
+  const pair = venues(state, proposed.from?.id, proposed.to?.id);
   if (!pair) return issue(missing);
   const { move, issue: problem } = buildMove(pair, proposed.key, proposed.grams);
   if (problem || !same(proposed, move) || pair.some(v => v.data.stockMoves?.some(entry => entry.id === id))) {

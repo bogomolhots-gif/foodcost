@@ -1,7 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { groupedDecimal, r2 } from './calc.js';
 import { inventoryLabelKey } from './measurement.js';
-import { postTransfer, previewTransfer, reverseTransfer, validTransferJournal } from './stock-transfers.js';
+import { WorkForecast } from './DeferredReport.jsx';
+import { incomingSources, postTransfer, previewTransfer, receiveTransfer, reverseTransfer, validTransferJournal } from './stock-transfers.js';
 import './stock-transfer.css';
 
 const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -19,7 +20,7 @@ const value = move => {
   return (rubles ? decimal.format(rubles) : '< 0,01') + '\u00a0₽';
 };
 
-function Review({ move, undo, onAccept, onEdit, blocked }) {
+function Review({ move, undo, recheck, onAccept, onEdit, blocked }) {
   return <section className="st-card" aria-label="Проверка операции">
     <h3>{undo ? 'Вернуть остатки' : 'Проверьте перемещение'}</h3>
     <p><b>{label(move)}</b></p>
@@ -35,7 +36,7 @@ function Review({ move, undo, onAccept, onEdit, blocked }) {
     <button className="st-action" type="button" disabled={!!blocked} onClick={onAccept}>
       {undo ? 'Подтвердить отмену' : 'Подтвердить перемещение'}
     </button>
-    <button type="button" onClick={onEdit}>{undo ? 'Оставить как есть' : 'Изменить'}</button>
+    <button type="button" onClick={onEdit}>{undo ? 'Оставить как есть' : recheck ? 'Назад к расчёту' : 'Изменить'}</button>
   </section>;
 }
 
@@ -63,13 +64,23 @@ function Journal({ station, review, blocked }) {
   </section>;
 }
 
-export default function StockTransfer({ station, shelf, save, newId, blocked }) {
+export default function StockTransfer({ station, shelf, save, newId, blocked, isFresh }) {
   const root = useRef(null);
   const [toId, setToId] = useState(station.venueArchives.length === 1 ? station.venueArchives[0].id : '');
   const [key, setKey] = useState('');
   const [grams, setGrams] = useState('');
   const [query, setQuery] = useState('');
   const [pending, setPending] = useState(null);
+  const [incoming, setIncoming] = useState(false);
+  const [stale, setStale] = useState(false);
+  useEffect(() => {
+    if (!incoming) return;
+    const update = () => { if (!isFresh()) setStale(true); };
+    const events = ['storage', 'focus', 'pageshow'];
+    events.forEach(event => window.addEventListener(event, update));
+    update();
+    return () => events.forEach(event => window.removeEventListener(event, update));
+  }, [incoming, isFresh]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const stock = useMemo(() => shelf.rows.filter(row => row.startG > 0), [shelf]);
@@ -84,13 +95,16 @@ export default function StockTransfer({ station, shelf, save, newId, blocked }) 
   };
   const review = request => {
     reset();
+    if (request?.recheck && (!isFresh() || !request.recheck(station, request.move))) return setStale(true);
     setPending(request && { ...request, before: station, id: request.move.id ?? newId() });
     top();
   };
   const accept = () => {
     if (pending.before !== station) return setError('Данные изменились. Проверьте вес и цену заново.');
+    if (pending.recheck && !isFresh()) return setStale(true);
     const at = new Date().toISOString();
     const result = pending.undo ? reverseTransfer(station, pending.move, at)
+      : pending.recheck ? receiveTransfer(station, pending, pending.id, at)
       : postTransfer(station, pending.move, pending.id, at);
     const problem = result.issue || save(station, result.next);
     if (problem) { setError(problem); top(); return; }
@@ -98,6 +112,7 @@ export default function StockTransfer({ station, shelf, save, newId, blocked }) 
     setNotice((pending.undo ? 'Перемещение отменено' : 'Перемещение сохранено') + ' · ' +
       label(pending.move) + ' · ' + weight(pending.move.grams));
     setPending(null);
+    if (incoming) return top();
     setGrams('');
     setQuery('');
     setKey('');
@@ -108,7 +123,18 @@ export default function StockTransfer({ station, shelf, save, newId, blocked }) 
   return <div className="stock-transfer" ref={root} tabIndex={-1}>
     {(error || blocked) && <p className="warn" role="alert">{error || blocked}</p>}
     {notice && <p className="st-message" role="status">{notice}</p>}
-    {pending ? <Review {...pending} onAccept={accept} onEdit={() => review(null)} blocked={blocked} /> : <>
+    {incoming && (stale || (pending && pending.before !== station) || blocked) ?
+      <p className="warn" role="alert">Расчёт недоступен. Закройте окно и обновите данные этой станции.</p> : <>
+      {pending && <Review {...pending} onAccept={accept} onEdit={() => review(null)} blocked={blocked} />}
+      {incoming && <div hidden={!!pending}>
+        <button type="button" onClick={() => { reset(); setIncoming(false); top(); }}>К ручному вводу и истории</button>
+        <WorkForecast station={station} connect={incomingSources} review={review} />
+      </div>}
+    </>}
+    {!pending && !incoming && <>
+      <button type="button" disabled={!!blocked} onClick={() => {
+        reset(); setStale(!isFresh()); setIncoming(true); top();
+      }}>Покрыть дефицит из других точек</button>
       <small>Только начальные остатки до продаж и замеров в обеих точках. Поставки и расход не меняются.</small>
       <div className="st-card">
         <small>Откуда</small>

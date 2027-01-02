@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { savedSchedule, workForecast, workForecastCsv } from './work-forecast.js';
+import { reviewOffer, transferForecast } from './transfer-forecast.js';
 export { default as css } from './work-forecast.css?inline';
 
 const number = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
@@ -52,7 +53,7 @@ function Item({ row, report, days, value, onChange, onMeasure }) {
   </details>;
 }
 
-export default function WorkForecast({ station, shelf, onSave, onMeasure }) {
+function PurchaseForecast({ station, shelf, onSave, onMeasure }) {
   const saved = savedSchedule(station);
   const [days, setDays] = useState(String(saved?.count ?? ''));
   const [verified, setVerified] = useState(!!saved?.verified);
@@ -131,4 +132,95 @@ export default function WorkForecast({ station, shelf, onSave, onMeasure }) {
       </details>
     </>}
   </div>;
+}
+
+const mass = ticks => grams(ticks / 100);
+
+function Sources({ item, donor }) {
+  const rate = donor ? Math.max(...item.samples.map(sample => sample.amount / sample.days)) : item.used / item.days;
+  return <details className="wf-method">
+    <summary>{donor ? 'Максимум' : 'В среднем'} · {grams(rate / 1e6)}/день</summary>
+    <small>Расход {grams(item.used / 1e6)} за {item.days} дн. По закрытиям</small>
+    {item.samples.map((sample, i) => <small key={i}>
+      {sample.date} · {grams(sample.amount / 1e6)} за {sample.days} дн. наличия
+    </small>)}
+  </details>;
+}
+
+function Shortage({ row, first, review }) {
+  return <details open={first} className="wf-card wf-shortage">
+    <summary>
+      <span className="wf-line"><b>{row.label}</b><b>{mass(row.available)}</b></span>
+      <small>Дефицит {mass(row.need)} · останется {mass(row.left)}</small>
+    </summary>
+    <div>На начало {mass(row.stock)} · нужно {mass(row.cover)}</div>
+    <Sources item={row} />
+    {row.offers.map((offer, i) => <div key={i} className="wf-offer">
+      <div className="wf-line"><b>{offer.name}</b>{offer.amount && <b>Взять {mass(offer.amount)}</b>}</div>
+      {offer.stock != null && <>
+        <small>На начало {mass(offer.stock)}{offer.cover > 0 && <> · резерв {mass(offer.cover)}</>}</small>
+        {offer.amount && <div>Останется в точке {mass(offer.stock - offer.amount)}</div>}
+      </>}
+      {offer.issue ? <small className="wf-warning">{offer.issue}</small> : !offer.amount ?
+        <small>Уже хватит предложений выше.</small> : null}
+      {offer.samples && <Sources item={offer} donor />}
+      {offer.move && <button type="button" className="st-action"
+        aria-label={'Проверить ' + mass(offer.amount) + ' из «' + offer.name + '» · ' + row.label}
+        onClick={() => review(offer.move)}>Проверить {mass(offer.amount)} из «{offer.name}»</button>}
+    </div>)}
+  </details>;
+}
+
+function NetworkStock({ station, connect, review }) {
+  const [days, setDays] = useState('7');
+  const [reserve, setReserve] = useState('1');
+  const [limit, setLimit] = useState(limitStep);
+  const report = useMemo(() => transferForecast(station, { days, reserve }, connect), [station, days, reserve, connect]);
+  const check = (row, move) => review(reviewOffer(station, { days, reserve }, connect, row, move));
+  return <section className="work-forecast wf-network" aria-label="Запас других точек">
+    <h3>Пополнить «{station.profile.venue || 'Заведение'}»</h3>
+    <small>Рабочие дни до пополнения. Укажите, на сколько дней оставить запас в каждой другой точке.</small>
+    <div className="wf-fields">
+      <label>Для нас, дн.<input inputMode="numeric" value={days} onChange={event => setDays(event.target.value)} /></label>
+      <label>Резерв, дн.<input inputMode="numeric" value={reserve} onChange={event => setReserve(event.target.value)} /></label>
+    </div>
+    {report.issue ? <p className="wf-warning" role="alert">{report.issue}</p> : <>
+      <div className="wf-card wf-total" role="status">
+        {report.short.length || report.enough.length ? <>
+          <small>Можно взять по проверенным данным</small>
+          <strong>{mass(report.available)}</strong>
+          <div className="wf-line">Дефицит<b>{mass(report.need)}</b></div>
+          <div className="wf-line">Останется покрыть<b>{mass(report.left)}</b></div>
+        </> : <b>Пока нет данных для расчёта</b>}
+        {report.excluded.length > 0 && <small className="wf-warning">Вне расчёта · {report.excluded.length}</small>}
+      </div>
+      <p>Берём до трёх закрытий. Дефицит считаем по среднему расходу, резерв других точек по их максимуму. Сначала предлагаем самый большой свободный остаток.</p>
+      {report.short.slice(0, limit).map((row, i) => <Shortage key={row.key} row={row}
+        first={i === 0} review={move => check(row, move)} />)}
+      {report.short.length > limit && <button type="button" onClick={() => setLimit(limit + limitStep)}>
+        Ещё позиций · {Math.min(limitStep, report.short.length - limit)}</button>}
+      {report.excluded.length > 0 && <details className="wf-method">
+        <summary>Что проверить · {report.excluded.length}</summary>
+        {report.excluded.map(row => <p key={row.key}><b>{row.label}</b> · {row.issue}</p>)}
+      </details>}
+      {report.enough.length > 0 && <details className="wf-method">
+        <summary>Хватает по прогнозу · {report.enough.length}</summary>
+        {report.enough.map(row => <div key={row.key}>
+          <b>{row.label}</b> · на начало {mass(row.stock)}, нужно {mass(row.cover)}
+          <Sources item={row} />
+        </div>)}
+      </details>}
+      {!station.history?.[0]?.workUsage && <p>Чтобы увидеть расчёт, сохраните дни работы в прогнозе до закрытия периода. Нужны замеры в обеих точках.</p>}
+      <details className="wf-method">
+        <summary>Откуда взялись граммы</summary>
+        <p>Для нас делим общий расход на дни наличия. Для каждой другой точки берём максимум средних за отдельные периоды. Умножаем на рабочие дни и округляем вверх до 0,01 г.</p>
+        <p>Нужен замер с днями в последнем закрытии. Проверяем его по полю «Было» с учётом перемещений. Пропуски в двух более ранних периодах не считаем нулевым расходом.</p>
+        <p>Сверьте даты, вес и спрос перед отправкой. Это прогноз без оценки выгоды. Подтверждайте по одной операции. Остатки изменятся только после подтверждения.</p>
+      </details>
+    </>}
+  </section>;
+}
+
+export default function WorkForecast(props) {
+  return props.connect ? <NetworkStock {...props} /> : <PurchaseForecast {...props} />;
 }
