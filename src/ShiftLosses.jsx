@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { lossBasis } from './menu-basis.js';
 import { changeLoss, closedShiftReport, shiftCsv, shiftReport, undoLoss } from './shift-losses.js';
+import LossCopy from './LossCopy.jsx';
 
 const money = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const quantity = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 8 });
@@ -11,6 +12,7 @@ const pair = (weight, cost) => grams(weight) + ' · ' + rub(cost);
 const name = row => [row.name, row.brand].filter(Boolean).join(' · ');
 const shiftName = row => 'День ' + row.day + ' · смена ' + row.shift;
 const page = 8;
+const oldWindows = 'До первого замера обновите старые окна Food Cost. В них при смене заведения могут пропасть записи о потерях.';
 
 function Line({ title, children }) {
   return <div className="sl-line"><span>{title}</span><b>{children}</b></div>;
@@ -117,6 +119,7 @@ function Editor({ draft, days, save, cancel, blocked, top }) {
         {remove ? 'Подтвердить удаление' : 'Подтвердить потери'}</button>
       {!remove && <button type="button" onClick={() => setConfirm(false)}>Вернуться к вводу</button>}
     </> : <>
+      {!before.shiftLosses && <p className="sl-warning">{oldWindows}</p>}
       <p>Внесите общий вес измеренных потерь этой позиции за одну смену. Для подтверждённого отсутствия потерь введите 0.</p>
       <Line title="Расход за период">{grams(row.used)}</Line>
       <Line title="Потери уже внесены">{row.logged === null ? 'нет записей' : grams(row.logged)}</Line>
@@ -133,7 +136,7 @@ function Editor({ draft, days, save, cancel, blocked, top }) {
   </section>;
 }
 
-export default function ShiftLosses({ station, shelf, labels, report, sales: currentSales, review, save, blocked, closeGuard, measure }) {
+export default function ShiftLosses({ station, shelf, labels, report, sales: currentSales, review, save, blocked, closeGuard, measure, user }) {
   const root = useRef(null);
   const [selected, select] = useState(-1);
   const [view, setView] = useState('products');
@@ -142,6 +145,8 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
   const [leave, setLeave] = useState(false);
   const [error, setError] = useState('');
   const [clear, setClear] = useState(false);
+  const [copy, setCopy] = useState(false);
+  const [copyDirty, setCopyDirty] = useState(false);
   const live = selected === -1;
   const period = station.history?.[selected];
   const basis = useMemo(() => live ? lossBasis(station, shelf, review, report) : period?.losses,
@@ -155,22 +160,24 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
     root.current.focus({ preventScroll: true });
   };
   function reset() {
+    setCopy(false); setCopyDirty(false);
     setError(''); setLeave(false); setDraft(null); setClear(false); top();
   }
   useLayoutEffect(() => {
     closeGuard.current = () => {
-      if (!draft) return false;
+      if (!draft && !copyDirty) return false;
       setLeave(true);
       top();
       return true;
     };
     return () => { closeGuard.current = null; };
-  }, [closeGuard, draft]);
+  }, [closeGuard, draft, copyDirty]);
   const commit = (result, reverting = false) => {
     const message = (draft && draft.before !== station && 'Полка изменилась. Откройте запись заново.') ||
       blocked || result.issue || save(station, result.next);
     if (message) { setError(message); top(); return; }
-    setUndo(reverting ? null : { before: station, after: result.next });
+    setUndo(reverting ? null : { before: station, after: result.next, restored: copy });
+    if (copy && !reverting) setView('shifts');
     reset();
   };
   const edit = (entry, remove) => {
@@ -187,14 +194,20 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
       <button type="button" onClick={() => setLeave(false)}>Продолжить ввод</button>
       <button type="button" onClick={reset}>Выйти без сохранения</button>
     </section>}
-    {draft ? <Editor draft={draft} days={basis.days} save={commit} cancel={reset} blocked={blocked} top={top} /> : <>
+    {copy ? <>
+      <LossCopy station={station} user={user} blocked={blocked} commit={commit} top={top} dirty={setCopyDirty} />
+      <button type="button" onClick={() => { if (!closeGuard.current?.()) reset(); }}>К потерям</button>
+    </> : draft ? <Editor draft={draft} days={basis.days} save={commit} cancel={reset} blocked={blocked} top={top} /> : <>
       {!!labels.length && <label className="sl-period"><select aria-label="Период для потерь" value={selected}
         onChange={event => { select(Number(event.target.value)); setView('products'); reset(); }}>
         <option value={-1}>Текущий период</option>
         {labels.map((label, index) => <option value={index} key={index}>{label}</option>)}
       </select></label>}
-      {live && undo && undo.after === station && <button className="sl-undo" type="button"
-        disabled={!!blocked} onClick={() => commit(undoLoss(station, undo), true)}>Отменить последнее изменение</button>}
+      {live && undo && undo.after === station && <>
+        {undo.restored && <p role="status">Ведомость восстановлена. Остатки и продажи не изменились.</p>}
+        <button className="sl-undo" type="button"
+          disabled={!!blocked} onClick={() => commit(undoLoss(station, undo), true)}>Отменить последнее изменение</button>
+      </>}
       {data.issue ? <section className="sl-card">
         <p>{data.issue}</p>
         {live && station.shiftLosses?.venue === station.venueId && (clear ? <>
@@ -208,7 +221,11 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
           <small>Потери по записям · смен {data.shifts.length}</small>
           <strong>{data.conflict ? 'Проверьте записи' : data.total === null ? 'Нет записей' : pair(data.total, data.cost)}</strong>
           <p>Только подтверждённые потери. Отсутствие записи не означает ноль.</p>
+          {live && !data.entries.length && <p className="sl-warning">{oldWindows}</p>}
           {(live ? !station.seenDemo : period.preliminary) && <small>Предварительный расчёт.</small>}
+          {live && <button className="sl-open-copy" type="button" onClick={() => { setCopy(true); top(); }}>
+            {data.entries.length ? 'Сохранить ведомость' : 'Восстановить ведомость'}
+          </button>}
         </section>
         <div className="sl-tabs" role="group" aria-label="Разбор потерь">
           {Object.entries({ products: 'Позиции', shifts: 'Смены', sales: 'Выручка' }).map(([id, title]) =>

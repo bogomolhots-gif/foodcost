@@ -4012,7 +4012,7 @@ function FoodCostStation({ tg, current }) {
           history={d.history} labels={stamps} menu={menu} />
       </ModalSheet>}
       {sheet === "shift-losses" && <ModalSheet label="Потери по сменам" close={dismissSheet}>
-        <MenuPeriods key={periodScope} losses station={d} labels={stamps} save={saveOperation} blocked={operationBlocked}
+        <MenuPeriods key={periodScope} losses station={d} user={pilotLaunch?.userId} labels={stamps} save={saveOperation} blocked={operationBlocked}
           shelf={shelf} review={review} report={soldMenu} sales={menuTotals(soldMenu)} closeGuard={countCloseGuard}
           measure={key => { sheetOpener.current = null; setSheet(null); measureIngredient(key); }} />
       </ModalSheet>}
