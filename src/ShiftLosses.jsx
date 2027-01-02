@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { lossBasis } from './menu-basis.js';
 import { changeLoss, closedShiftReport, shiftCsv, shiftReport, undoLoss } from './shift-losses.js';
 import LossCopy from './LossCopy.jsx';
+import LossPeriods from './LossPeriods.jsx';
 
 const money = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const quantity = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 8 });
@@ -145,6 +146,8 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
   const [leave, setLeave] = useState(false);
   const [error, setError] = useState('');
   const [clear, setClear] = useState(false);
+  const [comparisonPair, setComparisonPair] = useState(null);
+  const [compare, setCompare] = useState(false);
   const [copy, setCopy] = useState(false);
   const [copyDirty, setCopyDirty] = useState(false);
   const live = selected === -1;
@@ -185,6 +188,12 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
     top();
   };
   const add = row => { setDraft({ before: station, row }); top(); };
+  if (compare) return <div className="shift-losses" tabIndex={-1} ref={root}>
+    <small>{station.profile?.venue || 'Заведение'} · Сравнение потерь</small>
+    <LossPeriods history={station.history} venue={station.venueId} labels={labels} selected={selected} pair={comparisonPair}
+      back={() => { setCompare(false); top(); }}
+      inspect={(index, pair) => { setComparisonPair(pair); setCompare(false); select(index); setView('shifts'); reset(); }} />
+  </div>;
   return <div className="shift-losses" tabIndex={-1} ref={root}>
     <small>{station.profile?.venue || 'Заведение'} · {live ? 'Текущий период' : 'Закрытый период'}</small>
     {error && <p role="alert">{error}</p>}
@@ -199,10 +208,12 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
       <button type="button" onClick={() => { if (!closeGuard.current?.()) reset(); }}>К потерям</button>
     </> : draft ? <Editor draft={draft} days={basis.days} save={commit} cancel={reset} blocked={blocked} top={top} /> : <>
       {!!labels.length && <label className="sl-period"><select aria-label="Период для потерь" value={selected}
-        onChange={event => { select(Number(event.target.value)); setView('products'); reset(); }}>
+        onChange={event => { setComparisonPair(null); select(Number(event.target.value)); setView('products'); reset(); }}>
         <option value={-1}>Текущий период</option>
         {labels.map((label, index) => <option value={index} key={index}>{label}</option>)}
       </select></label>}
+      {!!labels.length && !clear && <button className="sl-undo" type="button"
+        onClick={() => { setCompare(true); top(); }}>Сравнить потери за периоды</button>}
       {live && undo && undo.after === station && <>
         {undo.restored && <p role="status">Ведомость восстановлена. Остатки и продажи не изменились.</p>}
         <button className="sl-undo" type="button"
@@ -237,7 +248,7 @@ export default function ShiftLosses({ station, shelf, labels, report, sales: cur
         </>}
         {view === 'shifts' && <Shifts data={data} edit={live && edit} />}
         {view === 'sales' && <Balance data={data} sales={sales} />}
-        {live && <small>Ведомость не списывает товар. Если внести потери, при закрытии сохранятся замеры по позициям и записи смен этого периода.</small>}
+        {live && <small>Ведомость не списывает товар. Если внести потери, при закрытии сохранятся замеры по позициям и записи смен этого периода. После двух закрытий можно сравнить потери по весу и цене.</small>}
       </>}
     </>}
   </div>;
