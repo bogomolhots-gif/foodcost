@@ -37,6 +37,13 @@ export async function readSpreadsheet(buffer, name, options) {
     ? XLSX.read(csv, { type: "string", raw: true })
     : XLSX.read(buffer, { type: "array" });
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  // Keep a displayed 001 distinct from 1 without using formatted (possibly
+  // rounded) quantities. Work only on our local, transient sales workbook.
+  if (sheet && options?.menuSales && csv === null) {
+    for (const cell of Object.values(sheet)) {
+      if (cell?.t === "n" && /^0\d+$/.test(cell.w) && Number.isSafeInteger(cell.v) && Number(cell.w) === cell.v) cell.v = cell.w;
+    }
+  }
   return sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: false, defval: "" }) : [];
 }
 

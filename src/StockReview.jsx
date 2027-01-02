@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { readWholeCount } from './calc.js';
 import { menuNameKey } from './menu.js';
 import { readDraftTable } from './draft-table.js';
+import { salesColumns, salesPoints } from './sales-table.js';
 import { dateForPurchaseForm, supplierChanges } from './supplier-prices.js';
 import { forecastStock, menuSalesTemplate, previewMenuSales, readMenuSales, reconcileMenu, varianceCsv } from './stock-review.js';
 import './stock-review.css';
@@ -38,7 +39,7 @@ function SalesPositions({ manual, exact, render }) {
   const term = menuNameKey(query);
   const pending = manual.filter(group => group.recipeId === undefined);
   const pool = unresolved ? pending : manual.concat(exact);
-  const rows = term ? pool.filter(group => group.key.includes(term)) : pool;
+  const rows = term ? pool.filter(group => menuNameKey(group.title + ' ' + group.code).includes(term)) : pool;
   const last = Math.max(0, Math.ceil(rows.length / SALES_PAGE) - 1) * SALES_PAGE;
   const start = Math.min(offset, last);
   const page = rows.slice(start, start + SALES_PAGE);
@@ -81,10 +82,10 @@ function SalesPreview({ menu, station, file, preview, patch, apply }) {
   const exact = preview.groups.filter(group => group.exact);
   const position = group => <li key={group.key} className="sr-choice">
     <label>
-      <span>{group.title}</span>
+      <span>{group.title}{group.code && <small>Код · {group.code}</small>}</span>
       <b>{number(group.count)} шт.</b>
       {group.rowCount > 1 && <small>В файле {rowsText(group.rowCount)}</small>}
-      <select aria-label={'Рецепт для «' + group.title + '»'}
+      <select aria-label={'Рецепт для «' + group.title + '»' + (group.code ? ' · ' + group.code : '')}
         value={group.recipeId === null ? ':skip' : group.recipeId ?? ''}
         onChange={event => {
           const value = event.target.value;
@@ -110,7 +111,8 @@ function SalesPreview({ menu, station, file, preview, patch, apply }) {
   return <div>
     <b>{file.name}</b>
     <small>{station.profile?.venue || 'Текущая точка'} · {station.days} дн.</small>
-    {manual.length > 0 && <p>Выберите рецепт или пропустите позицию. Выбор действует на все повторы в этом файле.</p>}
+    {file.mapped && <small>Вне выборки · другие точки {rowsText(preview.otherRows)}, вес и объём {rowsText(preview.measured.length)}.</small>}
+    {manual.length > 0 && <p>Выберите рецепт или пропустите позицию. Выбор действует на повторы с тем же названием и кодом.</p>}
     {preview.groups.length > SALES_PAGE
       ? <SalesPositions manual={manual} exact={exact} render={position} />
       : <>
@@ -123,7 +125,7 @@ function SalesPreview({ menu, station, file, preview, patch, apply }) {
         </>}
       </>}
     <div className="sr-summary" aria-live="polite">
-      <span>В файле · {number(preview.fileTotal)} шт. ({rowsText(preview.rowCount)})</span>
+      <span>{file.mapped ? 'В выборке' : 'В файле'} · {number(preview.fileTotal)} шт. ({rowsText(preview.rowCount)})</span>
       <strong>По рецептам · {number(preview.total)} шт.</strong>
       <small>Пропущено · {number(preview.excluded)} шт. ({rowsText(preview.excludedRows)})</small>
       {preview.pendingRows > 0 && <small>Без выбора · {number(preview.pending)} шт. ({rowsText(preview.pendingRows)})</small>}
@@ -150,6 +152,75 @@ function SalesPreview({ menu, station, file, preview, patch, apply }) {
   </div>;
 }
 
+const columnFields = { name: 'Рецепт', count: 'Продано', venue: 'Заведение', code: 'Код позиции',
+  unit: 'Единица', refund: 'Возврат', operation: 'Тип операции' };
+
+function SalesColumns({ file, preview, target, patch }) {
+  const { table, mapping: m } = file;
+  const header = table[m.header];
+  const initiallyOpen = useRef(!m.name || !m.count);
+  const points = salesPoints(table, m);
+  const update = changes => patch({ mapping: { ...m, skipMass: false, ignored: null, ...changes }, decisions: new Map(), till: '' });
+  return <section className="sr-source sr-choice">
+    <strong>Сверка таблицы</strong>
+    <small>{file.name} · первый лист</small>
+    <p>Проверьте, что в файле один нужный период. Укажите все столбцы точек, кодов, единиц и возвратов, если они есть.</p>
+    <details open={initiallyOpen.current}>
+      <summary>Заголовок и колонки · строка {m.header + 1}</summary>
+      <label>Строка заголовков
+        <select aria-label="Строка заголовков продаж" value={m.header}
+          onChange={event => update(salesColumns(table, Number(event.target.value)))}>
+          {table.slice(0, 20).map((cells, i) => <option key={i} value={i}>
+            Строка {i + 1}{i === m.header && ' · ' + cells.filter(Boolean).slice(0, 3).join(' · ').slice(0, 60)}
+          </option>)}
+        </select>
+      </label>
+      {Object.entries(columnFields).map(([field, title]) => <label key={field}>{title}
+        <select aria-label={'Столбец · ' + title} value={m[field]}
+          onChange={event => update({ [field]: event.target.value, ...(field === 'venue' && { point: '' }) })}>
+          <option value="">{field === 'name' || field === 'count' ? 'Выберите колонку' : 'Нет в таблице'}</option>
+          {header.map((name, i) => String(name ?? '').trim() &&
+            <option key={i} value={i}>{i + 1} · {String(name).slice(0, 65)}</option>)}
+        </select>
+      </label>)}
+    </details>
+    <small>{Object.entries(columnFields).filter(([field]) => m[field])
+      .map(([field, title]) => title + ' №' + (Number(m[field]) + 1)).join(' · ')}</small>
+    {m.venue ? <label>Точка в файле · нужна «{target}»
+      <select aria-label="Точка в файле" value={m.point} onChange={event => update({ point: event.target.value })}>
+        <option value="">Выберите заведение</option>
+        {points.map(point => <option key={point} value={point} disabled={point !== target}>{point}</option>)}
+      </select>
+    </label> : <p>Без колонки точки все строки относятся к «{target}». Проверьте выгрузку.</p>}
+    {m.venue && !points.includes(target) && <small>Совпадения нет. Выберите другую выгрузку или проверьте название точки.</small>}
+    {(preview.unused || m.ignored) && <label className="sr-mass">
+      <input type="checkbox" checked={!!m.ignored}
+        onChange={event => update({ ignored: event.target.checked ? preview.unused : null })}/>
+      <span>Пропустить «{(preview.unused || m.ignored).join('», «')}». Здесь нет точек, кодов, единиц или возвратов.</span>
+    </label>}
+    {!!preview.measured?.length && <>
+      <b>Вес или объём · {rowsText(preview.measured.length)}</b>
+      <ProductList items={preview.measured} render={row => <li key={row.line}>
+        <span>Стр. {row.line} · {row.title}</span><b>{row.amount} {row.unit}</b>
+      </li>}/>
+      <label className="sr-mass">
+        <input type="checkbox" checked={m.skipMass} onChange={event => update({ skipMass: event.target.checked, ignored: m.ignored })}/>
+        <span>Исключить эти строки из продаж чаш</span>
+      </label>
+    </>}
+    {preview.groups ? <>
+      <div className="sr-summary">
+        <span>{target} · {rowsText(preview.rowCount)}</span>
+        <strong>К сверке · {number(preview.fileTotal)} шт.</strong>
+        <small>Другие точки · {rowsText(preview.otherRows)}. Вес и объём · {rowsText(preview.measured.length)}.</small>
+      </div>
+      <button type="button" className="sr-primary" onClick={() => patch({ mappingOpen: false, mapped: true, previous: null })}>
+        Проверить позиции
+      </button>
+    </> : <p role="alert">{preview.error}</p>}
+  </section>;
+}
+
 function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
   const local = useState(null);
   const [file, setFile] = salesImport ?? local;
@@ -157,9 +228,10 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
   const [opened, setOpened] = useState(false);
   const input = useRef(null);
   const changed = file?.table && file.scope !== scope;
-  const preview = useMemo(() => !changed && file?.table && previewMenuSales(menu, file.table, file.decisions),
-    [changed, menu, file?.table, file?.decisions]);
-  const pending = Boolean(file?.loading || file?.previous || file?.retry || changed || preview?.groups);
+  const target = String(station.profile?.venue ?? '').trim();
+  const preview = useMemo(() => !changed && file?.table && previewMenuSales(menu, file.table, file.decisions,
+    { ...file.mapping, target, ignoreExtra: !!file.mapping.ignored }), [changed, menu, file?.table, file?.decisions, file?.mapping, target]);
+  const pending = Boolean(file?.loading || file?.previous || file?.retry || file?.table);
   const read = async event => {
     const source = event.target.files?.[0];
     event.target.value = '';
@@ -177,10 +249,23 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
     setFile(request);
     const { table, error, retry } = await readDraftTable(source, { menuSales: true });
     if (error) return finish({ error, retry, previous, scope });
-    const check = previewMenuSales(menu, table);
-    if (!check.groups) return finish({ error: check.error, previous });
-    finish({ table, scope, name: source.name, till: station.factHookahs ?? '', decisions: new Map() });
+    if (table.length < 2 || table.length > 4116 || table.some(row => row.length > 64)) {
+      return finish({ error: 'Нужны заголовки, до 64 колонок и от 1 до 4096 строк продаж.', previous });
+    }
+    const mapping = salesColumns(table);
+    const mappingOpen = !!(mapping.header || !mapping.name || !mapping.count || table[0].length > 2);
+    if (!mappingOpen) {
+      const check = previewMenuSales(menu, table);
+      if (!check.groups) return finish({ error: check.error, previous });
+    }
+    finish({ table, scope, venueId: station.venueId, name: source.name, mapping, mappingOpen, previous: mappingOpen ? previous : null,
+      till: station.factHookahs ?? '', decisions: new Map() });
   };
+  const patch = changes => setFile(current => current === file ? { ...current, ...changes } : current);
+  if (file?.table && file.venueId !== station.venueId) return <>
+    <p role="alert">Точка изменилась. Выберите файл заново в нужной точке.</p>
+    <button type="button" onClick={() => setFile(null)}>Отменить импорт</button>
+  </>;
   const apply = (sales, till) => {
     onSales(sales, till);
     setFile(null);
@@ -189,33 +274,37 @@ function SalesFile({ menu, station, onSales, salesImport, scope, children }) {
   return <>
     <details className="sr-details" onToggle={event => setOpened(event.currentTarget.open)}>
       <summary>Загрузить продажи из кассы</summary>
-      {!preview?.groups && <>
-        <p>Выгрузите продажи за период из 1С или iiko. На первом листе нужны «Рецепт» и «Продано» без итогов. Повторы сложим.</p>
+      {!file?.table && <>
+        <p>Выберите обезличенную выгрузку из 1С или iiko за один период. На первом листе нужны названия и число продаж без итогов. Сложные таблицы можно настроить.</p>
         {opened && <a download="foodcost-продажи.csv" href={'data:text/csv;charset=utf-8,' + encodeURIComponent(menuSalesTemplate(menu))}>
           Шаблон CSV из меню</a>}
       </>}
       <input type="file" hidden ref={input} accept=".csv,.xls,.xlsx" onChange={read} />
-      <button onClick={() => input.current.click()}>{preview?.groups ? 'Выбрать другой файл' : 'Выбрать Excel или CSV'}</button>
+      <button onClick={() => input.current.click()}>{file?.table ? 'Выбрать другой файл' : 'Выбрать Excel или CSV'}</button>
     </details>
     {file?.loading && <p role="status">Читаем таблицу…</p>}
     {applied && <p role="status">{applied}</p>}
     {changed && <>
       <p role="alert">Изменился период, меню или итог продаж. Верните прежние значения или сверьте файл заново.
         При новой сверке прежние сопоставления и введённый итог сбросятся.</p>
-      <button type="button" onClick={() => setFile({ ...file, scope, decisions: new Map(), till: station.factHookahs ?? '' })}>
+      <button type="button" onClick={() => patch({ scope, decisions: new Map(), till: station.factHookahs ?? '',
+        mapping: salesColumns(file.table), mappingOpen: file.mappingOpen || file.mapped })}>
         Сверить файл заново
       </button>
     </>}
-    {preview?.groups ? <SalesPreview menu={menu} station={station} file={file} preview={preview}
-      patch={changes => setFile(current => ({ ...current, ...changes }))} apply={apply} />
-      : (file?.error || preview?.error) && <p role="alert">{file.error || preview.error}</p>}
+    {preview && file.mappingOpen ? <SalesColumns file={file} preview={preview} target={target} patch={patch}/>
+      : preview?.groups ? <>
+        <button type="button" onClick={() => patch({ mappingOpen: true })}>Настроить колонки продаж</button>
+        <SalesPreview menu={menu} station={station} file={file} preview={preview} patch={patch} apply={apply}/>
+      </> : (file?.error || preview?.error) && <p role="alert">{file.error || preview.error}</p>}
     {file?.retry && (file.scope === scope
       ? <button type="button" onClick={() => load(file.retry)}>Повторить чтение продаж</button>
       : <p role="alert">Изменился период, меню или итог продаж. Выберите файл заново.</p>)}
-    {file?.previous ? <>
+    {file?.previous && <>
       <p>Прежние сопоставления и итог сохранены в этом окне.</p>
       <button type="button" onClick={() => setFile(file.previous)}>Вернуться к прежней сверке</button>
-    </> : file && <button onClick={() => setFile(null)}>Отменить импорт</button>}
+    </>}
+    {file && <button onClick={() => setFile(null)}>Отменить импорт</button>}
     {!pending && children}
   </>;
 }
@@ -230,7 +319,7 @@ function Variance({ onMenu, salesImport, ...props }) {
     <p>Сохраните рецепты в меню на шаге «3 Расчёт». После ввода продаж сравним расход каждого аромата с нормой.</p>
     <button onClick={onMenu}>К расчёту чаши</button>
   </>;
-  const context = JSON.stringify([station.venueId, station.history?.[0]?.id, station.days, menu.map(row => [row.id, row.name])]);
+  const context = JSON.stringify([station.venueId, station.profile?.venue, station.history?.[0]?.id, station.days, menu]);
   // Editing cash totals in the normal form must not remount its input.
   const scope = JSON.stringify([context, station.factHookahs, station.menuSales]);
   return <SalesFile key={context} scope={scope} menu={menu} station={station} onSales={props.onSales} salesImport={salesImport}>

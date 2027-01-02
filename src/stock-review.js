@@ -1,6 +1,7 @@
 import { addAmount, filled, nonnegativeDecimal, r2, readWholeCount, receiptFlavor, validPurchaseDate } from './calc.js';
 import { invoiceCsvText } from './invoice.js';
 import { menuNameKey } from './menu.js';
+import { salesRows } from './sales-table.js';
 
 export function readMenuSales(menu, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
@@ -12,52 +13,10 @@ export function menuSalesTemplate(menu) {
   return ['\uFEFFРецепт;Продано', ...menu.map(recipe => invoiceCsvText(recipe.name) + ';0')].join('\r\n');
 }
 
-// Validate the full sheet before resolving names. A skipped item must still
-// have a reliable count so that included + excluded always equals the file.
-function salesRows(table) {
-  if (!Array.isArray(table) || table.length < 2 || table.length > 4097 || !Array.isArray(table[0])) {
-    return { error: 'Нужны заголовки и от 1 до 4096 строк продаж.' };
-  }
-  const headers = table[0].map(value => menuNameKey(String(value ?? '')).replace(/ \((шт\.?|порций|блюд)\)$/u, ' $1'));
-  const find = pattern => headers.flatMap((header, i) => pattern.test(header) ? [i] : []);
-  const names = find(/^(?:(?:название|наименование)(?: блюда)?|номенклатура(?:\.наименование)?|блюдо|рецепт|позиция|товар|dish|name)$/u);
-  const counts = find(/^(?:продано|количество|кол-во|qty|quantity)(?:[,.]? (?:шт\.?|порций|блюд))?$/u);
-  if (names.length !== 1 || counts.length !== 1) {
-    return { error: 'Оставьте одну колонку «Рецепт» и одну «Продано» на первом листе.' };
-  }
-  const grouped = new Map();
-  let fileTotal = 0;
-  for (const [i, row] of table.entries()) {
-    if (!i) continue;
-    const line = i + 1;
-    if (!Array.isArray(row) || row.some((value, col) => filled(value) && !headers[col])) {
-      return { error: 'Строка ' + line + '. Проверьте разделители и заголовки колонок.' };
-    }
-    const title = String(row[names[0]] ?? '').trim();
-    const key = menuNameKey(title);
-    if (!key) return { error: 'Строка ' + line + '. Укажите название позиции.' };
-    if (/^(?:итого|всего|общий итог|подытог|total|subtotal)(?:[:\s]|$)/u.test(key)) {
-      return { error: 'Строка ' + line + '. Уберите итоги и подытоги, чтобы не учесть продажи дважды.' };
-    }
-    const value = row[counts[0]];
-    const count = filled(value) ? readWholeCount(value) : null;
-    if (count === null || !Number.isSafeInteger(fileTotal + count)) {
-      return { error: 'Строка ' + line + '. Укажите целое число продаж от нуля.' };
-    }
-    const group = grouped.get(key) ?? { key, title, line, count: 0, rowCount: 0 };
-    group.count += count;
-    group.rowCount++;
-    grouped.set(key, group);
-    fileTotal += count;
-  }
-  if (!fileTotal) return { error: 'В таблице нет продаж.' };
-  return { groups: [...grouped.values()], rowCount: table.length - 1, fileTotal };
-}
-
-// Decisions are scoped to this file, keyed by the same normalized name as
-// the menu. Only an explicit null skips a position, including all its repeats.
-export function previewMenuSales(menu, table, decisions = new Map()) {
-  const report = salesRows(table);
+// Decisions apply to one selection only. Codes stay distinct, even when
+// menu names coincide. Only an explicit null skips all repeats of a group.
+export function previewMenuSales(menu, table, decisions = new Map(), mapping) {
+  const report = salesRows(table, mapping);
   if (report.error) return report;
   const byName = new Map(menu.map(recipe => [menuNameKey(recipe.name), recipe.id]));
   const recipeIds = new Set(menu.map(recipe => recipe.id));
@@ -65,8 +24,9 @@ export function previewMenuSales(menu, table, decisions = new Map()) {
   let total = 0, excluded = 0, excludedRows = 0, pending = 0, pendingRows = 0;
   for (const group of report.groups) {
     const { key, count, rowCount } = group;
-    group.exact = byName.has(key);
-    const id = decisions.has(key) ? decisions.get(key) : byName.get(key);
+    const name = menuNameKey(group.title);
+    group.exact = !group.ambiguous && byName.has(name);
+    const id = decisions.has(key) ? decisions.get(key) : group.exact ? byName.get(name) : undefined;
     if (id === null) {
       group.recipeId = null;
       excluded += count;
@@ -83,6 +43,7 @@ export function previewMenuSales(menu, table, decisions = new Map()) {
   const preview = { ...report, total, excluded, excludedRows, pending, pendingRows };
   if (pendingRows) {
     const first = report.groups.find(group => group.recipeId === undefined);
+    if (first.ambiguous) return { ...preview, error: 'Разные коды или названия. Выберите рецепт отдельно для каждой позиции.' };
     return { ...preview, error: 'Строка ' + first.line + '. В меню нет рецепта «' + first.title.slice(0, 60) + '».' };
   }
   if (!total) return { ...preview, error: 'После исключений не осталось проданных чаш.' };

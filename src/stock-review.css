@@ -44,3 +44,10 @@
 .stock-review .sr-pager button:last-child { text-align:right; }
 .stock-review .sr-pager small { margin-inline:auto; text-align:center; }
 .stock-review .sr-find .sr-products { margin-top:0; }
+.stock-review .sr-source {margin:10px 0}
+.stock-review .sr-source details {border-block:1px solid var(--sep); margin:10px 0}
+.stock-review .sr-source label:not(.sr-mass) {display:block; position:relative; font-size:14px}
+.stock-review .sr-source select {margin-top:5px}
+.stock-review .sr-source .sr-mass {min-height:44px; flex-wrap:nowrap; justify-content:start; cursor:pointer}
+.stock-review .sr-mass input {width:23px; min-height:0; height:23px; flex-shrink:0; accent-color:var(--action-blue)}
+.stock-review .sr-mass:after {display:none}
