@@ -35,3 +35,34 @@
 .shift-prep .sp-ok {color:var(--ok-text)}
 .shift-prep .sp-alert {color:var(--warn-text)}
 .shift-prep .sp-warn {color:var(--mid-text)}
+
+.shift-prep .sp-check {display:flex; align-items:center; justify-content:space-between; gap:8px; padding:9px 11px;
+  width:100%; margin-bottom:10px; background:var(--fill); border-radius:10px}
+.shift-prep .sp-check span {font-size:20px; line-height:1}
+.shift-prep .sp-order-nav {align-items:center; gap:0 6px}
+.shift-prep .sp-order-nav small {font-size:13px}
+.shift-prep .sp-order-nav button {padding-inline:3px; font-size:14px}
+.shift-prep .sp-order-result {background:var(--group); box-shadow:var(--shadow); padding:12px 14px; border-radius:15px;
+  font-size:14px; margin-bottom:10px}
+.shift-prep .sp-order-result strong {font-size:18px; letter-spacing:-.02em}
+.shift-prep .sp-order-result + p {margin-bottom:0}
+.shift-prep .sp-meter {display:flex; height:7px; border-radius:5px; margin:9px 0; overflow:hidden}
+.shift-prep .sp-meter i:first-child {background:var(--ok-text)}
+.shift-prep .sp-meter i:nth-child(2) {background:var(--mid-text)}
+.shift-prep .sp-meter i:last-child {background:var(--warn-text)}
+.shift-prep .sp-order-note {margin:9px 0; padding:10px 12px; background:var(--fill); border-radius:12px}
+.shift-prep .sp-order-note button {padding-bottom:0}
+.shift-prep .sp-priority {scroll-margin-block:180px 12px; padding-bottom:1px; outline:none}
+.shift-prep .sp-priority:focus-visible {outline:2px solid var(--blue); outline-offset:1px}
+.shift-prep .sp-rank {display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:8px}
+.shift-prep .sp-rank span {min-width:24px; padding:3px; color:var(--blue); font-size:13px; font-weight:650; text-align:center;
+  background:var(--fill); border-radius:8px}
+.shift-prep .sp-rank + small, .shift-prep .sp-priority small + small {margin-top:5px}
+.shift-prep .sp-gaps {font-size:14px; margin-top:7px}
+.shift-prep .sp-gaps .sp-line {margin-top:3px}
+.shift-prep .sp-reorder {display:flex; gap:4px; margin-top:10px}
+.shift-prep .sp-reorder button {flex:1; text-align:center; font-size:14px; border-radius:9px; background:var(--fill)}
+.shift-prep .sp-step-stock {border-top:1px solid var(--sep); padding-block:8px 0; margin-bottom:8px; font-size:14px}
+@media(min-height:560px){
+  .shift-prep .sp-order-result {position:sticky; top:60px}
+}

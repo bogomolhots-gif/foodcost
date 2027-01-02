@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addShiftRecipe, shiftMenu, shiftPlan, shiftSheetCsv } from './shift-prep.js';
 import styles from './shift-plan.css?inline';
+import ShiftOrder from './ShiftOrder.jsx';
 
 const weight = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
 const rubles = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -9,7 +10,7 @@ const money = cents => cents == null ? '—' : rubles.format(cents / 100) + ' �
 const pageSize = 8;
 const normalize = text => text.normalize('NFKC').toLocaleLowerCase('ru').replaceAll('ё', 'е').trim();
 
-function Summary({ plan, example }) {
+function Summary({ plan, example, openOrder }) {
   if (plan.error) return <p className="sp-alert" role="alert">{plan.error}</p>;
   if (plan.empty) return null;
   const full = plan.shortG !== null;
@@ -28,6 +29,9 @@ function Summary({ plan, example }) {
         ? 'Сверьте состав и цены на вкладке «Полка».' : 'Проверьте параметры расчёта.'}</small>}
       <p>Оценка на все выбранные чаши, включая недостающий табак. Берём средние цены полки и затраты точки на чашу. Округляем итог за всю смену.</p>
     </details>
+    <button className="sp-check" type="button" onClick={openOrder}>
+      Сколько чаш получится<span aria-hidden="true">→</span>
+    </button>
     {example && <small className="sp-warn">Проверьте исходные цифры из примера.</small>}
   </section>;
 }
@@ -102,9 +106,10 @@ export default function ShiftPlan({ shift, updateDraft, station, entries, shelf,
   const [mode, setMode] = useState('cups');
   const [limit, setLimit] = useState(pageSize);
   const [stale, setStale] = useState(() => !isFresh());
-  const plan = useMemo(() => shiftPlan(rows, { menu, shelf, cost, arrivals: station.arrivals, invalidCost, batch }),
-    [rows, menu, shelf, cost, station.arrivals, invalidCost, batch]);
-  const csv = useMemo(() => encodeURIComponent(shiftSheetCsv(plan).replace(/[\uD800-\uDFFF]/gu, '\uFFFD')), [plan]);
+  const inputs = useMemo(() => ({ menu, shelf, cost, arrivals: station.arrivals, invalidCost, batch }),
+    [menu, shelf, cost, station.arrivals, invalidCost, batch]);
+  const plan = useMemo(() => shiftPlan(rows, inputs), [rows, inputs]);
+  const csv = useMemo(() => mode === 'order' ? '' : encodeURIComponent(shiftSheetCsv(plan).replace(/[\uD800-\uDFFF]/gu, '\uFFFD')), [plan, mode]);
   const enough = rows.length > 0 && !plan.error;
   const choosing = mode === 'choose' || !rows.length;
   const ingredients = mode === 'stock' && enough;
@@ -123,12 +128,16 @@ export default function ShiftPlan({ shift, updateDraft, station, entries, shelf,
     return () => events.forEach(event => window.removeEventListener(event, check));
   }, [isFresh]);
 
+  function checkFresh() {
+    if (isFresh()) return true;
+    setStale(true);
+    return false;
+  }
   function change(next) {
-    if (!isFresh()) return setStale(true);
-    setSelection(next);
+    if (checkFresh()) setSelection(next);
   }
   function show(next) {
-    if (!isFresh()) return setStale(true);
+    if (!checkFresh()) return;
     setMode(next);
     setLimit(pageSize);
     const sheet = box.current.closest('.sheet');
@@ -141,13 +150,19 @@ export default function ShiftPlan({ shift, updateDraft, station, entries, shelf,
     setLimit(Math.max(pageSize, rows.length + 1));
   };
   if (stale) return <p role="alert">Расчёты на устройстве изменились. Обновите станцию и соберите план заново.</p>;
+  const toMeasurement = key => { if (checkFresh()) measure(key); };
+  if (mode === 'order' && enough) return <section className="shift-prep" aria-label="Подготовка смены" ref={box} tabIndex={-1}>
+    <style>{styles}</style>
+    <ShiftOrder rows={rows} plan={plan} inputs={inputs} change={change} back={() => show('cups')} measure={toMeasurement}
+      checkFresh={checkFresh} grams={grams} money={money} station={station} />
+  </section>;
   return <section className="shift-prep" aria-label="Подготовка смены" ref={box} tabIndex={-1}>
     <style>{styles}</style>
     <b>{station.profile.venue || 'Заведение'} · черновик</b>
     <p>Без продаж и списаний. План остаётся в этом окне до смены заведения, периода или перезапуска.</p>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="sp-alert">{error}</p>}
-    {!choosing && <Summary plan={plan} example={!station.seenDemo} />}
+    {!choosing && <Summary plan={plan} example={!station.seenDemo} openOrder={() => show('order')} />}
     {choosing ? <Picker menu={menu} rows={rows} choose={choose} done={() => show('cups')} /> : <>
       <div className="sp-tabs" role="group" aria-label="Показать в плане">
         <button type="button" aria-pressed={!ingredients} onClick={() => show('cups')}>Рецепты · {rows.length}</button>
@@ -157,14 +172,14 @@ export default function ShiftPlan({ shift, updateDraft, station, entries, shelf,
       {!ingredients && menu.size > rows.filter(row => row.menuId).length &&
         <button type="button" className="sp-primary" onClick={() => show('choose')}>Добавить из меню</button>}
       {display.slice(0, limit).map((row, i) => ingredients
-        ? <Ingredient key={row.key} item={row} measure={key => isFresh() ? measure(key) : setStale(true)} />
+        ? <Ingredient key={row.key} item={row} measure={toMeasurement} />
         : <Cup key={row.id} row={row} result={plan.recipes?.[i]} invalid={plan.rowId === row.id}
           remove={() => change({ rows: rows.filter(r => r !== row) })}
           update={quantity => change({ rows: rows.map(r => r === row ? { ...r, quantity } : r) })} />)}
       {display.length > limit && <button type="button" onClick={() => setLimit(limit + pageSize)}>
         Ещё позиций · {Math.min(pageSize, display.length - limit)}</button>}
       {csv && <a className="sp-primary" download="foodcost-план-смены.csv" href={'data:text/csv;charset=utf-8,' + csv}
-        onClick={event => { if (!isFresh()) { event.preventDefault(); setStale(true); } }}>Скачать лист CSV</a>}
+        onClick={event => { if (!checkFresh()) event.preventDefault(); }}>Скачать лист CSV</a>}
       {csv && <small>В листе есть названия из меню, состав и замеры. Цены не включены.</small>}
     </>}
     <details className="sp-help"><summary>Как готовить по плану</summary>
