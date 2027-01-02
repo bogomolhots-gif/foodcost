@@ -73,7 +73,10 @@ async function open(sales) {
     const source = new File([], 'учебный.xlsx');
     source.arrayBuffer = async () => excel(rows);
     const input = sales ? document.querySelector('.stock-review input[type=file]') : field('Выбрать Excel или CSV');
-    await act(async () => fireEvent.change(input, { target: { files: [source] } }));
+    fireEvent.change(input, { target: { files: [source] } });
+    // The change event itself does not await the Excel loader or the invoice digest.
+    if (rows.some(([, , hidden]) => !hidden)) await screen.findByLabelText('Лист Excel');
+    else await screen.findByText(/Нет видимых листов/);
   };
 }
 afterEach(() => {
