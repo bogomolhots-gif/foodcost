@@ -11,7 +11,7 @@ const caption = option => option.groups.map(group => group.name).join(' + ');
 const date = offer => offer.date.split('-').reverse().join('.');
 const page = 5;
 
-function Vendor({ first, choices, current, onPick, inputs, update, Conditions }) {
+export function Vendor({ first, choices, current, onPick, inputs, update, Conditions }) {
   const row = choices.find(item => item.id === current);
   const input = inputs.get(current);
   const terms = row && deliveryTerms(input);
@@ -32,12 +32,12 @@ function Vendor({ first, choices, current, onPick, inputs, update, Conditions })
   </div>;
 }
 
-function Lot({ item, offer, supplier, value, onChange }) {
+export function Lot({ item, offer, supplier, value, onChange, source }) {
   const { invalidMax, invalidStep } = lotTerms(value);
   const suffix = [supplier.name, title(item), grams(offer.weight)].join(' · ');
   return <div className="mb-lot">
     <div className="sb-label"><b>{supplier.name}</b><b>{grams(offer.weight)}</b></div>
-    <small>{date(offer)} · {offer.paidPacks} пач. за {money(offer.paidCents)}</small>
+    <small>{source && source + ' · '}{date(offer)} · {offer.paidPacks} пач. за {money(offer.paidCents)}</small>
     <div className="mb-fields">
       {[['max', 'Есть, пач.', 'Неизвестно', invalidMax], ['step', 'Партия, пач.', '1', invalidStep]]
         .map(([key, name, placeholder, invalid]) => <label key={key}>{name}

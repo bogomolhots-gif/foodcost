@@ -31,7 +31,7 @@ import { queuedReportsCsv } from "./queued-reports.js";
 import { hasTelegramLaunch, openTelegramSurface } from "./telegram-surface.js";
 import { interstitialBlockId, openAdsgram } from "./adsgram.js";
 import { buildPurchasePlan, collectSupplierPrices, dateForPurchaseForm, supplierName, supplierOrderEstimate } from "./supplier-prices.js";
-import SupplierBaskets from "./SupplierBaskets.jsx";
+import SupplierBaskets, { shiftPricing } from "./SupplierBaskets.jsx";
 import { savedSchedule, workSnapshot } from "./work-observations.js";
 import GettingStarted, { GUIDE_REGION, GUIDE_TITLE, guideLaunch, guidePreferenceKey,
   guideSteps, guideTargets, readGuideProgress, saveGuideProgress } from "./GettingStarted.jsx";
@@ -4030,7 +4030,7 @@ function FoodCostStation({ tg, current }) {
       </ModalSheet>}
       {sheet === "shift-plan" && <ModalSheet label="План смены" close={dismissSheet}>
         {shift ? <WorkForecast shift={shift} station={d} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
-          batch={recipeBatch} isFresh={store.deviceCurrent}
+          batch={recipeBatch} pricing={shiftPricing} supplierPrices={supplierPrices} isFresh={store.deviceCurrent}
           updateDraft={rows => setShiftDraft(previous => previous?.scope === shiftScope ? { scope: shiftScope, rows } : previous)}
           measure={key => { sheetOpener.current = null; setSheet(null); measureIngredient(key); }} />
           : <p role="alert">Точка или период изменились. Откройте план заново.</p>}

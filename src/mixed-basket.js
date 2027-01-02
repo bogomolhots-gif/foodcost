@@ -22,6 +22,8 @@ function cost(offer, count) {
   return checked(Number((paid + divisor / BigInt(2)) / divisor));
 }
 
+export const offerKey = (supplier, product, weight) => JSON.stringify([supplier, product, weight]);
+
 // Reuse the current venue's validated demand (already net of stock) and
 // latest dated purchases. Never use a price for an unspecified pack or a
 // flavour from another line, even when the titles happen to be identical.
@@ -52,7 +54,7 @@ export function mixedCatalog(basket, prices, chosen) {
       ignored++;
       continue;
     }
-    const key = JSON.stringify([chosen[index], item.key, weight]);
+    const key = offerKey(chosen[index], item.key, weight);
     if (seen.has(key)) return { issue: 'Есть повторная цена на ту же фасовку. Проверьте закупки.' };
     seen.add(key);
     const offer = { key, index, weight, paidCents, paidPacks: paid / weight, date: price.date };

@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { basketCsv, basketLineKey, basketOptions, compareBaskets } from './supplier-baskets.js';
-import MixedBasket from './MixedBasket.jsx';
+import { basketCsv, basketLineKey, basketOptions, compareBaskets, supplierId, validSupplierConditions } from './supplier-baskets.js';
+import { mixedCatalog, mixedBasket, offerKey, lotTerms } from './mixed-basket.js';
+import MixedBasket, { Vendor, Lot } from './MixedBasket.jsx';
 import './supplier-baskets.css';
 
 const decimal = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
@@ -67,6 +68,10 @@ function Conditions({ row, onChange, temporary = false }) {
     </button>}
   </div>;
 }
+
+// Pass the already loaded pack solver and controls into the deferred shift
+// screen. That module must never import the station entry or boot it again.
+export const shiftPricing = { mixedCatalog, mixedBasket, offerKey, lotTerms, supplierId, validSupplierConditions, Vendor, Lot, Conditions };
 
 function Item({ item, line, onChoose }) {
   const chosen = line?.selected;

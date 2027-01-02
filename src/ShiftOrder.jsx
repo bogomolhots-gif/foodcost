@@ -68,7 +68,7 @@ function QueueRecipe({ row, position, total, move, grams }) {
   </article>;
 }
 
-export default function ShiftOrder({ rows, plan, inputs, change, back, measure, checkFresh, grams, money, station }) {
+export default function ShiftOrder({ rows, plan, inputs, change, back, measure, checkFresh, grams, money, station, supply }) {
   const queue = useMemo(() => shiftOrder(plan, inputs), [plan, inputs]);
   const csv = useMemo(() => encodeURIComponent(shiftOrderCsv(queue).replace(/[\uD800-\uDFFF]/gu, '\uFFFD')), [queue]);
   const [limit, setLimit] = useState(pageSize);
@@ -105,6 +105,9 @@ export default function ShiftOrder({ rows, plan, inputs, change, back, measure, 
     {!station.seenDemo && <small className="sp-warn">Проверьте исходные цифры из примера.</small>}
     {!!queue.ready && queue.cents === null && <small className="sp-warn">Для оценки себестоимости проверьте цены и параметры расчёта.</small>}
     <p>Считаем целые чаши сверху вниз по замерам табака. Вес и себестоимость показаны для доступных чаш.</p>
+    {plan.shortG > 0 && <button className="sp-check" type="button" onClick={supply}>
+      Докупить к смене<span aria-hidden="true">→</span>
+    </button>}
     {!!unknown.length && <div className="sp-order-note">
       <small>Позиции без точного замера · {unknown.length}. На следующие рецепты берём только то, что точно останется после предыдущих.</small>
       {toMeasure && <button type="button" onClick={() => measure(toMeasure.key)}>К замеру · {toMeasure.label}</button>}

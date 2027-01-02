@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { addShiftRecipe, shiftMenu, shiftPlan, shiftSheetCsv } from './shift-prep.js';
 import styles from './shift-plan.css?inline';
 import ShiftOrder from './ShiftOrder.jsx';
+import ShiftSupply from './ShiftSupply.jsx';
 
 const weight = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 6 });
 const rubles = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -10,7 +11,7 @@ const money = cents => cents == null ? '—' : rubles.format(cents / 100) + ' �
 const pageSize = 8;
 const normalize = text => text.normalize('NFKC').toLocaleLowerCase('ru').replaceAll('ё', 'е').trim();
 
-function Summary({ plan, example, openOrder }) {
+function Summary({ plan, example, openOrder, openSupply }) {
   if (plan.error) return <p className="sp-alert" role="alert">{plan.error}</p>;
   if (plan.empty) return null;
   const full = plan.shortG !== null;
@@ -32,6 +33,9 @@ function Summary({ plan, example, openOrder }) {
     <button className="sp-check" type="button" onClick={openOrder}>
       Сколько чаш получится<span aria-hidden="true">→</span>
     </button>
+    {plan.shortG !== 0 && <button className="sp-check" type="button" onClick={openSupply}>
+      Докупить к смене<span aria-hidden="true">→</span>
+    </button>}
     {example && <small className="sp-warn">Проверьте исходные цифры из примера.</small>}
   </section>;
 }
@@ -98,18 +102,19 @@ function Ingredient({ item, measure }) {
   </article>;
 }
 
-export default function ShiftPlan({ shift, updateDraft, station, entries, shelf, cost, invalidCost, batch, isFresh, measure }) {
+export default function ShiftPlan({ shift, updateDraft, station, entries, shelf, cost, invalidCost, batch, isFresh, measure, pricing, supplierPrices }) {
   const box = useRef(null);
   const menu = useMemo(() => shiftMenu(entries, station.menuRecipes), [entries, station.menuRecipes]);
   const [selection, setSelection] = useState(() => addShiftRecipe(shift.rows, menu, shift.seed));
   const { rows, notice, error } = selection;
   const [mode, setMode] = useState('cups');
+  const [supply, setSupply] = useState({});
   const [limit, setLimit] = useState(pageSize);
   const [stale, setStale] = useState(() => !isFresh());
   const inputs = useMemo(() => ({ menu, shelf, cost, arrivals: station.arrivals, invalidCost, batch }),
     [menu, shelf, cost, station.arrivals, invalidCost, batch]);
   const plan = useMemo(() => shiftPlan(rows, inputs), [rows, inputs]);
-  const csv = useMemo(() => mode === 'order' ? '' : encodeURIComponent(shiftSheetCsv(plan).replace(/[\uD800-\uDFFF]/gu, '\uFFFD')), [plan, mode]);
+  const csv = useMemo(() => ['cups', 'stock'].includes(mode) ? encodeURIComponent(shiftSheetCsv(plan).replace(/[\uD800-\uDFFF]/gu, '\uFFFD')) : '', [plan, mode]);
   const enough = rows.length > 0 && !plan.error;
   const choosing = mode === 'choose' || !rows.length;
   const ingredients = mode === 'stock' && enough;
@@ -151,9 +156,15 @@ export default function ShiftPlan({ shift, updateDraft, station, entries, shelf,
   };
   if (stale) return <p role="alert">Расчёты на устройстве изменились. Обновите станцию и соберите план заново.</p>;
   const toMeasurement = key => { if (checkFresh()) measure(key); };
+  if ((mode === 'supply' || mode === 'queueSupply') && enough) return <section className="shift-prep" aria-label="Подготовка смены" ref={box} tabIndex={-1}>
+    <style>{styles}</style>
+    <ShiftSupply plan={plan} inputs={inputs} station={station} pricing={pricing} prices={supplierPrices}
+      draft={supply} setDraft={setSupply} checkFresh={checkFresh} grams={grams} money={money} measure={toMeasurement}
+      queue={mode === 'queueSupply'} back={() => show(mode === 'queueSupply' ? 'order' : 'cups')} />
+  </section>;
   if (mode === 'order' && enough) return <section className="shift-prep" aria-label="Подготовка смены" ref={box} tabIndex={-1}>
     <style>{styles}</style>
-    <ShiftOrder rows={rows} plan={plan} inputs={inputs} change={change} back={() => show('cups')} measure={toMeasurement}
+    <ShiftOrder rows={rows} plan={plan} inputs={inputs} change={change} back={() => show('cups')} measure={toMeasurement} supply={() => show('queueSupply')}
       checkFresh={checkFresh} grams={grams} money={money} station={station} />
   </section>;
   return <section className="shift-prep" aria-label="Подготовка смены" ref={box} tabIndex={-1}>
@@ -162,7 +173,7 @@ export default function ShiftPlan({ shift, updateDraft, station, entries, shelf,
     <p>Без продаж и списаний. План остаётся в этом окне до смены заведения, периода или перезапуска.</p>
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert" className="sp-alert">{error}</p>}
-    {!choosing && <Summary plan={plan} example={!station.seenDemo} openOrder={() => show('order')} />}
+    {!choosing && <Summary plan={plan} example={!station.seenDemo} openOrder={() => show('order')} openSupply={() => show('supply')} />}
     {choosing ? <Picker menu={menu} rows={rows} choose={choose} done={() => show('cups')} /> : <>
       <div className="sp-tabs" role="group" aria-label="Показать в плане">
         <button type="button" aria-pressed={!ingredients} onClick={() => show('cups')}>Рецепты · {rows.length}</button>

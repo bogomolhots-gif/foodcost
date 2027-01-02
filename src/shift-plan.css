@@ -66,3 +66,34 @@
 @media(min-height:560px){
   .shift-prep .sp-order-result {position:sticky; top:60px}
 }
+
+.shift-prep .sp-supply {padding:0; border-top:0}
+.sp-supply .sp-order-nav button {width:auto}
+.sp-supply .sb-title {margin:2px 0}
+.sp-supply .sp-row {margin-block:10px; padding:12px}
+.sp-supply .sp-step-stock {margin:0 0 6px}
+.sp-supply .mb-product {padding-block:8px}
+.sp-supply .mb-vendor {border:0; padding:6px 0 0}
+.sp-supply .mb-vendor + .mb-vendor {border-top:1px solid var(--sep)}
+.sp-supply .sp-supply-result, .sp-supply .sp-buy {scroll-margin-top:66px; outline:none}
+.sp-supply .sp-supply-result .sp-line {margin-bottom:5px}
+.sp-supply .sp-supply-result .mb-product > .ok {margin-top:5px}
+.sp-supply .sb-total strong {font-size:23px}
+.sp-supply :is(input,select) {color:var(--label); font-weight:400; cursor:text}
+.sp-supply input[type=checkbox] {cursor:pointer}
+.sp-supply select {cursor:pointer; min-height:44px}
+.sp-supply .sp-primary {background:var(--action-blue); color:white; text-align:center}
+.sp-supply .sp-check {background:var(--fill); padding-inline:12px; text-align:center}
+.sp-supply .sp-check span {padding-left:6px; vertical-align:bottom}
+.sp-supply .sp-supply-entry label {display:block; font-size:14px; margin:6px 0 0}
+.sp-supply .sp-supply-entry :is(input,select), .sp-supply .sb-terms input {
+  display:block; min-width:0; font-size:16px; background:var(--fill); padding:8px 10px; border-radius:10px; appearance:none}
+.sp-supply .sp-supply-entry :is(input,select) {width:100%; text-align:left; margin-top:3px}
+.sp-supply .sp-supply-entry .sb-size {display:block; margin-top:0}
+.sp-supply .sp-supply-entry select {padding-right:34px}
+.sp-supply .sp-price-parts span {display:inline-block}
+.sp-supply .mb-fields input {padding:8px; border-radius:9px; font-size:16px}
+.sp-supply .sb-terms input[aria-invalid=true], .sp-supply .mb-fields input[aria-invalid=true] {outline:1px solid var(--warn-text)}
+.sp-supply input::-webkit-date-and-time-value {text-align:left}
+.sp-supply .sp-pair {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 9px}
+.sp-supply form button:last-child {text-align:center; padding:0}
