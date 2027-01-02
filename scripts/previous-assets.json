@@ -5,9 +5,9 @@
     "sha256": "1c957e4ddb6d30fac29acd98e647e8cdcba1ec05aaf45902cbe3387ef6dbfc75"
   },
   {
-    "name": "StockLabels-BRKWj4xh.js",
+    "name": "StockLabels-C_SN0gWD.js",
     "size": 19951,
-    "sha256": "04d371f30ab2ec96e260865b626ecadeea253a0b8a147b4ff8d9d4ea35c6eafc"
+    "sha256": "47bfffbad0dbd5efe2466805664950c4945706328acac1b2f8264656b14c37df"
   },
   {
     "name": "VenueReport-C-OOhPpT.js",
@@ -15,9 +15,9 @@
     "sha256": "b217c98f0b05bf25826e75fd0c5e82778a027c45a75978a7ebbef3ec5ef6d5da"
   },
   {
-    "name": "WorkForecast-D1H5TMK7.js",
-    "size": 17104,
-    "sha256": "2ab28fadbc8e3ea51989e7973ecbc6412ca100b88812a92dcf7f15b47a17a3bb"
+    "name": "WorkForecast-CQ3AjMl7.js",
+    "size": 28202,
+    "sha256": "65ec6ec16a8bea6f0eb60450d43262129adacca1364eedf780430b1703bedb40"
   },
   {
     "name": "jsQR-CqL6qwdN.js",
@@ -63,6 +63,16 @@
     "name": "xlsx-B2eTCt_Q.js",
     "size": 500005,
     "sha256": "af49f50bf8b3acb4ad0867fc1ab4972a4548e4d5debb95b2b7ffb325700655f6"
+  },
+  {
+    "name": "StockLabels-BRKWj4xh.js",
+    "size": 19951,
+    "sha256": "04d371f30ab2ec96e260865b626ecadeea253a0b8a147b4ff8d9d4ea35c6eafc"
+  },
+  {
+    "name": "WorkForecast-D1H5TMK7.js",
+    "size": 17104,
+    "sha256": "2ab28fadbc8e3ea51989e7973ecbc6412ca100b88812a92dcf7f15b47a17a3bb"
   },
   {
     "name": "MenuPeriods-ZL4YKQz3.js",
