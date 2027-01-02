@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { savedSchedule, workForecast, workForecastCsv } from './work-forecast.js';
+import ShiftPlan from './ShiftPlan.jsx';
 import { reviewOffer, transferForecast } from './transfer-forecast.js';
 export { default as css } from './work-forecast.css?inline';
 
@@ -222,5 +223,6 @@ function NetworkStock({ station, connect, review }) {
 }
 
 export default function WorkForecast(props) {
+  if (props.shift) return <ShiftPlan {...props} />;
   return props.connect ? <NetworkStock {...props} /> : <PurchaseForecast {...props} />;
 }

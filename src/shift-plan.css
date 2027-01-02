@@ -1,0 +1,37 @@
+.sheet:has(.shift-prep) {max-height:min(94dvh,100%); overscroll-behavior:contain}
+.sheet:has(.shift-prep) .sheet-hd {padding-block:8px; z-index:1; gap:6px}
+.shift-prep {font-size:15px; line-height:1.38; color:var(--label); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; outline:none}
+.shift-prep p, .shift-prep small, .shift-prep li {display:block; font-size:14px; color:var(--sec)}
+.shift-prep p, .shift-prep ul {padding:0; margin:6px 0 10px}
+.shift-prep ul {list-style:none; margin-bottom:0}
+.shift-prep li+li {margin-top:4px}
+.shift-prep .sp-line {display:flex; align-items:baseline; gap:4px 10px; flex-wrap:wrap; justify-content:space-between}
+.shift-prep :is(button,input,summary,a) {display:block; min-height:44px; cursor:pointer; padding:10px 0; border:0;
+  color:var(--blue); background:none; text-decoration:none; text-align:left; font-size:15px; font-weight:550; white-space:normal; overflow-wrap:anywhere}
+.shift-prep :is(button,input,summary,a):focus-visible {outline:2px solid var(--blue); outline-offset:-2px; border-radius:9px}
+.shift-prep button:disabled {color:var(--sec); cursor:default}
+.shift-prep summary::-webkit-details-marker {display:none}
+.shift-prep summary:after {content:" ⌄"}
+.shift-prep details[open] summary:after {content:" ⌃"}
+.shift-prep :is(.sp-summary,.sp-row,.sp-chooser) {background:var(--group); box-shadow:var(--shadow); margin:9px 0; padding:12px 14px; border-radius:15px}
+.shift-prep .sp-summary, .shift-prep .sp-row:has(.sp-step) {padding-bottom:2px}
+.shift-prep .sp-summary small {margin-bottom:6px}
+.shift-prep .sp-summary strong {display:block; font-size:18px; letter-spacing:-.02em; margin-bottom:6px}
+.shift-prep .sp-row details[open] {padding-bottom:10px}
+.shift-prep .sp-row > .sp-line:has(.sp-step) {align-items:center; margin:6px 0}
+.shift-prep .sp-tabs, .shift-prep .sp-step {display:flex; border-radius:12px; background:var(--fill); padding:2px}
+.shift-prep .sp-tabs button {flex:1; text-align:center; border-radius:10px}
+.shift-prep .sp-tabs [aria-pressed=true] {box-shadow:var(--shadow); background:var(--group); color:var(--label)}
+.shift-prep .sp-primary {border-radius:12px; background:var(--action-blue); color:white; margin:10px 0; text-align:center; padding-inline:10px; width:100%}
+.shift-prep .sp-step button {width:44px; text-align:center; font-size:21px; padding:0}
+.shift-prep .sp-step input {width:54px; text-align:center; color:var(--label); font-size:16px; cursor:text}
+.shift-prep .sp-step input[aria-invalid=true] {color:var(--warn-text)}
+.shift-prep .sp-chooser input {width:100%; min-width:0; font-size:16px; font-weight:400; color:var(--label); padding:9px 12px;
+  margin:8px 0; border-radius:10px; background:var(--fill); cursor:text}
+.shift-prep .sp-chooser .sp-line {align-items:center}
+.shift-prep .sp-chooser > div:not(.sp-line) button {display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; border-top:1px solid var(--sep)}
+.shift-prep .sp-chooser span {font-size:20px}
+.shift-prep .sp-adjust {padding-inline:10px; border-radius:10px; background:var(--fill); width:100%}
+.shift-prep .sp-ok {color:var(--ok-text)}
+.shift-prep .sp-alert {color:var(--warn-text)}
+.shift-prep .sp-warn {color:var(--mid-text)}

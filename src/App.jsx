@@ -922,7 +922,7 @@ function RecipeStock({ capacity, onMeasure }) {
   </>;
 }
 
-function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onMeasure, setPendingRecipes, session, initialRecipe }) {
+function RecipeMenu({ entries, onShift, shelf, cost, invalidCost, onChange, onRemove, onMeasure, setPendingRecipes, session, initialRecipe }) {
   const [open, setOpen] = useState(Boolean(initialRecipe));
   const [selected, setSelected] = useState(initialRecipe ?? null);
   const [editing, setEditing] = useState(false);
@@ -952,6 +952,7 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onM
       <div className="row recipe-menu-title"><strong>{chosen.name}</strong></div>
       {chosen.lines.map(line => <Stat key={line.key} label={line.label} value={`${weight(line.weight)} г`} note={recipeIssue(line)} />)}
       <RecipeStock capacity={chosen.capacity} onMeasure={!editing && onMeasure} />
+      {!editing && <Tap onClick={event => onShift(event, { menuId: chosen.id })}>В план смены</Tap>}
       <Stat label="Себестоимость чаши" note="Табак, уголь, чаши и расходники" strong
         value={menuAmount(chosen, invalidCost)} />
       {chosen.menuPrice !== null && <Stat label="Цена продажи" value={`${f(chosen.menuPrice, 2)} ₽`} />}
@@ -990,7 +991,7 @@ function RecipeMenu({ entries, shelf, cost, invalidCost, onChange, onRemove, onM
   </Section>;
 }
 
-function MixQuote({ incoming, onDismissIncoming, draft, shelf, arrivals, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure, setPendingRecipes, session }) {
+function MixQuote({ incoming, onDismissIncoming, onShift, draft, shelf, arrivals, cost, priceMix, menu, onMenuAdd, onChange, onFinish, onStock, onArrival, onFind, onBowl, model, invalidCost, onMeasure, setPendingRecipes, session }) {
   const [expanded, setExpanded] = useState(!!incoming);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -1091,6 +1092,14 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, arrivals, cost, p
         {pastedRecipe && !pastedRecipe.error && <>
           <Stat label="Общий вес рецепта" value={`${pastedRecipe.total.toLocaleString("ru-RU", { maximumFractionDigits: 6 })} г`} />
           <RecipeBatch value={batchSize} onChange={setBatchSize} plan={batch} replace={draft.length > 0} />
+          <Tap disabled={!batch || !!batch.error || pastedRecipe.review.some(part => part.issue)}
+            onClick={event => onShift(event, { guest: true, quantity: batchSize,
+              parts: pastedRecipe.lines.map(({ key, label, grams }) => ({ key, label, grams })) })}>
+            Добавить в план смены
+          </Tap>
+          {pastedRecipe.review.some(part => part.issue === "line") && <div className="row block alert">
+            В план смены можно добавить только рецепт с подтверждённой линейкой.
+          </div>}
           {pastedRecipe.missing.length > 0 && <div className="row block alert" role="status">
             Сверьте позиции с вашей полкой или добавьте их вручную.
           </div>}
@@ -1104,6 +1113,8 @@ function MixQuote({ incoming, onDismissIncoming, draft, shelf, arrivals, cost, p
         <Tap tone="sub" onClick={closePaste}>Отменить вставку</Tap>
       </>}
       {!pasteOpen && <RecipeStock capacity={quote.capacity} onMeasure={!addingToMenu && onMeasure} />}
+      {!pasteOpen && !!draft.length && <Tap disabled={quote.lines.some(line => line.missing || !(line.weight > 0))}
+        onClick={event => onShift(event, { guest: false, quantity: "1", parts: draft })}>В план смены с этим миксом</Tap>}
       {!pasteOpen && quote.lines.some(line => line.price === null && !line.missing && !line.invalidStart) &&
         <Tap onClick={onStock}>Уточнить цены остатков</Tap>}
       {pasteOpen ? null : invalidCost && draft.length > 0 ? <div className="empty" role="status">Исправьте параметры расчёта, чтобы увидеть стоимость микса.</div>
@@ -1643,7 +1654,7 @@ function FoodCostStation({ tg, current }) {
     openSheet(event, "period");
   };
   useEffect(() => {
-    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "menu-periods", "shift-losses", "transfer", "counts", "activity", "resume-count", "work-forecast"].includes(sheet)) return;
+    if (!bowlOpen && !flavorOpen && !["period", "venue-report", "menu-periods", "shift-losses", "transfer", "counts", "activity", "resume-count", "work-forecast", "shift-plan"].includes(sheet)) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const button = tg?.BackButton;
@@ -1970,6 +1981,15 @@ function FoodCostStation({ tg, current }) {
   const menu = useMemo(() => readMenuRecipes(d.menuRecipes), [d.menuRecipes]);
   const periodScope = JSON.stringify([d.venueId, d.history?.[0]?.id, d.days]);
   const opening = useOpeningStock(shelf.rows, periodScope);
+  // A preparation list is a transient view, separate from the station and till.
+  const shiftScope = useMemo(() => ({}), [d.venueId, d.profile?.tgId, d.history?.[0], recipeSession]);
+  const [shiftDraft, setShiftDraft] = useState(null);
+  const shift = shiftDraft?.scope === shiftScope ? shiftDraft : null;
+  const hasShift = !!shift?.rows.length;
+  const openShift = (event, seed) => {
+    setShiftDraft({ scope: shiftScope, rows: shift?.rows ?? [], seed });
+    openSheet(event, "shift-plan");
+  };
   const saveMenuRecipe = (fields, id) => {
     const previous = id ? menu.find(row => row.id === id) : null;
     const entry = menuRecipe({ ...fields, id: id ?? uniqueId(), parts: previous?.parts ?? d.mixQuote });
@@ -2227,6 +2247,7 @@ function FoodCostStation({ tg, current }) {
   const clearMeasurements = () => { measurementRead.current++; setMeasurements(null); };
 
   const clearPeriodDrafts = () => {
+    setShiftDraft(null);
     opening.clear();
     setSalesFile(null);
     copyAttempt.current++;
@@ -2297,7 +2318,8 @@ function FoodCostStation({ tg, current }) {
     + (pendingSales ? " Продажи из файла не запишутся." : "")
     + (imp && imp.stage !== "error" ? " Открытая накладная не добавится." : "")
     + editWarning;
-  const venueWarning = draftWarning + (pendingEntry ? " Строка не добавится." : "")
+  const shiftWarning = hasShift ? " Черновик плана смены удалится." : "";
+  const venueWarning = draftWarning + shiftWarning + (pendingEntry ? " Строка не добавится." : "")
     + (pendingRecipes || recovery ? " Правки рецептов не сохранятся." : "");
   const operationBlocked = deleting || sent === "wait" ? "Дождитесь завершения операции."
     : draftWarning || pendingEntry || backupPreview ? "Завершите ввод или проверку открытого файла."
@@ -2321,7 +2343,7 @@ function FoodCostStation({ tg, current }) {
     savedOperation.current = { data: next, status };
     setStation(next);
   };
-  const confirmDiscard = async (question, warning = draftWarning, pending = {}) => {
+  const confirmDiscard = async (question, warning = draftWarning + shiftWarning, pending = {}) => {
     discardRequest.current = pending;
     const edit = editDraft.version(), adding = newDraft.version();
     return await ask(question + warning) && discardRequest.current === pending
@@ -2383,7 +2405,7 @@ function FoodCostStation({ tg, current }) {
 
   const removePeriod = async (period, index) => {
     const venue = (d.profile.venue || "Заведение").slice(0, 100);
-    if (!(await confirmDiscard(`«${venue}» · ${stamps[index]}. Удалить период из истории?`, ""))) return;
+    if (!(await confirmDiscard(`«${venue}» · ${stamps[index]}. Удалить период из истории?`, index === 0 ? shiftWarning : ""))) return;
     // A copy restored as a second venue can retain the original period IDs.
     recordEdit(current => current.venueId !== d.venueId || current.history[index] !== period ? current : {
       ...current, history: current.history.filter((_, i) => i !== index),
@@ -3380,6 +3402,7 @@ function FoodCostStation({ tg, current }) {
               recordEdit(current => current.venueId === d.venueId ? addOpeningStock(current, changes) : current,
                 { kind: "opening", count: changes.length })} />
             <Section>
+              {hasShift && <Tap onClick={event => openShift(event)}>Вернуться к плану смены</Tap>}
               <Tap onClick={event => openSheet(event, "counts")}>Совместная инвентаризация</Tap>
               <Tap onClick={event => openSheet(event, "shift-losses")}>Потери по сменам</Tap>
               {d.venueArchives.length > 0 && <Tap onClick={event => openSheet(event, "transfer")}>Перемещения между заведениями</Tap>}
@@ -3668,13 +3691,16 @@ function FoodCostStation({ tg, current }) {
         {/* Keep unsaved recipe fields while checking receipts or shelf stock. */}
         {(tab === "cost" || pendingRecipes > 0) && (
           <div key={recipeSession} hidden={tab !== "cost"}>
-            <MixQuote key={`mix-${d.venueId}`} incoming={recipePreview && recipePreview.venue === d.venueId ? recipePreview.text : ""}
+            {(menu.length > 0 || hasShift) && <Section label="Планирование">
+              <Tap onClick={event => openShift(event)}>{hasShift ? "Продолжить план смены" : "Собрать план смены"}</Tap>
+            </Section>}
+            <MixQuote key={`mix-${d.venueId}`} onShift={openShift} incoming={recipePreview && recipePreview.venue === d.venueId ? recipePreview.text : ""}
               onDismissIncoming={()=>setRecipePreview(null)} draft={d.mixQuote} shelf={shelf} arrivals={d.arrivals} cost={c} onChange={changeMix}
               priceMix={priceMix} onFinish={commitCostEdit} setPendingRecipes={setPendingRecipes} session={newDraft}
               onFind={event => openSheet(event, "mix-flavor")} onBowl={event => openSheet(event, "mix-bowl")}
               model={mixModel} invalidCost={needsCostFix} onMeasure={measureIngredient}
               menu={menu} onMenuAdd={saveMenuRecipe} onStock={() => go("inv")} onArrival={() => go("stock")} />
-            {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
+            {menu.length > 0 && <RecipeMenu key={`menu-${d.venueId}`} onShift={openShift} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
               initialRecipe={guideTarget?.recipeId}
               onChange={saveMenuRecipe} onRemove={removeMenuRecipe} onMeasure={measureIngredient} setPendingRecipes={setPendingRecipes} session={editDraft} />}
           </div>
@@ -4002,6 +4028,13 @@ function FoodCostStation({ tg, current }) {
       {sheet === "venue-report" && d.venueArchives.length > 0 && <ModalSheet label="Сводка сети по периодам" close={() => setSheet(null)}>
         <VenueReport key={d.venueId} station={d} />
       </ModalSheet>}
+      {sheet === "shift-plan" && <ModalSheet label="План смены" close={dismissSheet}>
+        {shift ? <WorkForecast shift={shift} station={d} entries={menu} shelf={shelf} cost={c} invalidCost={needsCostFix}
+          batch={recipeBatch} isFresh={store.deviceCurrent}
+          updateDraft={rows => setShiftDraft(previous => previous?.scope === shiftScope ? { scope: shiftScope, rows } : previous)}
+          measure={key => { sheetOpener.current = null; setSheet(null); measureIngredient(key); }} />
+          : <p role="alert">Точка или период изменились. Откройте план заново.</p>}
+      </ModalSheet>}
       {sheet === "work-forecast" && <ModalSheet label="Прогноз закупки" close={dismissSheet}>
         <WorkForecast key={d.venueId} station={d} shelf={shelf}
           onSave={workSchedule => setD(current => current === d ? { ...current, workSchedule } : current)}
@@ -4060,7 +4093,7 @@ function FoodCostStation({ tg, current }) {
             <Tap onClick={() => copy(JSON.stringify(payload, null, 2), "pl")}>
               {copied === "pl" ? "Скопировано ✓" : "Скопировать полностью"}</Tap>
           </Section>
-          <Section title="Работа без сети" footer="Прогноз закупки, продажи меню, потери по сменам и сводка сети будут доступны до закрытия или перезагрузки приложения.">
+          <Section title="Работа без сети" footer="План смены, прогноз закупки, продажи меню, потери по сменам и сводка сети будут доступны до закрытия или перезагрузки приложения.">
             <PrepareReports />
           </Section>
           <Section id={guideTargets.backups.id} title="Расчёты и копии" footer={storageLabel}>
